@@ -19,8 +19,8 @@ interface AuthContextType {
   user: UserProfile | null;
   token: string | null;
   isLoading: boolean;
-  login: (identifier: string, password: string, rememberMe?: boolean) => Promise<{ success: boolean; otpRequired?: boolean; challengeId?: string; destination?: string; expiresAt?: string; serverNow?: string; message?: string; status?: string; user?: UserProfile }>;
-  verifyLoginOtp: (challengeId: string, otp: string, rememberMe?: boolean) => Promise<{ success: boolean; message?: string; user?: UserProfile }>;
+  login: (identifier: string, password: string, rememberMe?: boolean) => Promise<{ success: boolean; otpRequired?: boolean; challengeId?: string; destination?: string; expiresAt?: string; serverNow?: string; trustedDeviceEligible?: boolean; message?: string; status?: string; user?: UserProfile }>;
+  verifyLoginOtp: (challengeId: string, otp: string, rememberMe?: boolean, trustDevice?: boolean) => Promise<{ success: boolean; message?: string; user?: UserProfile }>;
   requestRegistrationOtp: (channel: 'email' | 'mobile', destination: string, name: string) => Promise<any>;
   verifyRegistrationOtp: (channel: 'email' | 'mobile', challengeId: string, otp: string) => Promise<any>;
   resendAuthOtp: (challengeId: string, name?: string) => Promise<any>;
@@ -101,6 +101,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const res = await fetch(`${apiBase}/api/auth/login`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier, password, rememberMe }),
       });
@@ -109,7 +110,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (contentType && contentType.includes('application/json')) {
         const data = await res.json();
         if (res.ok && data.success && data.otpRequired) {
-          return { success: true, otpRequired: true, challengeId: data.challengeId, destination: data.destination, expiresAt: data.expiresAt, serverNow: data.serverNow, message: data.message };
+          return { success: true, otpRequired: true, challengeId: data.challengeId, destination: data.destination, expiresAt: data.expiresAt, serverNow: data.serverNow, trustedDeviceEligible: Boolean(data.trustedDeviceEligible), message: data.message };
         } else if (res.ok && data.success) {
           storeCredentials(data, rememberMe);
           return { success: true, message: data.message, user: data.user };
@@ -132,10 +133,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const verifyLoginOtp = async (challengeId: string, otp: string, rememberMe = false) => {
+  const verifyLoginOtp = async (challengeId: string, otp: string, rememberMe = false, trustDevice = false) => {
     if (isPublicPreviewMode()) return { success: false, message: 'Login is disabled in the public preview.' };
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/auth/login/verify-otp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challengeId, otp }) });
+      const res = await fetch(`${getApiBaseUrl()}/api/auth/login/verify-otp`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challengeId, otp, trustDevice }) });
       const data = await res.json();
       if (!res.ok || !data.success) return { success: false, message: data.message || 'Code verification failed.' };
       storeCredentials(data, rememberMe);
@@ -217,6 +218,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await fetch(`${apiBase}/api/auth/logout`, {
         method: 'POST',
+        credentials: 'include',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
     } catch (err) {

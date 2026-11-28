@@ -17,11 +17,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
+  const [trustDevice, setTrustDevice] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [accountStatus, setAccountStatus] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
-  const [loginOtp, setLoginOtp] = useState<{ id: string; destination: string; expiresAt: string; serverNow: string } | null>(null);
+  const [loginOtp, setLoginOtp] = useState<{ id: string; destination: string; expiresAt: string; serverNow: string; trustedDeviceEligible?: boolean } | null>(null);
   const [otpSeconds, setOtpSeconds] = useState(0);
   const [otpCooldown, setOtpCooldown] = useState(30);
   const dialogRef = useAccessibleDialog<HTMLDivElement>(isOpen, onClose);
@@ -56,7 +57,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
     try {
       const res = await login(identifier, password, rememberMe);
       if (res.success && res.otpRequired && res.challengeId && res.destination && res.expiresAt && res.serverNow) {
-        setLoginOtp({ id: res.challengeId, destination: res.destination, expiresAt: res.expiresAt, serverNow: res.serverNow });
+        setTrustDevice(false);
+        setLoginOtp({ id: res.challengeId, destination: res.destination, expiresAt: res.expiresAt, serverNow: res.serverNow, trustedDeviceEligible: res.trustedDeviceEligible });
         setOtpCooldown(30);
       } else if (res.success && res.user) {
         onLoginSuccess(res.user.role);
@@ -75,7 +77,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
     if (!loginOtp) return;
     setErrorMsg(null); setSubmitting(true);
     try {
-      const result = await verifyLoginOtp(loginOtp.id, otp, rememberMe);
+      const result = await verifyLoginOtp(loginOtp.id, otp, rememberMe, trustDevice);
       if (!result.success || !result.user) { setErrorMsg(result.message || 'Code verification failed.'); return; }
       onLoginSuccess(result.user.role); onClose();
     } finally { setSubmitting(false); }
@@ -183,7 +185,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
           )}
 
           {loginOtp ? (
-            <OTPVerification key={`${loginOtp.id}-${loginOtp.expiresAt}`} destination={loginOtp.destination} heading="Verify your identity" instruction={`Enter the 6-digit code sent to ${loginOtp.destination}.`} expiresInSeconds={otpSeconds} verifyDisabled={otpSeconds <= 0} onVerify={handleLoginOtp} onResend={resendLoginOtp} loading={submitting} error={errorMsg} cooldown={otpCooldown} />
+            <div>
+              <OTPVerification key={`${loginOtp.id}-${loginOtp.expiresAt}`} destination={loginOtp.destination} heading="Verify your identity" instruction={`Enter the 6-digit code sent to ${loginOtp.destination}.`} expiresInSeconds={otpSeconds} verifyDisabled={otpSeconds <= 0} onVerify={handleLoginOtp} onResend={resendLoginOtp} loading={submitting} error={errorMsg} cooldown={otpCooldown} />
+              {loginOtp.trustedDeviceEligible && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', color: 'var(--navy-text-muted)', marginTop: '0.75rem' }}>
+                  <input type="checkbox" checked={trustDevice} onChange={(event) => setTrustDevice(event.target.checked)} /> Trust this device (72 hours, staging only)
+                </label>
+              )}
+            </div>
           ) : <form onSubmit={handleSubmit} aria-busy={submitting} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div>
               <label htmlFor="login-identifier" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>
