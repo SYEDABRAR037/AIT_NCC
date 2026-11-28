@@ -194,6 +194,17 @@ export function validateRuntimeConfig(env: Readonly<Record<string, string | unde
     }
   }
 
+  if (env.NCC_STAGING_TRUSTED_DEVICE_ENABLED === 'true') {
+    const trustedDeviceSecret = env.TRUSTED_DEVICE_SECRET || '';
+    const isPlaceholderTd = /[<>]|placeholder|replace[_ -]?|generate[_ -]?|set[_ -]?me|your[_ -]/i.test(trustedDeviceSecret);
+    if (trustedDeviceSecret.length < 32 || isPlaceholderTd) {
+      throw new Error('TRUSTED_DEVICE_SECRET must be configured with at least 32 characters when trusted-device staging mode is enabled.');
+    }
+    if (trustedDeviceSecret === jwtSecret || trustedDeviceSecret === otpSecret) {
+      throw new Error('TRUSTED_DEVICE_SECRET must be distinct from JWT_SECRET and OTP_SECRET.');
+    }
+  }
+
   const rawPort = env.PORT || '5050';
   const port = Number(rawPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {

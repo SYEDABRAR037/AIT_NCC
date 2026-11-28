@@ -424,6 +424,10 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
         where: { userId: recoveryUserId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      await tx.trustedDevice.updateMany({
+        where: { userId: recoveryUserId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
       await tx.otpChallenge.updateMany({
         where: { userId: recoveryUserId, purpose: 'LOGIN', consumedAt: null },
         data: { otpHash: null, consumedAt: new Date() },

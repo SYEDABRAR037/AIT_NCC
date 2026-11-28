@@ -182,16 +182,24 @@ export const updateUserStatus = async (req: AuthRequest, res: Response): Promise
       return;
     }
 
-    const updated = await prisma.user.update({
-      where: { id: String(id) },
-      data: { status },
-      select: {
-        id: true,
-        fullName: true,
-        regimentalNumber: true,
-        role: true,
-        status: true,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const nextUser = await tx.user.update({
+        where: { id: String(id) },
+        data: { status },
+        select: {
+          id: true,
+          fullName: true,
+          regimentalNumber: true,
+          role: true,
+          status: true,
+        },
+      });
+      if (['INACTIVE', 'PASSED_OUT', 'REJECTED', 'HOLD', 'RETURNED'].includes(status)) {
+        const now = new Date();
+        await tx.authSession.updateMany({ where: { userId: nextUser.id, revokedAt: null }, data: { revokedAt: now } });
+        await tx.trustedDevice.updateMany({ where: { userId: nextUser.id, revokedAt: null }, data: { revokedAt: now } });
+      }
+      return nextUser;
     });
 
     res.json({

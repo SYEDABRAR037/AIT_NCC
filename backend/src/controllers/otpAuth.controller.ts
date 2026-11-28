@@ -6,6 +6,15 @@ import { prisma } from '../db';
 import { normalizePhoneNumber, sendOtpSmsWithResult } from '../services/attendanceNotification.service';
 import { sendOtpEmail } from '../services/mail.service';
 import { ProcessLocalRateLimitStore } from '../services/rateLimitStore';
+import {
+  deriveDeviceLabel,
+  generateTrustedDeviceToken,
+  getTrustedDeviceCookieName,
+  getTrustedDeviceCookieOptions,
+  getTrustedDeviceTtlMs,
+  hashTrustedDeviceToken,
+  isAccountEligibleForTrustedDevice,
+} from '../services/trustedDevicePolicy';
 
 const TTL_MS = 60_000;
 const PROOF_TTL_MS = 15 * 60_000;
@@ -254,21 +263,57 @@ export const verifyLoginOtp = async (req: Request, res: Response): Promise<void>
     const user = challenge.user;
     const sessionDurationMs = challenge.rememberMe ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
     const expiresAt = new Date(Date.now() + sessionDurationMs);
+    const shouldTrustDevice = req.body?.trustDevice === true && isAccountEligibleForTrustedDevice(user);
+    const rawTrustedToken = shouldTrustDevice ? generateTrustedDeviceToken() : null;
+    const trustedTokenHash = rawTrustedToken ? hashTrustedDeviceToken(rawTrustedToken) : null;
+    const trustedTtlMs = shouldTrustDevice && trustedTokenHash ? getTrustedDeviceTtlMs() : 0;
+    const trustedExpiresAt = shouldTrustDevice && trustedTokenHash ? new Date(Date.now() + trustedTtlMs) : null;
+
     const session = await prisma.$transaction(async (tx) => {
       const consumed = await tx.otpChallenge.updateMany({ where: { id, attemptCount: { lt: 5 }, consumedAt: null, otpHash: challenge.otpHash, expiresAt: { gt: new Date() } }, data: { otpHash: null, consumedAt: new Date() } });
       if (consumed.count !== 1) throw new Error('LOGIN_OTP_ALREADY_CONSUMED');
       const created = await tx.authSession.create({ data: { userId: user.id, expiresAt } });
       await tx.auditLog.create({ data: { actorId: user.id, actorName: user.fullName, action: 'AUTH_LOGIN_SUCCEEDED', targetType: 'AUTH_SESSION', targetId: created.id } });
+      if (shouldTrustDevice && trustedTokenHash && trustedExpiresAt) {
+        const device = await tx.trustedDevice.create({
+          data: {
+            userId: user.id,
+            tokenHash: trustedTokenHash,
+            deviceLabel: deriveDeviceLabel(req.headers['user-agent']),
+            expiresAt: trustedExpiresAt,
+            lastUsedAt: new Date(),
+          },
+          select: { id: true },
+        });
+        await tx.auditLog.create({
+          data: {
+            actorId: user.id,
+            actorName: user.fullName,
+            action: 'AUTH_TRUSTED_DEVICE_ISSUED',
+            targetType: 'TRUSTED_DEVICE',
+            targetId: device.id,
+          },
+        });
+      }
       return created;
     });
     const token = jwt.sign({ userId: user.id, role: user.role, status: user.status, sid: session.id }, jwtSecret, { expiresIn: Math.floor(sessionDurationMs / 1000) });
     const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const };
     res.cookie('ncc_token', token, challenge.rememberMe ? { ...cookieOptions, maxAge: sessionDurationMs } : cookieOptions);
-    res.json({ success: true, message: 'Authentication successful.', token, user: {
-      id: user.id, fullName: user.fullName, regimentalNumber: user.regimentalNumber, collegeRollNumber: user.collegeRollNumber,
-      email: user.email, phone: user.phone, year: user.year, branch: user.branch, platoonName: user.platoonName,
-      role: user.role, status: user.status, profilePhotoUrl: user.profilePhotoUrl,
-    } });
+    if (shouldTrustDevice && rawTrustedToken && trustedTokenHash) {
+      res.cookie(getTrustedDeviceCookieName(user.id), rawTrustedToken, getTrustedDeviceCookieOptions(trustedTtlMs));
+    }
+    res.json({
+      success: true,
+      message: 'Authentication successful.',
+      ...(shouldTrustDevice && trustedExpiresAt ? { trustedDeviceIssued: true, trustedDeviceExpiresAt: trustedExpiresAt } : {}),
+      token,
+      user: {
+        id: user.id, fullName: user.fullName, regimentalNumber: user.regimentalNumber, collegeRollNumber: user.collegeRollNumber,
+        email: user.email, phone: user.phone, year: user.year, branch: user.branch, platoonName: user.platoonName,
+        role: user.role, status: user.status, profilePhotoUrl: user.profilePhotoUrl,
+      },
+    });
   } catch (error: any) {
     if (error?.message === 'LOGIN_OTP_ALREADY_CONSUMED') { res.status(400).json({ success: false, message: 'This login code has expired. Sign in again.' }); return; }
     console.error('Login OTP session/audit transaction failed:', error);
@@ -312,7 +357,8 @@ export const startLoginOtp = async (req: Request, user: { id: string; fullName: 
       const { challenge } = await createChallenge(OtpPurpose.LOGIN, destination, channel, user.id, user.fullName, req.body?.rememberMe === true);
       const maskedDestination = channel === 'mobile' ? maskPhone(destination) : maskEmail(destination);
       const now = new Date();
-      res.json({ success: true, otpRequired: true, challengeId: challenge.id, destination: maskedDestination, expiresAt: challenge.expiresAt, serverNow: now });
+      const trustedDeviceEligible = isAccountEligibleForTrustedDevice({ id: user.id, role: (user.role || 'CADET') as any });
+      res.json({ success: true, otpRequired: true, challengeId: challenge.id, destination: maskedDestination, expiresAt: challenge.expiresAt, serverNow: now, trustedDeviceEligible });
       return;
     } catch (error: any) {
       if (error?.message !== 'OTP_DELIVERY_FAILED') throw error;

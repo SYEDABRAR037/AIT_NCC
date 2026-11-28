@@ -31,6 +31,9 @@ const fakePrisma: any = {
       return { count };
     },
   },
+  trustedDevice: {
+    updateMany: async () => ({ count: 0 }),
+  },
   otpChallenge: { updateMany: async () => ({ count: 0 }) },
   user: {
     findFirst: async ({ where }: any) => matchesUser(where) ? { ...user } : null,
