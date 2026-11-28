@@ -14,6 +14,7 @@ import {
   getTrustedDeviceCookieName,
   hashTrustedDeviceToken,
   isAccountEligibleForTrustedDevice,
+  isLoginOtpExemptForStagingAccount,
 } from '../services/trustedDevicePolicy';
 
 const failedLoginAttempts = new ProcessLocalRateLimitStore(20_000);
@@ -351,7 +352,62 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // DEF-01: Officers also require OTP before a session is granted.
+    // DEF-01: Officers normally require OTP before a session is granted.
+    // Staging-only OTP exemption: strictly gated to the 3 allowlisted staging
+    // panel accounts (exact immutable userId + role) when server-side
+    // NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED=true on verified staging.
+    if (isLoginOtpExemptForStagingAccount(user)) {
+      const jwtSecret = process.env.JWT_SECRET;
+      if (!jwtSecret) {
+        res.status(503).json({ success: false, message: 'Login is temporarily unavailable.' });
+        return;
+      }
+      const rememberMe = req.body?.rememberMe === true;
+      const sessionDurationMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+      const expiresAt = new Date(Date.now() + sessionDurationMs);
+      const session = await prisma.$transaction(async (tx) => {
+        const created = await tx.authSession.create({ data: { userId: user.id, expiresAt } });
+        await tx.auditLog.create({
+          data: {
+            actorId: user.id,
+            actorName: user.fullName,
+            action: 'AUTH_STAGING_OTP_EXEMPT_LOGIN',
+            targetType: 'AUTH_SESSION',
+            targetId: created.id,
+          },
+        });
+        return created;
+      });
+      const token = jwt.sign(
+        { userId: user.id, role: user.role, status: user.status, sid: session.id },
+        jwtSecret,
+        { expiresIn: Math.floor(sessionDurationMs / 1000) }
+      );
+      const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const };
+      res.cookie('ncc_token', token, rememberMe ? { ...cookieOptions, maxAge: sessionDurationMs } : cookieOptions);
+      res.json({
+        success: true,
+        otpExemptStaging: true,
+        message: 'Authentication successful.',
+        token,
+        user: {
+          id: user.id,
+          fullName: user.fullName,
+          regimentalNumber: user.regimentalNumber,
+          collegeRollNumber: user.collegeRollNumber,
+          email: user.email,
+          phone: user.phone,
+          year: user.year,
+          branch: user.branch,
+          platoonName: user.platoonName,
+          role: user.role,
+          status: user.status,
+          profilePhotoUrl: user.profilePhotoUrl,
+        },
+      });
+      return;
+    }
+
     // Staging-only trusted device: ONLY for allowlisted staging accounts (exact immutable
     // userId + role) when server-side staging policy is enabled and a valid, unexpired,
     // unrevoked HttpOnly trusted-device cookie is presented after password verification.

@@ -7,6 +7,7 @@ import {
   getTrustedDeviceCookieName,
   hashTrustedDeviceToken,
   isAccountEligibleForTrustedDevice,
+  isLoginOtpExemptForStagingAccount,
   isTrustedDeviceFeatureEnabled,
 } from '../services/trustedDevicePolicy';
 import { validateRuntimeConfig } from '../runtimeConfig';
@@ -591,6 +592,61 @@ async function run() {
   assert.ok(actions.has('AUTH_TRUSTED_DEVICE_REVOKED'));
   assert.ok(actions.has('AUTH_TRUSTED_DEVICES_REVOKED_ALL'));
   console.log('[PASS] All trusted-device audit events persisted');
+
+  // 13. Staging-only login OTP exemption for exact 3 accounts
+  assert.strictEqual(isLoginOtpExemptForStagingAccount({ id: ANO_ID, role: Role.ADMIN_ANO }, {}), false, 'OTP exemption disabled by default');
+  assert.strictEqual(
+    isLoginOtpExemptForStagingAccount(
+      { id: ANO_ID, role: Role.ADMIN_ANO },
+      { NODE_ENV: 'production', NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED: 'true' }
+    ),
+    false,
+    'Production must never activate OTP exemption'
+  );
+  assert.strictEqual(
+    isLoginOtpExemptForStagingAccount(
+      { id: ANO_ID, role: Role.PLATOON_SENIOR },
+      { NODE_ENV: 'test', NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED: 'true' }
+    ),
+    false,
+    'Wrong role for allowlisted ID must not be exempt'
+  );
+  assert.strictEqual(
+    isLoginOtpExemptForStagingAccount(
+      { id: CADET_ID, role: Role.CADET },
+      { NODE_ENV: 'test', NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED: 'true' }
+    ),
+    false,
+    'Cadet must never be exempt from OTP'
+  );
+
+  resetFixtures();
+  process.env.NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED = 'true';
+  for (const [username, role] of [
+    ['ncc.ano.admin', Role.ADMIN_ANO],
+    ['ncc.platoon.senior', Role.PLATOON_SENIOR],
+    ['ncc.senior.cadet', Role.SENIOR],
+  ] as const) {
+    const resExempt = mockRes();
+    await login({ body: { identifier: username, password: TEST_PASS }, cookies: {}, ip: '127.0.0.10', headers: {} } as any, resExempt);
+    assert.strictEqual(resExempt.statusCode, 200);
+    assert.strictEqual(resExempt.body.otpExemptStaging, true, `${username} must login without OTP when exemption enabled`);
+    assert.strictEqual(resExempt.body.otpRequired, undefined);
+    assert.ok(resExempt.body.token);
+    assert.strictEqual(resExempt.body.user.role, role);
+  }
+  const resExemptWrongPw = mockRes();
+  await login({ body: { identifier: 'ncc.ano.admin', password: 'WrongPassword!' }, cookies: {}, ip: '127.0.0.11', headers: {} } as any, resExemptWrongPw);
+  assert.strictEqual(resExemptWrongPw.statusCode, 401, 'Wrong password must still be rejected');
+  const resCadetStillOtp = mockRes();
+  await login({ body: { identifier: 'MH2025SDIA4121092', password: TEST_PASS }, cookies: {}, ip: '127.0.0.12', headers: {} } as any, resCadetStillOtp);
+  assert.strictEqual(resCadetStillOtp.body.otpRequired, true, 'Cadet must still require OTP');
+
+  process.env.NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED = 'false';
+  const resReenabled = mockRes();
+  await login({ body: { identifier: 'ncc.ano.admin', password: TEST_PASS }, cookies: {}, ip: '127.0.0.13', headers: {} } as any, resReenabled);
+  assert.strictEqual(resReenabled.body.otpRequired, true, 'Disabling exemption must immediately restore OTP');
+  console.log('[PASS] Staging-only OTP exemption (all 3 roles, wrong password, cadet unchanged, re-enable toggle)');
 
   console.log('\nALL TRUSTED-DEVICE SECURITY TESTS PASSED.');
 }

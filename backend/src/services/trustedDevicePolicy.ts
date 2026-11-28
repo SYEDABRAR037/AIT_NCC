@@ -27,6 +27,21 @@ const PLACEHOLDER_RE = /[<>]|placeholder|replace[_ -]?|generate[_ -]?|set[_ -]?m
  * - Production (NODE_ENV === 'production' without exact Render staging identity) can NEVER activate this feature.
  * - Requires a dedicated 32+ char TRUSTED_DEVICE_SECRET distinct from JWT_SECRET and OTP_SECRET.
  */
+export function isStagingEnvironmentVerified(env: TrustedDeviceEnvironment = process.env): boolean {
+  if (env.RENDER === 'true') {
+    return (
+      env.NODE_ENV === 'production' &&
+      env.RENDER_SERVICE_ID === stagingEmailDiagnosticIdentity.serviceId &&
+      env.RENDER_SERVICE_NAME === 'ait-ncc-backend-staging' &&
+      env.RENDER_GIT_BRANCH === stagingEmailDiagnosticIdentity.branch &&
+      env.RENDER_EXTERNAL_URL === stagingEmailDiagnosticIdentity.externalUrl &&
+      env.IS_PULL_REQUEST === 'false'
+    );
+  }
+  // Non-Render environments: NEVER allow activation when NODE_ENV === 'production'
+  return env.NODE_ENV !== 'production';
+}
+
 export function isTrustedDeviceFeatureEnabled(env: TrustedDeviceEnvironment = process.env): boolean {
   if (env.NCC_STAGING_TRUSTED_DEVICE_ENABLED !== 'true') return false;
 
@@ -38,21 +53,27 @@ export function isTrustedDeviceFeatureEnabled(env: TrustedDeviceEnvironment = pr
   );
   if (sameAsOtherSecret) return false;
 
-  if (env.RENDER === 'true') {
-    const isExactRenderStaging =
-      env.NODE_ENV === 'production' &&
-      env.RENDER_SERVICE_ID === stagingEmailDiagnosticIdentity.serviceId &&
-      env.RENDER_SERVICE_NAME === 'ait-ncc-backend-staging' &&
-      env.RENDER_GIT_BRANCH === stagingEmailDiagnosticIdentity.branch &&
-      env.RENDER_EXTERNAL_URL === stagingEmailDiagnosticIdentity.externalUrl &&
-      env.IS_PULL_REQUEST === 'false';
-    if (!isExactRenderStaging) return false;
-  } else {
-    // Non-Render environments: NEVER allow activation when NODE_ENV === 'production'
-    if (env.NODE_ENV === 'production') return false;
-  }
+  return isStagingEnvironmentVerified(env);
+}
 
-  return true;
+/**
+ * Strictly server-side, staging-only login OTP exemption for the three
+ * allowlisted institutional panel accounts (exact immutable userId + Role).
+ * Disabled by default; re-enable OTP anytime by unsetting
+ * NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED. Never activates in production.
+ */
+export function isLoginOtpExemptForStagingAccount(
+  user: { id: string; role: Role; status?: string },
+  env: TrustedDeviceEnvironment = process.env
+): boolean {
+  if (env.NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED !== 'true') return false;
+  if (!isStagingEnvironmentVerified(env)) return false;
+  if (!ALLOWED_ROLES.has(user.role)) return false;
+  if (user.status && user.status !== 'ACTIVE' && user.status !== 'APPROVED') return false;
+
+  const allowlist = getTrustedDeviceAllowedAccounts(env);
+  const expectedRole = allowlist.get(user.id);
+  return Boolean(expectedRole && expectedRole === user.role);
 }
 
 export function getTrustedDeviceAllowedAccounts(env: TrustedDeviceEnvironment = process.env): ReadonlyMap<string, Role> {
