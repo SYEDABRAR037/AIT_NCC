@@ -39,6 +39,9 @@ test('admin directory exposes enrollment availability details without an active 
   assert.match(adminDirectory, /Count includes only CADET accounts with ACTIVE status/);
   assert.match(styles, /\.cadet-directory-scroll\s*\{[^}]*overflow-x:\s*auto/s);
   assert.match(styles, /\.cadet-directory-table\s*\{[^}]*min-width:\s*1080px/s);
+  assert.match(styles, /\.cadet-directory-table th\s*\{[^}]*white-space:\s*normal/s);
+  assert.match(styles, /nth-child\(2\) \{ width: 15%; \}/);
+  assert.match(styles, /nth-child\(5\) \{ width: 8%; \}/);
   assert.match(styles, /@media \(max-width: 850px\)/);
 });
 
