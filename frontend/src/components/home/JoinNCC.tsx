@@ -21,8 +21,8 @@ export const JoinNCC: React.FC<JoinNCCProps> = ({ onOpenRegister, onOpenLogin, p
     },
     {
       step: '03',
-      title: 'Biometric Face Enrollment',
-      desc: 'Complete face registration with an authorized Senior Cadet.',
+      title: 'Biometric Enrollment (Unavailable)',
+      desc: 'Biometric enrollment is currently unavailable pending security and model clearance.',
     },
     {
       step: '04',
@@ -31,7 +31,7 @@ export const JoinNCC: React.FC<JoinNCCProps> = ({ onOpenRegister, onOpenLogin, p
     },
   ];
   const visibleSteps = previewMode
-    ? steps.filter((item) => item.title !== 'Biometric Face Enrollment')
+    ? steps.filter((item) => item.step !== '03')
       .map((item, index) => ({ ...item, step: String(index + 1).padStart(2, '0') }))
     : steps;
 
