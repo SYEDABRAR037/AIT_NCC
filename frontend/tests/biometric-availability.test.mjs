@@ -38,7 +38,7 @@ test('admin directory exposes enrollment availability details without an active 
   assert.match(adminDirectory, /totalActiveCadets !== null \? totalActiveCadets : '—'/);
   assert.match(adminDirectory, /Count includes only CADET accounts with ACTIVE status/);
   assert.match(styles, /\.cadet-directory-scroll\s*\{[^}]*overflow-x:\s*auto/s);
-  assert.match(styles, /\.cadet-directory-table\s*\{[^}]*min-width:\s*1320px/s);
+  assert.match(styles, /\.cadet-directory-table\s*\{[^}]*min-width:\s*1080px/s);
   assert.match(styles, /@media \(max-width: 850px\)/);
 });
 
