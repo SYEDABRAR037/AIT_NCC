@@ -293,7 +293,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                           {hasPlatoonReviewed ? 'PLATOON SENIOR REVIEWED' : hasSeniorReviewed ? 'SENIOR REVIEWED' : (cadet.status || 'UNDER_REVIEW')}
                         </span>
                         <span className="badge-institutional">{cadet.platoon || cadet.platoonName || 'Platoon'}</span>
-                        {cadet.biometricTemplate ? (
+                        {role === 'ADMIN_ANO' && (cadet.biometricTemplate ? (
                           <span className="badge-institutional" style={{ background: 'var(--color-success-soft)', color: 'var(--color-success)' }}>
                             ✓ Biometrics Ready
                           </span>
@@ -301,7 +301,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                           <span className="badge-institutional" style={{ background: 'var(--color-error-soft)', color: 'var(--color-error)' }}>
                             Face Not Registered
                           </span>
-                        )}
+                        ))}
                       </div>
                       <div style={{ fontSize: '0.85rem', color: 'var(--navy-text-muted)', marginTop: '0.35rem' }}>
                         Regimental No: <strong>{cadet.regimentalNumber}</strong> &bull; Roll: <strong>{cadet.collegeRollNumber}</strong> &bull; Email: <strong>{cadet.email}</strong> &bull; Branch: <strong>{cadet.branch} ({cadet.year})</strong>
@@ -998,8 +998,8 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                 </div>
               </div>
 
-              {/* Biometric Status Section (Phase 8 Validation) */}
-              <div>
+              {/* Biometric enrollment metadata is restricted to ANO/Admin. */}
+              {role === 'ADMIN_ANO' && <div>
                 <h4 style={{ fontSize: '0.85rem', color: 'var(--navy-primary)', letterSpacing: '0.05em', borderBottom: '1px solid var(--color-border)', paddingBottom: '0.4rem', marginBottom: '0.75rem' }}>
                   BIOMETRIC &amp; FACIAL RECOGNITION STATUS
                 </h4>
@@ -1048,7 +1048,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                     </div>
                   </div>
                 )}
-              </div>
+              </div>}
 
               {/* NCC Enrollment Details / Prior Experience */}
               <div>

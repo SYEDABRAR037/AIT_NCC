@@ -265,10 +265,12 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
               <span style={{ color: 'var(--navy-text-muted)', fontWeight: 600 }}>Enrollment Date</span>
               <span>{displayUser?.dateOfJoining ? new Date(displayUser.dateOfJoining).toLocaleDateString() : 'Active Regimental'}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: 'var(--navy-text-muted)', fontWeight: 600 }}>Face Enrollment</span>
-              <span>{displayUser?.faceEnrolled ? `Enrolled${displayUser.faceEnrollment?.registeredAt ? ` · ${new Date(displayUser.faceEnrollment.registeredAt).toLocaleDateString()}` : ''}` : 'Not enrolled'}</span>
-            </div>
+            {auth.user?.role === 'ADMIN_ANO' && (
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--navy-text-muted)', fontWeight: 600 }}>Face Enrollment</span>
+                <span>{displayUser?.faceEnrolled ? `Enrolled${displayUser.faceEnrollment?.registeredAt ? ` · ${new Date(displayUser.faceEnrollment.registeredAt).toLocaleDateString()}` : ''}` : 'Not enrolled'}</span>
+              </div>
+            )}
           </div>
         </div>
       </div>

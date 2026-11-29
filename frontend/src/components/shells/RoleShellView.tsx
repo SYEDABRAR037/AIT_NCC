@@ -353,7 +353,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       if (filterRank) params.append('rank', filterRank);
       if (filterTeam) params.append('team', filterTeam);
       if (filterStatus) params.append('status', filterStatus);
-      if (filterFaceEnrollment) params.append('faceEnrolled', filterFaceEnrollment);
+      if (role === 'ADMIN_ANO' && filterFaceEnrollment) params.append('faceEnrolled', filterFaceEnrollment);
       params.append('page', String(directoryPage));
       params.append('pageSize', '50');
 
@@ -381,7 +381,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     if (filterRank) params.set('rank', filterRank);
     if (filterTeam) params.set('team', filterTeam);
     if (filterStatus) params.set('status', filterStatus);
-    if (filterFaceEnrollment) params.set('faceEnrolled', filterFaceEnrollment);
+    if (role === 'ADMIN_ANO' && filterFaceEnrollment) params.set('faceEnrolled', filterFaceEnrollment);
     const { ok, data } = await safeApiFetch(`/api/admin/users?${params.toString()}`);
     if (!ok || !data?.success) { alert(data?.message || 'Could not export cadet list'); return; }
     const columns = ['Name', 'Regimental Number', 'College Roll Number', 'Email', 'Year', 'Branch', 'Wing/Platoon', 'Team', 'Rank', 'Status'];
@@ -1776,9 +1776,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   <select value={filterStatus} onChange={(e) => { setDirectoryPage(1); setFilterStatus(e.target.value); }} aria-label="Filter cadets by status" style={{ padding: '0.5rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}>
                     <option value="">All Statuses</option><option value="ACTIVE">Active</option><option value="INACTIVE">Inactive</option><option value="PASSED_OUT">Passed Out</option><option value="UNDER_REVIEW">Under Review</option><option value="HOLD">On Hold</option>
                   </select>
-                  <select value={filterFaceEnrollment} onChange={(e) => { setDirectoryPage(1); setFilterFaceEnrollment(e.target.value); }} aria-label="Filter by face enrollment" style={{ padding: '0.5rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}>
-                    <option value="">All Face Enrollment</option><option value="true">Enrolled</option><option value="false">Not Enrolled</option>
-                  </select>
+                  {role === 'ADMIN_ANO' && (
+                    <select value={filterFaceEnrollment} onChange={(e) => { setDirectoryPage(1); setFilterFaceEnrollment(e.target.value); }} aria-label="Filter by face enrollment" style={{ padding: '0.5rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}>
+                      <option value="">All Face Enrollment</option><option value="true">Enrolled</option><option value="false">Not Enrolled</option>
+                    </select>
+                  )}
                   <button type="button" className="btn-secondary btn-sm" onClick={exportCadetDirectoryCsv} style={{ padding: '0.5rem 0.75rem' }}>Export All Filtered CSV</button>
                 </div>
 
@@ -1787,14 +1789,14 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   <table className="cadet-directory-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
                     <thead>
                       <tr className="table-header-navy" style={{ backgroundColor: 'var(--navy-primary)', color: 'var(--white-pure)' }}>
-                        <th style={{ padding: '0.75rem 1rem' }}>Cadet / Officer</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Regimental No</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Wing / Platoon</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Senior Mentor</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>NCC Rank</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Role</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Status</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Admin Actions</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Cadet / Officer</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Regimental No</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Wing / Platoon</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Senior Mentor</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>NCC Rank</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Role</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Status</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Admin Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1813,7 +1815,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                       ) : (
                         usersList.map((u) => (
                         <tr key={u.id} style={{ borderBottom: '1px solid var(--white-border)', verticalAlign: 'middle' }}>
-                          <td style={{ padding: '0.75rem 1rem', fontWeight: 600 }}>
+                          <td data-label="Cadet / Officer" style={{ padding: '0.45rem 0.35rem', fontWeight: 600 }}>
                             <div
                               style={{ cursor: 'pointer', color: 'var(--navy-primary)' }}
                               onClick={() => setSelectedCadetForProfile(u)}
@@ -1822,8 +1824,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                             </div>
                             <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', fontWeight: 400 }}>{u.email}</div>
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>{u.regimentalNumber}</td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Regimental No" style={{ padding: '0.45rem 0.35rem' }}>{u.regimentalNumber}</td>
+                          <td data-label="Wing / Platoon" style={{ padding: '0.45rem 0.35rem' }}>
                             <select
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'platoon' ? pendingAction.value : (u.platoonName || 'Senior Division')}
                               onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'platoon', value: e.target.value })}
@@ -1833,7 +1835,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               <option value="Senior Wing">Senior Wing</option>
                             </select>
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Senior Mentor" style={{ padding: '0.45rem 0.35rem' }}>
                             {u.role === 'CADET' ? (
                               <select
                                 value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'senior' ? pendingAction.value : (u.mentorAssignment?.senior?.id || '')}
@@ -1853,10 +1855,10 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               <span style={{ fontSize: '0.78rem', color: 'var(--navy-text-muted)' }}>Commander</span>
                             )}
                           </td>
-                          <td style={{ padding: '0.75rem 1rem', fontWeight: 700, color: 'var(--navy-primary)', whiteSpace: 'nowrap' }}>
+                          <td data-label="NCC Rank" style={{ padding: '0.45rem 0.35rem', fontWeight: 700, color: 'var(--navy-primary)', whiteSpace: 'nowrap' }}>
                             {u.role === 'CADET' ? (u.rank || 'CDT') : '—'}
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Role" style={{ padding: '0.45rem 0.35rem' }}>
                             <select
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'role' ? pendingAction.value : u.role}
                               disabled={u.id === user?.id}
@@ -1869,7 +1871,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               <option value="ADMIN_ANO">ADMIN_ANO</option>
                             </select>
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Status" style={{ padding: '0.45rem 0.35rem' }}>
                             <select
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'status' ? pendingAction.value : u.status}
                               onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'status', value: e.target.value })}
@@ -1913,7 +1915,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               </div>
                             )}
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Admin Actions" style={{ padding: '0.45rem 0.35rem' }}>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', alignItems: 'flex-start' }}>
                               <button
                                 className="btn-secondary btn-sm"
@@ -5015,7 +5017,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               <div>
                 <h3 style={{ fontSize: '1.1rem', color: 'var(--white-pure)', margin: 0 }}>Start Live Attendance Session</h3>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.74rem', color: 'var(--color-disabled)' }}>
-                  Senior device opens camera. Cadets step forward for automatic facial recognition.
+                  Attendance opens in manual mode while biometric verification is unavailable.
                 </p>
               </div>
               <button onClick={() => setNewAttendanceSessionModal(false)} style={{ background: 'none', border: 'none', color: 'var(--white-pure)', cursor: 'pointer', fontSize: '1.2rem' }}>&times;</button>
@@ -5120,7 +5122,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
                 >
                   <Camera size={14} />
-                  <span>START LIVE ATTENDANCE</span>
+                  <span>START ATTENDANCE SESSION</span>
                 </button>
               </div>
             </form>
