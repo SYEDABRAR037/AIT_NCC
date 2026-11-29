@@ -21,7 +21,7 @@ const STAGING_IDENTITY = Object.freeze({
   projectRef: 'dxsgmrvdkydyxxzwxtoy',
   database: 'postgres',
   poolerHost: 'aws-1-ap-northeast-2.pooler.supabase.com',
-  poolerUser: 'postgres.dxsgmrvdkydyxxzwxtoy',
+  poolerUser: 'ncc_app_runtime.dxsgmrvdkydyxxzwxtoy',
 });
 
 export type PrismaRuntimeEnvironment = Readonly<Record<string, string | undefined>>;
