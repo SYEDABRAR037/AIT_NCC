@@ -60,6 +60,12 @@ try {
   const stagingRedirects = readFileSync(staging.redirectsFile, 'utf8');
   assertCommonHeaders(stagingHeaders);
   assert.match(stagingHeaders, /connect-src[^;]*https:\/\/ait-ncc-backend-staging\.onrender\.com/);
+  // Camera must be denied on staging — biometric attendance is disabled,
+  // no approved feature needs camera access on any build target.
+  assert.match(stagingHeaders, /Permissions-Policy:.*camera=\(\)/, 'Staging must deny camera access');
+  assert.doesNotMatch(stagingHeaders, /camera=\(self\)/, 'Staging must not grant camera=(self)');
+  assert.match(stagingHeaders, /microphone=\(\)/, 'Staging must deny microphone');
+  assert.match(stagingHeaders, /geolocation=\(\)/, 'Staging must deny geolocation');
   const proxyPosition = stagingRedirects.indexOf('/api/*');
   const spaPosition = stagingRedirects.indexOf('/*    /index.html   200');
   assert.ok(proxyPosition >= 0, 'Staging API proxy rule is missing');

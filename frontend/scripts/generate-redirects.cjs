@@ -114,9 +114,10 @@ function generateNetlifyFiles(env = process.env, outputDirectory) {
     'upgrade-insecure-requests',
   ].join('; ');
   const headerContent = `/*\n  Content-Security-Policy: ${csp}\n`;
-  const permissionsPolicy = isPublicPreview
-    ? 'camera=(), microphone=(), geolocation=()'
-    : 'camera=(self), microphone=(), geolocation=()';
+  // Biometric attendance is disabled (pending institutional clearance).
+  // No approved feature requires camera access on any build target.
+  // camera=() is enforced for all build contexts including staging.
+  const permissionsPolicy = 'camera=(), microphone=(), geolocation=()';
   const previewHeaders = isPublicPreview ? '  X-Robots-Tag: noindex, nofollow\n' : '';
   fs.writeFileSync(headersFile, `${headerContent}  Permissions-Policy: ${permissionsPolicy}\n${previewHeaders}`, 'utf8');
 
