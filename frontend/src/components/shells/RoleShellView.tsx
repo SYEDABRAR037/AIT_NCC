@@ -1537,11 +1537,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             flex: 1,
             padding: isMobile ? '1rem 0.75rem' : '2rem',
             backgroundColor: 'var(--white-surface)',
-            overflowX: 'auto',
+            overflowX: activeTab === 'cadets' ? 'hidden' : 'auto',
             minWidth: 0,
           }}
         >
-          <div style={{ maxWidth: '1100px', margin: '0 auto' }}>
+          <div style={{ width: '100%', maxWidth: activeTab === 'cadets' ? 'none' : '1100px', margin: '0 auto' }}>
             {activeTab === 'security' && <AccountSecurityView />}
             {activeTab === 'overview' && <PendingActionsView onOpen={setActiveTab} />}
             {activeTab === 'digital-id' && role === 'CADET' && <DigitalIdView token={token} />}
@@ -1707,11 +1707,12 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   <div>
                     <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)', marginBottom: '0.25rem' }}>CADET DIRECTORY &amp; ROLES</h2>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.25rem' }}>
-                      <span className="badge-institutional" style={{ background: 'var(--color-info-soft)', color: 'var(--navy-primary)', fontWeight: 700, fontSize: '0.9rem' }}>
-                        Total Active Cadets: {totalActiveCadets !== null ? totalActiveCadets : usersList.filter(u => u.status === 'ACTIVE' && u.role === 'CADET').length}
+                      <span className="cadet-active-count" title="Counts cadet accounts whose status is ACTIVE; approved and review states are listed separately.">
+                        <strong>Active cadets</strong>
+                        <span>{totalActiveCadets !== null ? totalActiveCadets : '—'}</span>
                       </span>
-                      <span style={{ fontSize: '0.85rem', color: 'var(--navy-text-muted)' }}>
-                        Institutional Command Scope &bull; Personnel Directory &bull; Mentor Assignments
+                      <span className="cadet-directory-context">
+                        Count includes only CADET accounts with ACTIVE status. The directory can also show approved and review states.
                       </span>
                     </div>
                   </div>
@@ -1986,23 +1987,21 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                   Update Rank
                                 </button>
                               )}
-                              {/* Enroll Face — Cadets only */}
+                              {/* Enrollment is unavailable; offer status details without an active enrollment action. */}
                               {u.role === 'CADET' && (
-                                <button
-                                  className="btn-secondary btn-sm"
-                                  style={{
-                                    padding: '0.25rem 0.6rem',
-                                    fontSize: '0.75rem',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '0.25rem',
-                                  }}
-                                  onClick={() => setEnrollCadetTarget(u)}
-                                  title="Enroll or Re-enroll Biometric Face"
-                                >
-                                  <Camera size={11} />
-                                  <span>Enroll Face</span>
-                                </button>
+                                <div className="directory-biometric-status">
+                                  <span className="biometric-unavailable-label" aria-label="Biometric enrollment unavailable">
+                                    Enrollment unavailable
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="directory-details-button"
+                                    onClick={() => setEnrollCadetTarget(u)}
+                                    aria-label="View why biometric enrollment is unavailable"
+                                  >
+                                    Why unavailable?
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </td>
@@ -5147,17 +5146,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
         </Suspense>
       )}
 
-      {/* BIOMETRIC ENROLLMENT MODAL */}
+      {/* BIOMETRIC ENROLLMENT AVAILABILITY INFORMATION */}
       {enrollCadetTarget && (
-        <Suspense fallback={<div role="status" aria-live="polite">Loading enrollment form…</div>}>
+        <Suspense fallback={null}>
           <FaceEnrollmentModal
-            cadet={enrollCadetTarget}
-            token={token || ''}
             onClose={() => setEnrollCadetTarget(null)}
-            onEnrolled={() => {
-              fetchAdminUsers();
-              fetchPlatoonCadets();
-            }}
           />
         </Suspense>
       )}
