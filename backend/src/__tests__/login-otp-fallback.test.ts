@@ -10,6 +10,7 @@ let emailResult = true;
 let deliveredEmailOtp = '';
 let recentChallengeCount = 0;
 const deliveryCalls: string[] = [];
+const knownUsers = new Map<string, any>();
 const fakePrisma: any = {
   otpChallenge: {
     create: async ({ data }: any) => {
@@ -17,7 +18,10 @@ const fakePrisma: any = {
       challenges.set(challenge.id, challenge);
       return challenge;
     },
-    findUnique: async ({ where }: any) => challenges.get(where.id) || null,
+    findUnique: async ({ where }: any) => {
+      const challenge = challenges.get(where.id);
+      return challenge ? { ...challenge, user: knownUsers.get(challenge.userId) || null } : null;
+    },
     delete: async ({ where }: any) => { challenges.delete(where.id); return {}; },
     deleteMany: async () => ({ count: 0 }),
     updateMany: async ({ where, data }: any) => {
@@ -40,7 +44,10 @@ const fakePrisma: any = {
     },
     count: async () => recentChallengeCount,
   },
-  user: { findFirst: async () => null },
+  user: {
+    findFirst: async () => null,
+    findUnique: async ({ where }: any) => knownUsers.get(where.id) || null,
+  },
 };
 const originalLoad = Module._load;
 Module._load = function (request: string, parent: any, isMain: boolean) {
@@ -56,11 +63,12 @@ Module._load = function (request: string, parent: any, isMain: boolean) {
   }
   return originalLoad.call(this, request, parent, isMain);
 };
-const { startLoginOtp, requestRegistrationOtp, resendAuthOtp, verifyRegistrationOtp } = require('../controllers/otpAuth.controller') as typeof import('../controllers/otpAuth.controller');
+const { startLoginOtp, requestRegistrationOtp, verifyRegistrationOtp, resendAuthOtp, verifyLoginOtp } = require('../controllers/otpAuth.controller') as typeof import('../controllers/otpAuth.controller');
 Module._load = originalLoad;
 
 const response = () => ({ statusCode: 200, body: undefined as any, status(code: number) { this.statusCode = code; return this; }, json(body: unknown) { this.body = body; } });
-const user = { id: 'synthetic-user', fullName: 'Test Cadet', email: 'cadet@example.test', emailVerified: true, phone: '+919876543210', mobileVerified: true, role: 'CADET' };
+const user = { id: 'synthetic-user', fullName: 'Test Cadet', email: 'cadet@example.test', emailVerified: true, phone: '+919876543210', mobileVerified: true, role: 'CADET', status: 'ACTIVE' };
+knownUsers.set(user.id, user);
 
 const run = async () => {
   process.env.OTP_SECRET = 'synthetic-otp-secret-for-isolated-test-only';
@@ -72,7 +80,7 @@ const run = async () => {
   await startLoginOtp({ ip: 'fallback-test', socket: { remoteAddress: 'fallback-test' } } as any, user as any, fallbackRes);
   assert.strictEqual(fallbackRes.statusCode, 200);
   assert.strictEqual(fallbackRes.body.otpRequired, true);
-  assert.deepStrictEqual(deliveryCalls, ['mobile', 'email']);
+  assert.deepStrictEqual(deliveryCalls, ['email'], 'Login OTP must use email even when mobile is verified.');
   assert.strictEqual(challenges.size, 1, 'Failed SMS challenge is removed; only the email challenge remains.');
   assert.strictEqual([...challenges.values()][0].destination, user.email);
   assert.ok(!JSON.stringify(fallbackRes.body).includes([...challenges.values()][0].otpHash));
@@ -84,14 +92,14 @@ const run = async () => {
   const failedRes: any = response();
   await startLoginOtp({ ip: 'delivery-failure-test', socket: { remoteAddress: 'delivery-failure-test' } } as any, user as any, failedRes);
   assert.strictEqual(failedRes.statusCode, 503);
-  assert.deepStrictEqual(deliveryCalls, ['mobile', 'email']);
+  assert.deepStrictEqual(deliveryCalls, ['email']);
   assert.strictEqual(challenges.size, 0, 'No undeliverable OTP challenge remains active.');
   assert.ok(!JSON.stringify(failedRes.body).match(/secret|provider|password|\d{6}/i));
 
   deliveryCalls.length = 0;
   challenges.clear();
   recentChallengeCount = 5;
-  const priorChallenge = { id: 'prior-active-challenge', userId: user.id, destination: user.phone, purpose: 'LOGIN', otpHash: 'synthetic-hash', consumedAt: null };
+  const priorChallenge = { id: 'prior-active-challenge', userId: user.id, destination: user.email, purpose: 'LOGIN', otpHash: 'synthetic-hash', consumedAt: null };
   challenges.set(priorChallenge.id, priorChallenge);
   const limitedRes: any = response();
   await startLoginOtp({ ip: 'rate-limit-preservation-test', socket: { remoteAddress: 'rate-limit-preservation-test' } } as any, user as any, limitedRes);
@@ -105,34 +113,54 @@ const run = async () => {
   emailResult = true;
   const emailUnverifiedRes: any = response();
   await startLoginOtp({ ip: 'email-policy-test', socket: { remoteAddress: 'email-policy-test' } } as any, { ...user, emailVerified: false } as any, emailUnverifiedRes);
-  assert.strictEqual(emailUnverifiedRes.statusCode, 503);
-  assert.deepStrictEqual(deliveryCalls, ['mobile'], 'An unverified cadet email must not be used for fallback.');
+  assert.strictEqual(emailUnverifiedRes.statusCode, 403);
+  assert.deepStrictEqual(deliveryCalls, [], 'An unverified cadet email is not eligible and SMS is never a fallback.');
   assert.strictEqual(challenges.size, 0);
 
-  // Registration is email-only. Login's mobile-to-email fallback above remains intact.
   deliveryCalls.length = 0;
   challenges.clear();
+  smsResult = false;
+  const officerEmailRes: any = response();
+  const unverifiedOfficer = { ...user, id: 'synthetic-officer', email: 'officer@example.test', emailVerified: false, phone: null, mobileVerified: false, role: 'ADMIN_ANO' };
+  knownUsers.set(unverifiedOfficer.id, unverifiedOfficer);
+  await startLoginOtp({ ip: 'officer-unverified-email-policy', socket: { remoteAddress: 'officer-unverified-email-policy' } } as any, unverifiedOfficer as any, officerEmailRes);
+  assert.strictEqual(officerEmailRes.statusCode, 200);
+  assert.strictEqual(officerEmailRes.body.otpRequired, true, 'Officer email ownership does not bypass OTP verification.');
+  assert.deepStrictEqual(deliveryCalls, ['email'], 'Provisioned officers may receive OTP at their registered email before emailVerified is set.');
+  assert.strictEqual([...challenges.values()][0].destination, unverifiedOfficer.email);
+
+  const legacyMobileChallenge = {
+    id: 'legacy-mobile-login-challenge', userId: user.id, destination: user.phone, purpose: 'LOGIN',
+    otpHash: 'legacy-synthetic-hash', consumedAt: null, lastSentAt: new Date(Date.now() - 60_000),
+    sendCount: 1, attemptCount: 0, expiresAt: new Date(Date.now() + 60_000),
+  };
+  challenges.set(legacyMobileChallenge.id, legacyMobileChallenge);
+  deliveryCalls.length = 0;
+  const legacyResendRes: any = response();
+  await resendAuthOtp({ ip: 'legacy-mobile-resend', body: { challengeId: legacyMobileChallenge.id } } as any, legacyResendRes);
+  assert.strictEqual(legacyResendRes.statusCode, 400);
+  assert.deepStrictEqual(deliveryCalls, [], 'Legacy mobile login challenge cannot be resent through SMS.');
+  assert.strictEqual(legacyMobileChallenge.otpHash, null, 'Legacy SMS challenge is invalidated.');
+
+  legacyMobileChallenge.otpHash = 'legacy-synthetic-hash';
+  legacyMobileChallenge.consumedAt = null;
+  const legacyVerifyRes: any = response();
+  await verifyLoginOtp({ ip: 'legacy-mobile-verify', body: { challengeId: legacyMobileChallenge.id, otp: '000000' } } as any, legacyVerifyRes);
+  assert.strictEqual(legacyVerifyRes.statusCode, 400);
+  assert.strictEqual(legacyVerifyRes.body.token, undefined, 'Legacy SMS challenge cannot authenticate.');
+  assert.strictEqual(legacyMobileChallenge.otpHash, null, 'Legacy SMS challenge is invalidated during verification too.');
+  assert.ok(legacyMobileChallenge.consumedAt);
+
+  // Registration is email-only; mobile registration requests must never send SMS.
+  deliveryCalls.length = 0;
+  challenges.clear();
+  smsFailure = 'NOT_CONFIGURED';
   const mobileFailureRes: any = response();
   await requestRegistrationOtp({ ip: 'registration-mobile-unconfigured', body: { channel: 'mobile', destination: '+919876543210' } } as any, mobileFailureRes);
   assert.strictEqual(mobileFailureRes.statusCode, 400);
-  assert.match(mobileFailureRes.body.message, /email verification is required/i);
-  assert.doesNotMatch(mobileFailureRes.body.message, /SMS delivery is not configured/i);
-  assert.deepStrictEqual(deliveryCalls, [], 'Registration never dispatches an SMS.');
-  assert.strictEqual(challenges.size, 0, 'A mobile registration challenge is not created.');
-
-  challenges.set('legacy-mobile-registration', {
-    id: 'legacy-mobile-registration', purpose: 'REGISTRATION_MOBILE', destination: '+919876543210',
-    consumedAt: null, otpHash: 'synthetic-hash', expiresAt: new Date(Date.now() + 60_000),
-    lastSentAt: new Date(0), sendCount: 1, attemptCount: 0, createdAt: new Date(),
-  });
-  const mobileVerifyRes: any = response();
-  await verifyRegistrationOtp({ ip: 'registration-mobile-verify', body: { channel: 'mobile', challengeId: 'legacy-mobile-registration', otp: '123456' } } as any, mobileVerifyRes);
-  assert.strictEqual(mobileVerifyRes.statusCode, 400);
-  const mobileResendRes: any = response();
-  await resendAuthOtp({ ip: 'registration-mobile-resend', body: { challengeId: 'legacy-mobile-registration' } } as any, mobileResendRes);
-  assert.strictEqual(mobileResendRes.statusCode, 400);
-  assert.deepStrictEqual(deliveryCalls, [], 'Legacy mobile registration challenges cannot be verified or resent.');
-  challenges.clear();
+  assert.match(mobileFailureRes.body.message, /Email verification is required/i);
+  assert.deepStrictEqual(deliveryCalls, [], 'Registration does not request SMS delivery.');
+  assert.strictEqual(challenges.size, 0, 'Registration does not create a mobile OTP challenge.');
 
   deliveryCalls.length = 0;
   emailResult = false;
@@ -167,11 +195,13 @@ const run = async () => {
   assert.strictEqual(activeChallenges.length, 1, 'Only the newest login OTP remains active.');
 
   delete process.env.OTP_SECRET;
-  console.log('[PASS] Login OTP falls back from failed SMS to eligible email without exposing OTP/provider details.');
-  console.log('[PASS] Unavailable SMS and email return controlled 503 and remove undeliverable challenges.');
-  console.log('[PASS] Rate-limited login preserves the prior active challenge; unverified email is not used as fallback.');
+  console.log('[PASS] Login OTP uses email only even when a verified mobile number exists.');
+  console.log('[PASS] Email delivery failure returns controlled 503 and removes undeliverable challenges.');
+  console.log('[PASS] Rate-limited login preserves the prior active email challenge; unverified cadet email is rejected.');
+  console.log('[PASS] Unverified officer email may receive login OTP without bypassing OTP verification.');
   console.log('[PASS] Repeated successful login leaves only one active OTP challenge.');
-  console.log('[PASS] Registration is email-only, mobile registration OTP is rejected, and login SMS fallback remains available.');
+  console.log('[PASS] Legacy mobile login challenges cannot be resent or redeemed.');
+  console.log('[PASS] Registration sends and verifies email OTP; mobile registration requests are rejected without SMS.');
 };
 
 run().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -17,9 +17,11 @@ import {
   revokeBiometricConsent,
   getBiometricEnrollmentRoster,
   getEligibleBiometrics,
+  getSessionEligibleCadets,
   getSessionLiveStats,
 } from '../controllers/attendance.controller';
 import { authenticateToken, requireRole } from '../middleware/auth.middleware';
+import { denyUnclearedBiometricProvider } from '../middleware/biometricProviderClearance';
 
 const router = Router();
 
@@ -64,6 +66,7 @@ router.get(
 router.get(
   '/sessions/:sessionId/verification-challenge',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  denyUnclearedBiometricProvider,
   issueVerificationChallenge
 );
 
@@ -71,6 +74,7 @@ router.get(
 router.post(
   '/sessions/:sessionId/verify-face',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  denyUnclearedBiometricProvider,
   verifyFaceAttendance
 );
 
@@ -78,7 +82,15 @@ router.post(
 router.get(
   '/sessions/:sessionId/eligible-biometrics',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  denyUnclearedBiometricProvider,
   getEligibleBiometrics
+);
+
+// Authorized, non-biometric roster for manual attendance fallback.
+router.get(
+  '/sessions/:sessionId/eligible-cadets',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  getSessionEligibleCadets
 );
 
 // Real-Time Live Counter Stats — Expected / Present / Remaining (DB authoritative)
@@ -113,12 +125,14 @@ router.get(
 router.post(
   '/biometrics/enroll',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  denyUnclearedBiometricProvider,
   enrollBiometricTemplate
 );
 
 router.get(
   '/biometrics/roster',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  denyUnclearedBiometricProvider,
   getBiometricEnrollmentRoster
 );
 

@@ -19,7 +19,6 @@ const createRequest = (overrides: Record<string, unknown> = {}) => ({
     email: 'optional-bio-001@aitpune.test',
     phone: '9876543210',
     password: 'Synthetic-Only-Password-482!',
-    mobileChallengeId: 'mobile-proof-fixture',
     emailChallengeId: 'email-proof-fixture',
     ...overrides,
   },
@@ -40,8 +39,8 @@ async function run() {
   let duplicateMode = false;
   const now = new Date();
   const proofs: Record<string, any> = {
-    'mobile-proof-fixture': { id: 'mobile-proof-fixture', purpose: 'REGISTRATION_MOBILE', destination: '+919876543210', verifiedAt: now, proofExpiresAt: new Date(now.getTime() + 60_000), consumedAt: null },
     'email-proof-fixture': { id: 'email-proof-fixture', purpose: 'REGISTRATION_EMAIL', destination: 'optional-bio-001@aitpune.test', verifiedAt: now, proofExpiresAt: new Date(now.getTime() + 60_000), consumedAt: null },
+    'unverified-email-proof': { id: 'unverified-email-proof', purpose: 'REGISTRATION_EMAIL', destination: 'optional-bio-001@aitpune.test', verifiedAt: null, proofExpiresAt: null, consumedAt: null },
   };
 
   try {
@@ -67,9 +66,9 @@ async function run() {
     assert.strictEqual(absentResponse.body.success, true);
     assert.strictEqual(absentResponse.body.status, 'UNDER_REVIEW');
     assert.strictEqual(absentResponse.body.biometricEnrolled, false);
-    assert.strictEqual(lastCreatedUserData.mobileVerified, false);
+    assert.strictEqual(lastCreatedUserData.mobileVerified, false, 'A valid mobile is stored without mobile OTP verification.');
     assert.strictEqual(lastCreatedUserData.emailVerified, true);
-    assert.deepStrictEqual(consumedProofIds, ['email-proof-fixture']);
+    assert.deepStrictEqual(consumedProofIds, ['email-proof-fixture'], 'Only the verified email proof is consumed.');
 
     // Explicit refusal is also valid. Legacy biometric fields are ignored and never persisted.
     const refusedResponse = createResponse();
@@ -92,15 +91,19 @@ async function run() {
     assert.strictEqual(missingFieldResponse.statusCode, 400);
     const missingMobileResponse = createResponse();
     await register(createRequest({ phone: '' }) as any, missingMobileResponse as any);
-    assert.strictEqual(missingMobileResponse.statusCode, 400, 'Mobile number remains mandatory.');
+    assert.strictEqual(missingMobileResponse.statusCode, 400, 'A mobile number remains mandatory.');
+    const invalidMobileResponse = createResponse();
+    await register(createRequest({ phone: 'not-a-mobile-number' }) as any, invalidMobileResponse as any);
+    assert.strictEqual(invalidMobileResponse.statusCode, 400, 'An invalid mobile number is rejected.');
 
     const weakPasswordResponse = createResponse();
     await register(createRequest({ password: 'weak' }) as any, weakPasswordResponse as any);
     assert.strictEqual(weakPasswordResponse.statusCode, 400);
 
     const invalidProofResponse = createResponse();
-    await register(createRequest({ emailChallengeId: 'missing-email-proof' }) as any, invalidProofResponse as any);
+    await register(createRequest({ emailChallengeId: 'unverified-email-proof' }) as any, invalidProofResponse as any);
     assert.strictEqual(invalidProofResponse.statusCode, 400);
+    assert.strictEqual(invalidProofResponse.body.message, 'Email verification is required before submitting the application.');
     assert.strictEqual(userCreateCalls, 2);
 
     duplicateMode = true;
@@ -111,9 +114,10 @@ async function run() {
 
     console.log('[PASS] Registration succeeds without biometric fields and does not create biometric templates');
     console.log('[PASS] Registration succeeds when biometric consent is false');
-    console.log('[PASS] Registration succeeds without mobile OTP and stores mobileVerified=false');
-    console.log('[PASS] Email OTP remains mandatory and is the only registration proof consumed');
-    console.log('[PASS] Existing required-field, password, and duplicate-account validations remain enforced');
+    console.log('[PASS] Valid mobile with verified email succeeds without mobile OTP and stores mobileVerified=false');
+    console.log('[PASS] Missing or invalid mobile number is rejected');
+    console.log('[PASS] Unverified email proof is rejected');
+    console.log('[PASS] Existing required-field, password, OTP proof, and duplicate-account validations remain enforced');
   } finally {
     (prisma.otpChallenge as any).findUnique = originals.findChallenge;
     (prisma.otpChallenge as any).updateMany = originals.updateChallenges;

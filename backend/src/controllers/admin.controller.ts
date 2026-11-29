@@ -9,6 +9,10 @@ import { Role, AccountStatus } from '@prisma/client';
 export const listUsers = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { search, role, status, platoon, year, rank, team, faceEnrolled, page, pageSize } = req.query;
+    if (faceEnrolled !== undefined && req.user?.role !== 'ADMIN_ANO') {
+      res.status(403).json({ success: false, message: 'Biometric enrollment filtering is restricted to administrators.' });
+      return;
+    }
 
     const whereClause: any = {};
 
@@ -197,7 +201,6 @@ export const updateUserStatus = async (req: AuthRequest, res: Response): Promise
       if (['INACTIVE', 'PASSED_OUT', 'REJECTED', 'HOLD', 'RETURNED'].includes(status)) {
         const now = new Date();
         await tx.authSession.updateMany({ where: { userId: nextUser.id, revokedAt: null }, data: { revokedAt: now } });
-        await tx.trustedDevice.updateMany({ where: { userId: nextUser.id, revokedAt: null }, data: { revokedAt: now } });
       }
       return nextUser;
     });

@@ -64,6 +64,7 @@ export const getCadetServiceRecord = async (req: AuthRequest, res: Response): Pr
       res.status(404).json({ success: false, message: 'Cadet not found' });
       return;
     }
+    const canViewBiometricMetadata = req.user.role === 'ADMIN_ANO';
 
     const [attendance, attendanceSummary, camps, duties, certificates, leaves, approvals, rankHistory, faceEnrollment, timeline, lifecycleMap] = await Promise.all([
       prisma.trainingAttendance.findMany({
@@ -89,9 +90,11 @@ export const getCadetServiceRecord = async (req: AuthRequest, res: Response): Pr
       prisma.rankHistory.findMany({
         where: { cadetId }, include: { changedBy: { select: { fullName: true, role: true } } }, orderBy: { changedAt: 'desc' },
       }),
-      prisma.biometricTemplate.findUnique({
-        where: { cadetId }, select: { qualityScore: true, registeredBy: true, registeredAt: true, updatedAt: true },
-      }),
+      canViewBiometricMetadata
+        ? prisma.biometricTemplate.findUnique({
+          where: { cadetId }, select: { qualityScore: true, registeredAt: true },
+        })
+        : Promise.resolve(null),
       prisma.timelineEvent.findMany({ where: { cadetId }, orderBy: { eventDate: 'desc' }, take: 200 }),
       getCadetLifecycleHistory([cadetId]),
     ]);
@@ -104,7 +107,11 @@ export const getCadetServiceRecord = async (req: AuthRequest, res: Response): Pr
     res.json({
       success: true,
       serviceRecord: {
-        currentInformation: { ...cadet, statusDetails, faceEnrolled: Boolean(faceEnrollment), faceEnrollment },
+        currentInformation: {
+          ...cadet,
+          statusDetails,
+          ...(canViewBiometricMetadata ? { faceEnrolled: Boolean(faceEnrollment), faceEnrollment } : {}),
+        },
         historicalInformation: {
           attendance,
           attendanceSummary: attendanceSummary.reduce((summary, entry) => ({ ...summary, [entry.status]: entry._count._all }), {} as Record<string, number>),

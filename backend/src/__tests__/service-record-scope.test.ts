@@ -6,6 +6,8 @@ import { getCadetServiceRecord } from '../controllers/serviceRecord.controller';
 async function run(): Promise<void> {
   const originalUserFindUnique = prisma.user.findUnique;
   const originalAssignmentsFindMany = prisma.drillInstructorAssignment.findMany;
+  const originalSeniorAssignmentFindFirst = prisma.seniorAssignment.findFirst;
+  const originalPlatoonAssignmentsFindMany = prisma.platoonSeniorAssignment.findMany;
   const originalDataReaders = {
     attendanceFindMany: prisma.trainingAttendance.findMany,
     attendanceGroupBy: prisma.trainingAttendance.groupBy,
@@ -74,9 +76,43 @@ async function run(): Promise<void> {
     assert.strictEqual(assignedResponse.statusCode, 200);
     assert.strictEqual(assignedResponse.body.serviceRecord.currentInformation.id, 'synthetic-cadet-alpha');
     console.log('[PASS] Drill Instructor can read a cadet service record in an assigned platoon.');
+
+    const biometricMetadata = { qualityScore: 0.91, registeredAt: new Date('2026-01-01T00:00:00.000Z') };
+    let biometricReads = 0;
+    (prisma.user as any).findUnique = async ({ select }: any) => select?.fullName
+      ? cadet
+      : { platoonName: 'Alpha' };
+    (prisma.seniorAssignment as any).findFirst = async () => ({ cadetId: cadet.id });
+    (prisma.platoonSeniorAssignment as any).findMany = async () => [{ platoon: { name: 'Alpha' } }];
+    (prisma.biometricTemplate as any).findUnique = async () => { biometricReads += 1; return biometricMetadata; };
+
+    const administratorResponse: any = { statusCode: 200, body: undefined, status(code: number) { this.statusCode = code; return this; }, json(body: unknown) { this.body = body; } };
+    await getCadetServiceRecord({ params: { cadetId: cadet.id }, user: { id: 'synthetic-admin', role: 'ADMIN_ANO' } } as any, administratorResponse);
+    assert.strictEqual(administratorResponse.statusCode, 200);
+    assert.strictEqual(administratorResponse.body.serviceRecord.currentInformation.faceEnrollment.qualityScore, biometricMetadata.qualityScore);
+    assert.strictEqual(administratorResponse.body.serviceRecord.currentInformation.faceEnrolled, true);
+    assert.strictEqual(biometricReads, 1, 'ADMIN_ANO may read the enrollment summary');
+
+    for (const role of ['PLATOON_SENIOR', 'SENIOR', 'DRILL_INSTRUCTOR', 'CADET']) {
+      const beforeRead: number = biometricReads;
+      const response: any = { statusCode: 200, body: undefined, status(code: number) { this.statusCode = code; return this; }, json(body: unknown) { this.body = body; } };
+      const userId = role === 'CADET' ? cadet.id : `synthetic-${role.toLowerCase()}`;
+      await getCadetServiceRecord({
+        params: { cadetId: role === 'CADET' ? 'me' : cadet.id },
+        user: { id: userId, role, platoonName: 'Alpha' },
+      } as any, response);
+      assert.strictEqual(response.statusCode, 200, `${role} retains existing service-record access`);
+      const currentInformation = response.body.serviceRecord.currentInformation;
+      assert.strictEqual('faceEnrollment' in currentInformation, false, `${role} receives no enrollment object`);
+      assert.strictEqual('faceEnrolled' in currentInformation, false, `${role} receives no enrollment-presence flag`);
+      assert.strictEqual(biometricReads, beforeRead, `${role} does not trigger a biometric metadata query`);
+    }
+    console.log('[PASS] Service-record enrollment metadata is available only to ADMIN_ANO; other roles retain their existing records without biometric fields.');
   } finally {
     (prisma.user as any).findUnique = originalUserFindUnique;
     (prisma.drillInstructorAssignment as any).findMany = originalAssignmentsFindMany;
+    (prisma.seniorAssignment as any).findFirst = originalSeniorAssignmentFindFirst;
+    (prisma.platoonSeniorAssignment as any).findMany = originalPlatoonAssignmentsFindMany;
     (prisma.trainingAttendance as any).findMany = originalDataReaders.attendanceFindMany;
     (prisma.trainingAttendance as any).groupBy = originalDataReaders.attendanceGroupBy;
     (prisma.campParticipant as any).findMany = originalDataReaders.campParticipants;

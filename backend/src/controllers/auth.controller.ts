@@ -9,16 +9,9 @@ import { startLoginOtp } from './otpAuth.controller';
 import { normalizePhoneNumber } from '../services/attendanceNotification.service';
 import { ProcessLocalRateLimitStore } from '../services/rateLimitStore';
 import { validatePassword } from '../services/passwordPolicy';
-import {
-  getTrustedDeviceClearCookieOptions,
-  getTrustedDeviceCookieName,
-  hashTrustedDeviceToken,
-  isAccountEligibleForTrustedDevice,
-  isLoginOtpExemptForStagingAccount,
-} from '../services/trustedDevicePolicy';
+import { isLoginAccountStatusEligible } from '../services/loginEligibility';
 
 const failedLoginAttempts = new ProcessLocalRateLimitStore(20_000);
-const trustedDeviceMgmtLimiter = new ProcessLocalRateLimitStore(10_000);
 const LOGIN_FAILURE_LIMIT = 10;
 const LOGIN_FAILURE_WINDOW_MS = 15 * 60_000;
 // A process-random hash equalizes bcrypt work for nonexistent identifiers without a hardcoded password.
@@ -29,14 +22,12 @@ const loginIdentifierKey = (identifier: string): string =>
 
 export const recordLoginFailure = async (actorId?: string) => {
   try {
-    await prisma.auditLog.create({
-      data: {
-        actorId: actorId || 'UNKNOWN', actorName: actorId ? 'Account holder' : 'Unknown principal',
-        action: 'AUTH_LOGIN_FAILED', targetType: 'AUTHENTICATION', targetId: actorId || null,
-        // Do not persist the submitted identifier or a guessable hash of it.
-        details: null,
-      }
-    });
+    await prisma.auditLog.create({ data: {
+      actorId: actorId || 'UNKNOWN', actorName: actorId ? 'Account holder' : 'Unknown principal',
+      action: 'AUTH_LOGIN_FAILED', targetType: 'AUTHENTICATION', targetId: actorId || null,
+      // Do not persist the submitted identifier or a guessable hash of it.
+      details: null,
+    } });
   } catch {
     // Keep the audit failure visible without logging the submitted identifier or
     // provider/database error. The login handler returns a controlled 503.
@@ -93,12 +84,10 @@ export const register = async (req: Request, res: Response): Promise<void> => {
       res.status(400).json({ success: false, message: 'A valid mobile number and verified email are required before submitting the application.' });
       return;
     }
-
     const now = new Date();
     const emailProof = await prisma.otpChallenge.findUnique({
       where: { id: String(emailChallengeId) },
     });
-
     if (!emailProof || emailProof.purpose !== OtpPurpose.REGISTRATION_EMAIL || emailProof.destination !== trimmedEmail || !emailProof.verifiedAt || !emailProof.proofExpiresAt || emailProof.proofExpiresAt <= now || emailProof.consumedAt) {
       res.status(400).json({ success: false, message: 'Email verification is required before submitting the application.' });
       return;
@@ -150,10 +139,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
 
     // 5. Atomic Registration Transaction (Phase 8 & 12)
     const [newUser] = await prisma.$transaction(async (tx) => {
-      const emailConsumed = await tx.otpChallenge.updateMany({
-        where: { id: emailProof.id, purpose: OtpPurpose.REGISTRATION_EMAIL, verifiedAt: { not: null }, proofExpiresAt: { gt: now }, consumedAt: null },
-        data: { consumedAt: now },
-      });
+      const emailConsumed = await tx.otpChallenge.updateMany({ where: { id: emailProof.id, purpose: OtpPurpose.REGISTRATION_EMAIL, verifiedAt: { not: null }, proofExpiresAt: { gt: now }, consumedAt: null }, data: { consumedAt: now } });
       if (emailConsumed.count !== 1) throw new Error('VERIFICATION_PROOF_INVALID');
       const user = await tx.user.create({
         data: {
@@ -194,7 +180,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
       res.status(400).json({ success: false, message: 'Email verification is required before submitting the application.' });
       return;
     }
-    console.error('Registration error:', error);
+    console.error('[AUTH_FAILURE] Registration processing failed.');
 
     // Specific Prisma Unique Constraint Error mapping
     if (error?.code === 'P2002') {
@@ -352,136 +338,10 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // DEF-01: Officers normally require OTP before a session is granted.
-    // Staging-only OTP exemption: strictly gated to the 3 allowlisted staging
-    // panel accounts (exact immutable userId + role) when server-side
-    // NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED=true on verified staging.
-    if (isLoginOtpExemptForStagingAccount(user)) {
-      const jwtSecret = process.env.JWT_SECRET;
-      if (!jwtSecret) {
-        res.status(503).json({ success: false, message: 'Login is temporarily unavailable.' });
-        return;
-      }
-      const rememberMe = req.body?.rememberMe === true;
-      const sessionDurationMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
-      const expiresAt = new Date(Date.now() + sessionDurationMs);
-      const session = await prisma.$transaction(async (tx) => {
-        const created = await tx.authSession.create({ data: { userId: user.id, expiresAt } });
-        await tx.auditLog.create({
-          data: {
-            actorId: user.id,
-            actorName: user.fullName,
-            action: 'AUTH_STAGING_OTP_EXEMPT_LOGIN',
-            targetType: 'AUTH_SESSION',
-            targetId: created.id,
-          },
-        });
-        return created;
-      });
-      const token = jwt.sign(
-        { userId: user.id, role: user.role, status: user.status, sid: session.id },
-        jwtSecret,
-        { expiresIn: Math.floor(sessionDurationMs / 1000) }
-      );
-      const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const };
-      res.cookie('ncc_token', token, rememberMe ? { ...cookieOptions, maxAge: sessionDurationMs } : cookieOptions);
-      res.json({
-        success: true,
-        otpExemptStaging: true,
-        message: 'Authentication successful.',
-        token,
-        user: {
-          id: user.id,
-          fullName: user.fullName,
-          regimentalNumber: user.regimentalNumber,
-          collegeRollNumber: user.collegeRollNumber,
-          email: user.email,
-          phone: user.phone,
-          year: user.year,
-          branch: user.branch,
-          platoonName: user.platoonName,
-          role: user.role,
-          status: user.status,
-          profilePhotoUrl: user.profilePhotoUrl,
-        },
-      });
+    // Fail closed for missing or unknown account roles/statuses.
+    if (!isLoginAccountStatusEligible(user.role, user.status)) {
+      res.status(403).json({ success: false, status: user.status, message: 'Your account is not eligible to sign in.' });
       return;
-    }
-
-    // Staging-only trusted device: ONLY for allowlisted staging accounts (exact immutable
-    // userId + role) when server-side staging policy is enabled and a valid, unexpired,
-    // unrevoked HttpOnly trusted-device cookie is presented after password verification.
-    if (isAccountEligibleForTrustedDevice(user)) {
-      const cookieName = getTrustedDeviceCookieName(user.id);
-      const rawTrustedToken = typeof req.cookies?.[cookieName] === 'string'
-        ? req.cookies[cookieName]
-        : '';
-      const tokenHash = rawTrustedToken ? hashTrustedDeviceToken(rawTrustedToken) : null;
-      if (tokenHash) {
-        const now = new Date();
-        const device = await prisma.trustedDevice.findUnique({
-          where: { tokenHash },
-          select: { id: true, userId: true, expiresAt: true, revokedAt: true },
-        });
-        if (device && device.userId === user.id && !device.revokedAt && device.expiresAt.getTime() > now.getTime()) {
-          const jwtSecret = process.env.JWT_SECRET;
-          if (!jwtSecret) {
-            res.status(503).json({ success: false, message: 'Login is temporarily unavailable.' });
-            return;
-          }
-          const rememberMe = req.body?.rememberMe === true;
-          const sessionDurationMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
-          const expiresAt = new Date(now.getTime() + sessionDurationMs);
-          const session = await prisma.$transaction(async (tx) => {
-            const touched = await tx.trustedDevice.updateMany({
-              where: { id: device.id, userId: user.id, revokedAt: null, expiresAt: { gt: now } },
-              data: { lastUsedAt: now },
-            });
-            if (touched.count !== 1) return null;
-            const created = await tx.authSession.create({ data: { userId: user.id, expiresAt } });
-            await tx.auditLog.create({
-              data: {
-                actorId: user.id,
-                actorName: user.fullName,
-                action: 'AUTH_TRUSTED_DEVICE_LOGIN',
-                targetType: 'TRUSTED_DEVICE',
-                targetId: device.id,
-              },
-            });
-            return created;
-          });
-          if (session) {
-            const token = jwt.sign(
-              { userId: user.id, role: user.role, status: user.status, sid: session.id },
-              jwtSecret,
-              { expiresIn: Math.floor(sessionDurationMs / 1000) }
-            );
-            const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const };
-            res.cookie('ncc_token', token, rememberMe ? { ...cookieOptions, maxAge: sessionDurationMs } : cookieOptions);
-            res.json({
-              success: true,
-              trustedDeviceUsed: true,
-              message: 'Authentication successful.',
-              token,
-              user: {
-                id: user.id,
-                fullName: user.fullName,
-                regimentalNumber: user.regimentalNumber,
-                collegeRollNumber: user.collegeRollNumber,
-                email: user.email,
-                phone: user.phone,
-                year: user.year,
-                branch: user.branch,
-                platoonName: user.platoonName,
-                role: user.role,
-                status: user.status,
-                profilePhotoUrl: user.profilePhotoUrl,
-              },
-            });
-            return;
-          }
-        }
-      }
     }
 
     await startLoginOtp(req, user, res);
@@ -494,7 +354,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       });
       return;
     }
-    console.error('Login error:', error);
+    console.error('[AUTH_FAILURE] Login processing failed.');
     res.status(500).json({
       success: false,
       message: 'Institutional authentication error.',
@@ -512,8 +372,8 @@ export const getMe = async (req: AuthRequest, res: Response): Promise<void> => {
       success: true,
       user: req.user,
     });
-  } catch (error) {
-    console.error('getMe error:', error);
+  } catch {
+    console.error('[AUTH_FAILURE] Profile retrieval failed.');
     res.status(500).json({ success: false, message: 'Failed to retrieve profile' });
   }
 };
@@ -543,18 +403,16 @@ export const logout = async (req: Request, res: Response): Promise<void> => {
             data: { revokedAt: new Date() },
           });
           if (changed.count === 1) {
-            await tx.auditLog.create({
-              data: {
-                actorId: decoded.userId!, actorName: 'Authenticated account', action: 'AUTH_LOGOUT',
-                targetType: 'AUTH_SESSION', targetId: decoded.sid!,
-              }
-            });
+            await tx.auditLog.create({ data: {
+              actorId: decoded.userId!, actorName: 'Authenticated account', action: 'AUTH_LOGOUT',
+              targetType: 'AUTH_SESSION', targetId: decoded.sid!,
+            } });
           }
           return changed.count === 1;
         });
         if (didRevoke) revoked.add(decoded.sid);
-      } catch (error) {
-        console.error('Logout session revocation/audit failed:', error);
+      } catch {
+        console.error('[AUTH_FAILURE] Logout revocation/audit failed.');
         revocationFailed = true;
       }
     }
@@ -621,87 +479,9 @@ export const changeMyPassword = async (req: AuthRequest, res: Response): Promise
   await prisma.$transaction([
     prisma.user.update({ where: { id: req.user.id }, data: { passwordHash } }),
     prisma.authSession.updateMany({ where: { userId: req.user.id, revokedAt: null }, data: { revokedAt: now } }),
-    prisma.trustedDevice.updateMany({ where: { userId: req.user.id, revokedAt: null }, data: { revokedAt: now } }),
     prisma.otpChallenge.updateMany({ where: { userId: req.user.id, purpose: 'LOGIN', consumedAt: null }, data: { otpHash: null, consumedAt: now } }),
     prisma.auditLog.create({ data: { actorId: req.user.id, actorName: req.user.fullName, action: 'PASSWORD_CHANGED', targetType: 'USER_ACCOUNT', targetId: req.user.id } }),
   ]);
   res.clearCookie('ncc_token');
-  res.clearCookie(getTrustedDeviceCookieName(req.user.id), getTrustedDeviceClearCookieOptions());
   res.json({ success: true, message: 'Password changed. All sessions were revoked; sign in again with your new password.' });
-};
-
-export const listMyTrustedDevices = async (req: AuthRequest, res: Response): Promise<void> => {
-  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
-  const rate = await trustedDeviceMgmtLimiter.consume(`td:list:${req.user.id}`, 30, 10 * 60_000);
-  if (rate.limited) {
-    res.setHeader('Retry-After', String(Math.ceil(rate.retryAfterMs / 1000)));
-    res.status(429).json({ success: false, message: 'Too many requests. Please try again later.' });
-    return;
-  }
-  const now = new Date();
-  const devices = await prisma.trustedDevice.findMany({
-    where: { userId: req.user.id, revokedAt: null, expiresAt: { gt: now } },
-    orderBy: { createdAt: 'desc' },
-    take: 50,
-    select: { id: true, deviceLabel: true, createdAt: true, lastUsedAt: true, expiresAt: true },
-  });
-  res.json({ success: true, devices });
-};
-
-export const revokeMyTrustedDevice = async (req: AuthRequest, res: Response): Promise<void> => {
-  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
-  const rate = await trustedDeviceMgmtLimiter.consume(`td:revoke:${req.user.id}`, 30, 10 * 60_000);
-  if (rate.limited) {
-    res.setHeader('Retry-After', String(Math.ceil(rate.retryAfterMs / 1000)));
-    res.status(429).json({ success: false, message: 'Too many requests. Please try again later.' });
-    return;
-  }
-  const deviceId = String(req.params.deviceId || '');
-  const now = new Date();
-  const changed = await prisma.$transaction(async (tx) => {
-    const result = await tx.trustedDevice.updateMany({
-      where: { id: deviceId, userId: req.user!.id, revokedAt: null },
-      data: { revokedAt: now },
-    });
-    if (result.count === 1) {
-      await tx.auditLog.create({
-        data: {
-          actorId: req.user!.id,
-          actorName: req.user!.fullName,
-          action: 'AUTH_TRUSTED_DEVICE_REVOKED',
-          targetType: 'TRUSTED_DEVICE',
-          targetId: deviceId,
-        },
-      });
-    }
-    return result;
-  });
-  if (changed.count !== 1) { res.status(404).json({ success: false, message: 'Trusted device not found.' }); return; }
-  res.clearCookie(getTrustedDeviceCookieName(req.user.id), getTrustedDeviceClearCookieOptions());
-  res.json({ success: true, message: 'Trusted device revoked.' });
-};
-
-export const revokeAllMyTrustedDevices = async (req: AuthRequest, res: Response): Promise<void> => {
-  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
-  const rate = await trustedDeviceMgmtLimiter.consume(`td:revoke-all:${req.user.id}`, 15, 10 * 60_000);
-  if (rate.limited) {
-    res.setHeader('Retry-After', String(Math.ceil(rate.retryAfterMs / 1000)));
-    res.status(429).json({ success: false, message: 'Too many requests. Please try again later.' });
-    return;
-  }
-  const now = new Date();
-  const [revoked] = await prisma.$transaction([
-    prisma.trustedDevice.updateMany({ where: { userId: req.user.id, revokedAt: null }, data: { revokedAt: now } }),
-    prisma.auditLog.create({
-      data: {
-        actorId: req.user.id,
-        actorName: req.user.fullName,
-        action: 'AUTH_TRUSTED_DEVICES_REVOKED_ALL',
-        targetType: 'USER_ACCOUNT',
-        targetId: req.user.id,
-      },
-    }),
-  ]);
-  res.clearCookie(getTrustedDeviceCookieName(req.user.id), getTrustedDeviceClearCookieOptions());
-  res.json({ success: true, revokedCount: revoked.count, message: 'All trusted devices were revoked.' });
 };
