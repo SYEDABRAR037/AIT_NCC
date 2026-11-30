@@ -217,7 +217,7 @@ class NotificationWorkerQueue {
     });
 
     try {
-      let dispatchResult: { success: boolean; providerMessageId?: string; error?: string };
+      let dispatchResult: { success: boolean; notConfigured?: boolean; providerMessageId?: string; error?: string };
 
       if (record.channel === 'SMS') {
         dispatchResult = await this.dispatchSmsProvider(record.recipientPhone, record.messageContent, record.templateId);
@@ -226,15 +226,27 @@ class NotificationWorkerQueue {
       }
 
       if (dispatchResult.success) {
+        const isMockTest = process.env.NODE_ENV === 'test' || process.env.PURE_MOCK_TEST === 'true';
         await prisma.attendanceNotification.update({
           where: { id: notificationId },
           data: {
-            status: 'DELIVERED',
-            deliveredAt: new Date(),
+            status: isMockTest ? 'DELIVERED' : 'SENT',
+            sentAt: new Date(),
+            ...(isMockTest ? { deliveredAt: new Date() } : {}),
             providerMessageId: dispatchResult.providerMessageId || `CARRIER_ACK_${Date.now()}`,
           },
         });
-        console.log(`[ATTENDANCE NOTIFICATION DELIVERED] Channel: ${record.channel} | Recipient: ${maskPhoneNumber(record.recipientPhone)} | Event: ${record.eventType}`);
+        console.log(`[ATTENDANCE NOTIFICATION ${isMockTest ? 'DELIVERED' : 'SENT'}] Channel: ${record.channel} | Recipient: ${maskPhoneNumber(record.recipientPhone)} | Event: ${record.eventType}`);
+      } else if (dispatchResult.notConfigured) {
+        // Distinguish QUEUED (provider not configured) from SENT/DELIVERED; do not fake delivery.
+        await prisma.attendanceNotification.update({
+          where: { id: notificationId },
+          data: {
+            status: 'QUEUED',
+            failureReason: dispatchResult.error || 'PROVIDER_NOT_CONFIGURED',
+          },
+        });
+        console.warn(`[ATTENDANCE NOTIFICATION QUEUED — PROVIDER NOT CONFIGURED] Job ${notificationId} | Channel: ${record.channel}`);
       } else {
         const newRetryCount = record.retryCount + 1;
         if (newRetryCount < this.maxRetries) {
@@ -284,7 +296,7 @@ class NotificationWorkerQueue {
     phone: string,
     message: string,
     templateId?: string | null
-  ): Promise<{ success: boolean; providerMessageId?: string; error?: string }> {
+  ): Promise<{ success: boolean; notConfigured?: boolean; providerMessageId?: string; error?: string }> {
     const { finalRecipient, isTestMode } = resolveDispatchRecipient(phone);
 
     if (isTestMode) {
@@ -360,16 +372,12 @@ class NotificationWorkerQueue {
       }
     }
 
-    // ─── SIMULATION FALLBACK ─────────────────────────────────────────────────
-    console.log(`[SMS SIMULATION — No provider configured]`);
-    console.log(`  Recipient: ${finalRecipient}${isTestMode ? ' [TEST: 7893732737]' : ''}`);
-    console.log(`  Content: "${message}"`);
-    console.log(`  ─ Option A (India SMS): Recharge Fast2SMS ₹100 at fast2sms.com → API unlocks`);
-    console.log(`  ─ Option B (Global):    Sign up at twilio.com → get free $15.50 trial → add TWILIO_* keys to .env`);
-
+    // ─── NO PROVIDER CONFIGURED — STAY QUEUED (NEVER FAKE DELIVERED) ────────
+    console.warn(`[SMS PROVIDER NOT CONFIGURED] Keeping notification QUEUED for ${maskPhoneNumber(finalRecipient)}.`);
     return {
-      success: true,
-      providerMessageId: `SIM_SMS_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      success: false,
+      notConfigured: true,
+      error: 'PROVIDER_NOT_CONFIGURED: Configure FAST2SMS_API_KEY or TWILIO_* credentials for live SMS delivery.',
     };
   }
 
@@ -383,7 +391,7 @@ class NotificationWorkerQueue {
     phone: string,
     message: string,
     templateName?: string | null
-  ): Promise<{ success: boolean; providerMessageId?: string; error?: string }> {
+  ): Promise<{ success: boolean; notConfigured?: boolean; providerMessageId?: string; error?: string }> {
     const { finalRecipient, isTestMode } = resolveDispatchRecipient(phone);
 
     if (isTestMode) {
@@ -457,17 +465,12 @@ class NotificationWorkerQueue {
       }
     }
 
-    // ─── SIMULATION FALLBACK (no credentials configured) ─────────────────────
-    console.log(`[WHATSAPP SIMULATION — MSG91 not configured]`);
-    console.log(`  Recipient: ${finalRecipient}${isTestMode ? ' [TEST: 7893732737]' : ''}`);
-    console.log(`  Template: ${templateName || 'ncc_attendance_notification'}`);
-    console.log(`  Content: "${message.replace(/\n/g, ' ')}"`);
-    console.log(`  → To use real WhatsApp: Set MSG91_AUTH_KEY + MSG91_WHATSAPP_SRC in backend/.env`);
-    console.log(`  → Get free trial at: https://control.msg91.com`);
-
+    // ─── NO PROVIDER CONFIGURED — STAY QUEUED (NEVER FAKE DELIVERED) ────────
+    console.warn(`[WHATSAPP PROVIDER NOT CONFIGURED] Keeping notification QUEUED for ${maskPhoneNumber(finalRecipient)}.`);
     return {
-      success: true,
-      providerMessageId: `SIM_WA_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      success: false,
+      notConfigured: true,
+      error: 'PROVIDER_NOT_CONFIGURED: Configure MSG91_AUTH_KEY and MSG91_WHATSAPP_SRC for live WhatsApp delivery.',
     };
   }
 }

@@ -363,7 +363,7 @@ export const assignDrillInstructor = async (req: AuthRequest, res: Response): Pr
     }
     const platoon = await prisma.platoon.findUnique({ where: { id: String(platoonId) }, select: { id: true, name: true } });
     if (!platoon) {
-      res.status(400).json({ success: false, message: 'The selected platoon does not exist.' });
+      res.status(400).json({ success: false, message: 'The selected platoon does not exist. Create or list platoons via /api/admin/platoons first.' });
       return;
     }
     const assignment = await prisma.drillInstructorAssignment.upsert({
@@ -376,6 +376,36 @@ export const assignDrillInstructor = async (req: AuthRequest, res: Response): Pr
   } catch (error) {
     console.error('assignDrillInstructor error:', error);
     res.status(500).json({ success: false, message: 'Failed to assign Drill Instructor.' });
+  }
+};
+
+export const listPlatoons = async (_req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const platoons = await prisma.platoon.findMany({ orderBy: { name: 'asc' } });
+    res.json({ success: true, count: platoons.length, platoons });
+  } catch (error) {
+    console.error('listPlatoons error:', error);
+    res.status(500).json({ success: false, message: 'Failed to load platoons.' });
+  }
+};
+
+export const createPlatoon = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    if (!name || name.length < 2 || name.length > 80) {
+      res.status(400).json({ success: false, message: 'Platoon name must be between 2 and 80 characters.' });
+      return;
+    }
+    const existing = await prisma.platoon.findUnique({ where: { name } });
+    if (existing) {
+      res.status(409).json({ success: false, message: `Platoon "${name}" already exists.`, platoon: existing });
+      return;
+    }
+    const platoon = await prisma.platoon.create({ data: { name } });
+    res.status(201).json({ success: true, message: `Platoon "${platoon.name}" created.`, platoon });
+  } catch (error) {
+    console.error('createPlatoon error:', error);
+    res.status(500).json({ success: false, message: 'Failed to create platoon.' });
   }
 };
 

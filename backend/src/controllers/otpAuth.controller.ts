@@ -326,3 +326,144 @@ export const startLoginOtp = async (req: Request, user: { id: string; fullName: 
     res.status(503).json({ success: false, message: 'Unable to deliver a login verification code. Please try again later or contact NCC administration.' });
   }
 };
+
+/**
+ * Request an email verification OTP for an existing unverified account
+ * (e.g. bulk-imported cadets whose emailVerified is false).
+ * Never marks an email verified without proving inbox ownership via OTP.
+ */
+export const requestCadetEmailVerification = async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (await limited(req, res, 'email-verify-request', 5)) return;
+    if (!getOtpSecret()) { res.status(503).json({ success: false, message: 'Email verification is temporarily unavailable.' }); return; }
+
+    const identifier = String(req.body.identifier || req.body.regimentalNumber || '').trim();
+    const emailInput = String(req.body.email || '').trim().toLowerCase();
+    if (!identifier || !emailInput || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput)) {
+      res.status(400).json({ success: false, message: 'Provide both your regimental number and registered email address.' });
+      return;
+    }
+
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { regimentalNumber: { equals: identifier, mode: 'insensitive' } },
+          { collegeRollNumber: { equals: identifier, mode: 'insensitive' } },
+          { email: { equals: identifier, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true, fullName: true, email: true, emailVerified: true, status: true },
+    });
+
+    if (!user || user.email.trim().toLowerCase() !== emailInput || user.emailVerified) {
+      res.status(400).json({ success: false, message: 'No pending email verification found for the supplied details.' });
+      return;
+    }
+
+    const recentCount = await prisma.otpChallenge.count({
+      where: { destination: emailInput, createdAt: { gte: new Date(Date.now() - 10 * 60_000) } },
+    });
+    if (recentCount >= 5) {
+      res.status(429).json({ success: false, message: 'Too many verification codes requested. Please try again later.' });
+      return;
+    }
+
+    await prisma.otpChallenge.updateMany({
+      where: { purpose: OtpPurpose.REGISTRATION_EMAIL, destination: emailInput, consumedAt: null },
+      data: { otpHash: null, consumedAt: new Date() },
+    });
+
+    const { challenge } = await createChallenge(OtpPurpose.REGISTRATION_EMAIL, emailInput, 'email', user.id, user.fullName);
+    res.json({
+      success: true,
+      challengeId: challenge.id,
+      destination: maskEmail(emailInput),
+      expiresAt: challenge.expiresAt,
+      serverNow: new Date(),
+    });
+  } catch (error: any) {
+    const deliveryFailed = error?.message === 'OTP_DELIVERY_FAILED';
+    res.status(deliveryFailed ? 503 : 500).json({
+      success: false,
+      message: deliveryFailed
+        ? 'We could not deliver the verification email. Please try again later.'
+        : 'Unable to start email verification.',
+    });
+  }
+};
+
+/**
+ * Confirm email verification OTP and mark the bound user's emailVerified=true.
+ */
+export const confirmCadetEmailVerification = async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (await limited(req, res, 'email-verify-confirm', 30)) return;
+    const id = String(req.body.challengeId || '').trim();
+    const otp = String(req.body.otp || '').trim();
+    if (!id || !/^\d{6}$/.test(otp)) {
+      res.status(400).json({ success: false, message: 'Provide a valid challengeId and 6-digit OTP.' });
+      return;
+    }
+
+    const challenge = await prisma.otpChallenge.findUnique({ where: { id } });
+    if (
+      !challenge
+      || challenge.purpose !== OtpPurpose.REGISTRATION_EMAIL
+      || !challenge.userId
+      || challenge.consumedAt
+      || !challenge.otpHash
+      || challenge.expiresAt.getTime() <= Date.now()
+    ) {
+      res.status(400).json({ success: false, message: 'This verification code has expired. Request a new one.' });
+      return;
+    }
+
+    if (challenge.attemptCount >= 5) {
+      res.status(429).json({ success: false, message: 'Too many incorrect attempts. Request a new code.' });
+      return;
+    }
+
+    if (!verifyChallengeCode(challenge, otp)) {
+      await prisma.otpChallenge.updateMany({
+        where: { id: challenge.id, attemptCount: { lt: 5 }, consumedAt: null },
+        data: { attemptCount: { increment: 1 } },
+      });
+      res.status(400).json({ success: false, message: 'The verification code is incorrect.' });
+      return;
+    }
+
+    const now = new Date();
+    const boundUserId = challenge.userId;
+    await prisma.$transaction(async (tx) => {
+      const consumed = await tx.otpChallenge.updateMany({
+        where: { id: challenge.id, otpHash: challenge.otpHash, attemptCount: { lt: 5 }, consumedAt: null, expiresAt: { gt: now } },
+        data: { otpHash: null, verifiedAt: now, consumedAt: now },
+      });
+      if (consumed.count !== 1) throw new Error('EMAIL_VERIFY_OTP_CONSUMED');
+
+      await tx.user.update({
+        where: { id: boundUserId },
+        data: { emailVerified: true },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: boundUserId,
+          actorName: 'Self-Service Email Verification',
+          action: 'EMAIL_VERIFIED_BY_OTP',
+          targetType: 'USER',
+          targetId: boundUserId,
+          details: `Verified email ${maskEmail(challenge.destination)} via 6-digit OTP challenge.`,
+        },
+      });
+    });
+
+    res.json({ success: true, emailVerified: true, message: 'Email verified successfully. You may now sign in.' });
+  } catch (error: any) {
+    if (error?.message === 'EMAIL_VERIFY_OTP_CONSUMED') {
+      res.status(400).json({ success: false, message: 'This verification code has expired. Request a new one.' });
+      return;
+    }
+    res.status(500).json({ success: false, message: 'Unable to confirm email verification.' });
+  }
+};

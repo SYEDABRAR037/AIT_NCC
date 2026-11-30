@@ -7,6 +7,8 @@ import {
   assignCadetToSenior,
   assignPlatoonSenior,
   assignDrillInstructor,
+  listPlatoons,
+  createPlatoon,
   getAdminDashboardSummary,
   getAdminLeaves,
   decideCadetLeave,
@@ -45,6 +47,8 @@ router.patch('/users/:id/platoon', transferCadetPlatoon);
 router.post('/assignments/senior', assignCadetToSenior);
 router.post('/assignments/platoon-senior', assignPlatoonSenior);
 router.post('/assignments/drill-instructor', assignDrillInstructor);
+router.get('/platoons', listPlatoons);
+router.post('/platoons', createPlatoon);
 
 router.get('/leaves', getAdminLeaves);
 router.patch('/leaves/:id/decision', decideCadetLeave);
