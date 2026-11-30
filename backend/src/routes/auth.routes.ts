@@ -7,7 +7,14 @@ import {
   resetPassword,
 } from '../controllers/recovery.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
-import { requestRegistrationOtp, resendAuthOtp, verifyRegistrationOtp, verifyLoginOtp } from '../controllers/otpAuth.controller';
+import {
+  requestRegistrationOtp,
+  resendAuthOtp,
+  verifyRegistrationOtp,
+  verifyLoginOtp,
+  requestCadetEmailVerification,
+  confirmCadetEmailVerification,
+} from '../controllers/otpAuth.controller';
 
 const router = Router();
 const asyncRoute = (handler: any) => (req: any, res: any, next: any) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -19,6 +26,8 @@ router.post('/registration/request-otp', requestRegistrationOtp);
 router.post('/registration/resend-otp', resendAuthOtp);
 router.post('/otp/resend', resendAuthOtp);
 router.post('/registration/verify-otp', verifyRegistrationOtp);
+router.post('/email-verification/request', requestCadetEmailVerification);
+router.post('/email-verification/confirm', confirmCadetEmailVerification);
 router.post('/logout', logout);
 router.get('/me', authenticateToken, getMe);
 router.get('/sessions', authenticateToken, asyncRoute(listMySessions));

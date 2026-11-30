@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { getCadetLifecycleHistory, resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
+import { assignedDrillPlatoonNames } from '../services/drillInstructorScope';
 
 export const getCadetServiceRecord = async (req: AuthRequest, res: Response): Promise<void> => {
   if (!req.user) {
@@ -35,6 +36,20 @@ export const getCadetServiceRecord = async (req: AuthRequest, res: Response): Pr
         return;
       }
     }
+    if (req.user.role === 'DRILL_INSTRUCTOR') {
+      const [cadetScope, assignments] = await Promise.all([
+        prisma.user.findUnique({ where: { id: cadetId, role: 'CADET' }, select: { platoonName: true } }),
+        prisma.drillInstructorAssignment.findMany({
+          where: { drillInstructorId: req.user.id },
+          select: { platoon: { select: { name: true } } },
+        }),
+      ]);
+      const authorizedPlatoons = assignedDrillPlatoonNames(assignments);
+      if (!cadetScope?.platoonName || !authorizedPlatoons.includes(cadetScope.platoonName)) {
+        res.status(403).json({ success: false, message: 'This cadet is outside your authorized drill instructor scope' });
+        return;
+      }
+    }
 
     const cadet = await prisma.user.findUnique({
       where: { id: cadetId, role: 'CADET' },
@@ -49,6 +64,7 @@ export const getCadetServiceRecord = async (req: AuthRequest, res: Response): Pr
       res.status(404).json({ success: false, message: 'Cadet not found' });
       return;
     }
+    const canViewBiometricMetadata = req.user.role === 'ADMIN_ANO';
 
     const [attendance, attendanceSummary, camps, duties, certificates, leaves, approvals, rankHistory, faceEnrollment, timeline, lifecycleMap] = await Promise.all([
       prisma.trainingAttendance.findMany({
@@ -74,9 +90,11 @@ export const getCadetServiceRecord = async (req: AuthRequest, res: Response): Pr
       prisma.rankHistory.findMany({
         where: { cadetId }, include: { changedBy: { select: { fullName: true, role: true } } }, orderBy: { changedAt: 'desc' },
       }),
-      prisma.biometricTemplate.findUnique({
-        where: { cadetId }, select: { qualityScore: true, registeredBy: true, registeredAt: true, updatedAt: true },
-      }),
+      canViewBiometricMetadata
+        ? prisma.biometricTemplate.findUnique({
+          where: { cadetId }, select: { qualityScore: true, registeredAt: true },
+        })
+        : Promise.resolve(null),
       prisma.timelineEvent.findMany({ where: { cadetId }, orderBy: { eventDate: 'desc' }, take: 200 }),
       getCadetLifecycleHistory([cadetId]),
     ]);
@@ -89,7 +107,11 @@ export const getCadetServiceRecord = async (req: AuthRequest, res: Response): Pr
     res.json({
       success: true,
       serviceRecord: {
-        currentInformation: { ...cadet, statusDetails, faceEnrolled: Boolean(faceEnrollment), faceEnrollment },
+        currentInformation: {
+          ...cadet,
+          statusDetails,
+          ...(canViewBiometricMetadata ? { faceEnrolled: Boolean(faceEnrollment), faceEnrollment } : {}),
+        },
         historicalInformation: {
           attendance,
           attendanceSummary: attendanceSummary.reduce((summary, entry) => ({ ...summary, [entry.status]: entry._count._all }), {} as Record<string, number>),

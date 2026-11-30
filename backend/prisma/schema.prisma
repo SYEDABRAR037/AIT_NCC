@@ -91,6 +91,7 @@ model User {
   pushSubscriptions   WebPushSubscription[]
   notificationReads  NotificationRead[]
   authSessions       AuthSession[]
+  trustedDevices     TrustedDevice[]
   drillInstructorAssignments DrillInstructorAssignment[]
   recoveryChallenges RecoveryChallenge[]
   performanceAssessmentsGiven PerformanceAssessment[] @relation("PerformanceEvaluator")
@@ -224,6 +225,23 @@ model AuthSession {
   @@index([userId, expiresAt])
   @@index([expiresAt])
   @@unique([id, userId], map: "AuthSession_id_userId_key")
+  @@schema("public")
+}
+
+model TrustedDevice {
+  id          String    @id @default(uuid())
+  userId      String
+  tokenHash   String    @unique
+  deviceLabel String?
+  expiresAt   DateTime
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt, expiresAt])
+  @@index([expiresAt])
   @@schema("public")
 }
 

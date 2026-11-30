@@ -4,7 +4,7 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { createBiometricProvider } from '../biometrics/providerFactory';
 import { createMockBiometricProviderForTestHarness } from '../biometrics/mockProvider';
-import { validateBiometricProviderStartup } from '../biometrics/providerStartupPolicy';
+import { isBiometricAttendanceTestHarnessEnabled, validateBiometricProviderStartup } from '../biometrics/providerStartupPolicy';
 
 const envKeys = [
   'NODE_ENV', 'PURE_MOCK_TEST', 'NCC_BIOMETRIC_TEST_HARNESS', 'BIOMETRIC_PROVIDER',
@@ -27,6 +27,24 @@ const withMockHarness = (): void => {
 
 try {
   assert.strictEqual(validateBiometricProviderStartup({}), 'DISABLED', 'no provider settings preserve disabled behavior');
+  assert.strictEqual(isBiometricAttendanceTestHarnessEnabled({
+    NODE_ENV: 'production', ENABLE_BIOMETRIC_ATTENDANCE: 'true',
+  }), false, 'the feature flag cannot enable legacy biometrics in production');
+  assert.strictEqual(isBiometricAttendanceTestHarnessEnabled({
+    NODE_ENV: 'development', ENABLE_BIOMETRIC_ATTENDANCE: 'true',
+  }), false, 'the feature flag cannot enable legacy biometrics in development');
+  assert.strictEqual(isBiometricAttendanceTestHarnessEnabled({
+    NODE_ENV: 'test', PURE_MOCK_TEST: 'true', NCC_TEST_DATABASE_ISOLATED: 'false',
+    ENABLE_BIOMETRIC_ATTENDANCE: 'true',
+  }), true, 'legacy controller paths can be exercised only by the isolated mock suite');
+  assert.strictEqual(isBiometricAttendanceTestHarnessEnabled({
+    NODE_ENV: 'test', PURE_MOCK_TEST: 'true', NCC_TEST_DATABASE_ISOLATED: 'true',
+    ENABLE_BIOMETRIC_ATTENDANCE: 'true',
+  }), false, 'biometric mock path cannot run against a disposable database');
+  assert.strictEqual(isBiometricAttendanceTestHarnessEnabled({
+    NODE_ENV: 'test', PURE_MOCK_TEST: 'true', NCC_TEST_DATABASE_ISOLATED: 'false',
+    ENABLE_BIOMETRIC_ATTENDANCE: 'true', RENDER: 'true',
+  }), false, 'deployment markers disable the mock path');
   assert.throws(() => validateBiometricProviderStartup({
     NODE_ENV: 'production', BIOMETRIC_PROVIDER: 'mock',
   }), /BIOMETRIC_MOCK_APPLICATION_RUNTIME_FORBIDDEN/);

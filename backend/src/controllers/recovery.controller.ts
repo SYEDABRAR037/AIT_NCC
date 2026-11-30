@@ -128,8 +128,8 @@ export const requestPasswordResetOtp = async (req: Request, res: Response): Prom
       expiresAt: expiresAt.toISOString(),
       serverNow: now.toISOString(),
     });
-  } catch (error: any) {
-    console.error('[RECOVERY] RECOVERY_ERROR:', error?.message || error);
+  } catch {
+    console.error('[RECOVERY_FAILURE] Recovery request failed.');
     res.status(500).json({
       success: false,
       message: 'Failed to initiate password recovery. Please try again later.',
@@ -187,8 +187,8 @@ export const resendPasswordResetOtp = async (req: Request, res: Response): Promi
       }).catch(() => {});
     }
     res.json({ success: true, challengeAccepted: true, nextStep: 'VERIFY_OTP', message: genericRecoveryMessage, recoveryId: previous.id, verificationId: previous.id, maskedEmail: 'your registered email', expiresAt: expiresAt.toISOString(), serverNow: issuedAt.toISOString() });
-  } catch (error) {
-    console.error('resendPasswordResetOtp error:', error);
+  } catch {
+    console.error('[RECOVERY_FAILURE] OTP resend failed.');
     res.status(500).json({ success: false, message: 'Failed to resend verification OTP.' });
   }
 };
@@ -337,8 +337,8 @@ export const verifyPasswordResetOtp = async (req: Request, res: Response): Promi
       message: 'OTP verified successfully. You may now create your new password.',
       resetToken,
     });
-  } catch (error) {
-    console.error('verifyPasswordResetOtp error:', error);
+  } catch {
+    console.error('[RECOVERY_FAILURE] OTP verification failed.');
     res.status(500).json({ success: false, message: 'OTP verification failed. Please try again.' });
   }
 };
@@ -373,7 +373,7 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
     let decoded: any;
     try {
       decoded = jwt.verify(resetToken, secret);
-    } catch (tokenErr) {
+    } catch {
       res.status(401).json({
         success: false,
         message: 'Password reset session has expired or is invalid. Please initiate recovery again.',
@@ -480,8 +480,8 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
       status: 'PASSWORD_RESET_SUCCESS',
       message: 'Password reset successfully. You can now login with your new credentials.',
     });
-  } catch (error) {
-    console.error('resetPassword error:', error);
+  } catch {
+    console.error('[RECOVERY_FAILURE] Password reset failed.');
     res.status(500).json({ success: false, message: 'Failed to reset password. Please try again.' });
   }
 };

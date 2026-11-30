@@ -19,7 +19,6 @@ const createRequest = (overrides: Record<string, unknown> = {}) => ({
     email: 'optional-bio-001@aitpune.test',
     phone: '9876543210',
     password: 'Synthetic-Only-Password-482!',
-    mobileChallengeId: 'mobile-proof-fixture',
     emailChallengeId: 'email-proof-fixture',
     ...overrides,
   },
@@ -34,21 +33,27 @@ async function run() {
     transaction: prisma.$transaction,
   };
   let userCreateCalls = 0;
+  let lastCreatedUserData: any = null;
+  const consumedProofIds: string[] = [];
   let templateCreateCalls = 0;
   let duplicateMode = false;
   const now = new Date();
   const proofs: Record<string, any> = {
-    'mobile-proof-fixture': { id: 'mobile-proof-fixture', purpose: 'REGISTRATION_MOBILE', destination: '+919876543210', verifiedAt: now, proofExpiresAt: new Date(now.getTime() + 60_000), consumedAt: null },
     'email-proof-fixture': { id: 'email-proof-fixture', purpose: 'REGISTRATION_EMAIL', destination: 'optional-bio-001@aitpune.test', verifiedAt: now, proofExpiresAt: new Date(now.getTime() + 60_000), consumedAt: null },
+    'unverified-email-proof': { id: 'unverified-email-proof', purpose: 'REGISTRATION_EMAIL', destination: 'optional-bio-001@aitpune.test', verifiedAt: null, proofExpiresAt: null, consumedAt: null },
   };
 
   try {
     (prisma.otpChallenge as any).findUnique = async ({ where }: any) => proofs[where.id];
     (prisma.user as any).findFirst = async () => duplicateMode ? { id: 'synthetic-existing-account' } : null;
     (prisma as any).$transaction = async (callback: any) => callback({
-      otpChallenge: { updateMany: async () => ({ count: 1 }) },
+      otpChallenge: { updateMany: async ({ where }: any) => {
+        consumedProofIds.push(where.id);
+        return { count: 1 };
+      } },
       user: { create: async ({ data }: any) => {
         userCreateCalls++;
+        lastCreatedUserData = data;
         return { id: `synthetic-user-${userCreateCalls}`, fullName: data.fullName, status: data.status, profilePhotoUrl: data.profilePhotoUrl };
       } },
       biometricTemplate: { create: async () => { templateCreateCalls++; throw new Error('Registration must not create a biometric template'); } },
@@ -56,11 +61,14 @@ async function run() {
 
     // No descriptor, quality score, or consent field.
     const absentResponse = createResponse();
-    await register(createRequest() as any, absentResponse as any);
+    await register(createRequest({ mobileChallengeId: undefined }) as any, absentResponse as any);
     assert.strictEqual(absentResponse.statusCode, 201);
     assert.strictEqual(absentResponse.body.success, true);
     assert.strictEqual(absentResponse.body.status, 'UNDER_REVIEW');
     assert.strictEqual(absentResponse.body.biometricEnrolled, false);
+    assert.strictEqual(lastCreatedUserData.mobileVerified, false, 'A valid mobile is stored without mobile OTP verification.');
+    assert.strictEqual(lastCreatedUserData.emailVerified, true);
+    assert.deepStrictEqual(consumedProofIds, ['email-proof-fixture'], 'Only the verified email proof is consumed.');
 
     // Explicit refusal is also valid. Legacy biometric fields are ignored and never persisted.
     const refusedResponse = createResponse();
@@ -81,14 +89,21 @@ async function run() {
     const missingFieldResponse = createResponse();
     await register(createRequest({ email: '' }) as any, missingFieldResponse as any);
     assert.strictEqual(missingFieldResponse.statusCode, 400);
+    const missingMobileResponse = createResponse();
+    await register(createRequest({ phone: '' }) as any, missingMobileResponse as any);
+    assert.strictEqual(missingMobileResponse.statusCode, 400, 'A mobile number remains mandatory.');
+    const invalidMobileResponse = createResponse();
+    await register(createRequest({ phone: 'not-a-mobile-number' }) as any, invalidMobileResponse as any);
+    assert.strictEqual(invalidMobileResponse.statusCode, 400, 'An invalid mobile number is rejected.');
 
     const weakPasswordResponse = createResponse();
     await register(createRequest({ password: 'weak' }) as any, weakPasswordResponse as any);
     assert.strictEqual(weakPasswordResponse.statusCode, 400);
 
     const invalidProofResponse = createResponse();
-    await register(createRequest({ mobileChallengeId: 'missing-mobile-proof' }) as any, invalidProofResponse as any);
+    await register(createRequest({ emailChallengeId: 'unverified-email-proof' }) as any, invalidProofResponse as any);
     assert.strictEqual(invalidProofResponse.statusCode, 400);
+    assert.strictEqual(invalidProofResponse.body.message, 'Email verification is required before submitting the application.');
     assert.strictEqual(userCreateCalls, 2);
 
     duplicateMode = true;
@@ -99,6 +114,9 @@ async function run() {
 
     console.log('[PASS] Registration succeeds without biometric fields and does not create biometric templates');
     console.log('[PASS] Registration succeeds when biometric consent is false');
+    console.log('[PASS] Valid mobile with verified email succeeds without mobile OTP and stores mobileVerified=false');
+    console.log('[PASS] Missing or invalid mobile number is rejected');
+    console.log('[PASS] Unverified email proof is rejected');
     console.log('[PASS] Existing required-field, password, OTP proof, and duplicate-account validations remain enforced');
   } finally {
     (prisma.otpChallenge as any).findUnique = originals.findChallenge;

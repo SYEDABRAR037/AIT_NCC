@@ -1,7 +1,7 @@
 import { Response } from 'express';
 import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
-import { Role, AccountStatus } from '@prisma/client';
+import { Prisma, Role, AccountStatus } from '@prisma/client';
 import { resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
 import { reviewerCanAccessCadet } from '../services/reviewerScope';
 
@@ -28,50 +28,57 @@ export const getPendingApplications = async (req: AuthRequest, res: Response): P
       whereClause.platoonName = { in: platoons };
     }
 
+    const applicationSelect = {
+      id: true,
+      fullName: true,
+      regimentalNumber: true,
+      collegeRollNumber: true,
+      email: true,
+      phone: true,
+      year: true,
+      branch: true,
+      platoonName: true,
+      battalion: true,
+      company: true,
+      group: true,
+      team: true,
+      profilePhotoUrl: true,
+      enrollmentDetails: true,
+      dateOfJoining: true,
+      status: true,
+      createdAt: true,
+      applicationReviews: {
+        include: {
+          reviewer: { select: { id: true, fullName: true, role: true, regimentalNumber: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      },
+    } satisfies Prisma.UserSelect;
+
     const pending = await prisma.user.findMany({
       where: whereClause,
-      select: {
-        id: true,
-        fullName: true,
-        regimentalNumber: true,
-        collegeRollNumber: true,
-        email: true,
-        phone: true,
-        year: true,
-        branch: true,
-        platoonName: true,
-        battalion: true,
-        company: true,
-        group: true,
-        team: true,
-        profilePhotoUrl: true,
-        enrollmentDetails: true,
-        dateOfJoining: true,
-        status: true,
-        createdAt: true,
-        biometricTemplate: {
-          select: {
-            id: true,
-            qualityScore: true,
-            registeredAt: true,
-            registeredBy: true,
-          },
-        },
-        applicationReviews: {
-          include: {
-            reviewer: { select: { id: true, fullName: true, role: true, regimentalNumber: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-        },
-      },
+      select: applicationSelect,
       orderBy: { createdAt: 'desc' },
     });
 
+    let applications = pending;
+    if (req.user.role === 'ADMIN_ANO' && pending.length > 0) {
+      const enrollmentSummaries = await prisma.biometricTemplate.findMany({
+        where: { cadetId: { in: pending.map(({ id }) => id) } },
+        select: { cadetId: true, qualityScore: true, registeredAt: true },
+      });
+      const enrollmentByCadetId = new Map(enrollmentSummaries.map(({ cadetId, ...summary }) => [cadetId, summary]));
+      applications = pending.map((application) => ({
+        ...application,
+        biometricTemplate: enrollmentByCadetId.get(application.id) || null,
+      }));
+    }
+
     res.json({
       success: true,
-      count: pending.length,
+      count: applications.length,
       reviewerRole: req.user.role,
-      applications: pending,
+      applications,
     });
   } catch (error) {
     console.error('getPendingApplications error:', error);
@@ -88,42 +95,35 @@ export const getApplicationDetails = async (req: AuthRequest, res: Response): Pr
     }
     const { cadetId } = req.params;
 
+    const applicationDetailSelect = {
+      id: true,
+      fullName: true,
+      regimentalNumber: true,
+      collegeRollNumber: true,
+      email: true,
+      phone: true,
+      year: true,
+      branch: true,
+      platoonName: true,
+      battalion: true,
+      company: true,
+      group: true,
+      team: true,
+      profilePhotoUrl: true,
+      enrollmentDetails: true,
+      dateOfJoining: true,
+      status: true,
+      createdAt: true,
+      applicationReviews: {
+        include: {
+          reviewer: { select: { id: true, fullName: true, role: true, regimentalNumber: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      },
+    } satisfies Prisma.UserSelect;
     const cadet = await prisma.user.findUnique({
       where: { id: String(cadetId), role: Role.CADET },
-      select: {
-        id: true,
-        fullName: true,
-        regimentalNumber: true,
-        collegeRollNumber: true,
-        email: true,
-        phone: true,
-        year: true,
-        branch: true,
-        platoonName: true,
-        battalion: true,
-        company: true,
-        group: true,
-        team: true,
-        profilePhotoUrl: true,
-        enrollmentDetails: true,
-        dateOfJoining: true,
-        status: true,
-        createdAt: true,
-        biometricTemplate: {
-          select: {
-            id: true,
-            qualityScore: true,
-            registeredAt: true,
-            registeredBy: true,
-          },
-        },
-        applicationReviews: {
-          include: {
-            reviewer: { select: { id: true, fullName: true, role: true, regimentalNumber: true } },
-          },
-          orderBy: { createdAt: 'asc' },
-        },
-      },
+      select: applicationDetailSelect,
     });
 
     if (!cadet) {
@@ -148,6 +148,14 @@ export const getApplicationDetails = async (req: AuthRequest, res: Response): Pr
       return;
     }
 
+    if (req.user.role === 'ADMIN_ANO') {
+      const biometricTemplate = await prisma.biometricTemplate.findUnique({
+        where: { cadetId: cadet.id },
+        select: { qualityScore: true, registeredAt: true },
+      });
+      res.json({ success: true, cadet: { ...cadet, biometricTemplate } });
+      return;
+    }
     res.json({ success: true, cadet });
   } catch (error) {
     console.error('getApplicationDetails error:', error);

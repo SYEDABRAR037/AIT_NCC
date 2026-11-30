@@ -477,7 +477,7 @@ async function runTestSuite() {
       // ---- 8.8: Invalid cutoff formats rejected by validateRuntimeConfig ----
       const mockEnv = {
         JWT_SECRET: 'x'.repeat(32),
-        OTP_SECRET: 'x'.repeat(32),
+        OTP_SECRET: 'y'.repeat(32),
         DATABASE_URL: 'postgresql://synthetic:placeholder@db.invalid:5432/ncc_test',
         PORT: '8080',
       };

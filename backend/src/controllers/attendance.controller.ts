@@ -4,16 +4,6 @@ import { AuthRequest } from '../middleware/auth.middleware';
 import { resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
 import { attendanceCadetInScope } from '../services/attendanceScope';
 import { assignedDrillPlatoonNames, drillInstructorCanAccessTarget } from '../services/drillInstructorScope';
-import { isValidFaceDescriptor } from '../utils/biometricDescriptor';
-import { VerificationChallengeStore } from '../services/verificationChallengeStore';
-import {
-  buildBiometricPayload,
-  decryptBiometricPayload,
-  encryptBiometricPayload,
-  isBiometricPayloadCompatible,
-  isSyntheticBiometricTemplate,
-  loadBiometricRuntimeConfig,
-} from '../services/biometricCrypto.service';
 import {
   triggerPresentAttendanceNotifications,
   triggerAbsentAttendanceNotifications,
@@ -21,19 +11,13 @@ import {
   maskPhoneNumber,
 } from '../services/attendanceNotification.service';
 
-const CHALLENGE_TTL_MS = 30_000; // 30 seconds
-const MAX_CHALLENGE_STORE_SIZE = 10_000; // Process memory bound
-const MAX_CHALLENGES_PER_OPERATOR = 10;
-const verificationChallengeStore = new VerificationChallengeStore(
-  CHALLENGE_TTL_MS,
-  MAX_CHALLENGES_PER_OPERATOR,
-  MAX_CHALLENGE_STORE_SIZE,
-);
-
-// Periodic cleanup of expired challenges (every 60 seconds)
-setInterval(() => {
-  verificationChallengeStore.pruneExpired();
-}, 60_000);
+const rejectUnclearedBiometricOperation = (res: Response): void => {
+  res.status(503).json({
+    success: false,
+    code: 'BIOMETRIC_PROVIDER_NOT_CLEARED',
+    message: 'Biometric attendance is unavailable. Use the authorized manual attendance workflow.',
+  });
+};
 
 // ============================================================
 // PHASE 10: ATTENDANCE MANAGEMENT SYSTEM
@@ -85,6 +69,49 @@ async function getAuthorizedCadetIds(
   return [];
 }
 
+/** Reuse the attendance-session listing policy for both list and detail access. */
+async function getAttendanceSessionAccessScope(role: string, userId: string): Promise<{
+  authorizedCadetIds: string[] | null;
+  where: Record<string, any>;
+}> {
+  // Drill Instructor authorization is based on assigned platoons, not session
+  // ownership or historic attendance. In particular, ownership must not make
+  // a session outside the current assignment visible.
+  if (role === 'DRILL_INSTRUCTOR') {
+    const assignments = await prisma.drillInstructorAssignment.findMany({
+      where: { drillInstructorId: userId },
+      select: { platoon: { select: { name: true } } },
+    });
+    const assignedPlatoons = assignedDrillPlatoonNames(assignments);
+    const cadets = assignedPlatoons.length
+      ? await prisma.user.findMany({
+        where: { role: 'CADET', platoonName: { in: assignedPlatoons } },
+        select: { id: true },
+      })
+      : [];
+    return {
+      authorizedCadetIds: cadets.map(({ id }) => id),
+      where: { targetPlatoon: { in: assignedPlatoons } },
+    };
+  }
+
+  const authorizedCadetIds = await getAuthorizedCadetIds(role, userId);
+  if (authorizedCadetIds === null) return { authorizedCadetIds, where: {} };
+
+  const authorizedCadets = await prisma.user.findMany({
+    where: { id: { in: authorizedCadetIds } },
+    select: { platoonName: true },
+  });
+  const targetPlatoons = [...new Set(authorizedCadets.map((cadet) => cadet.platoonName))];
+  const visibilityConditions = [
+    { conductedBy: userId },
+    ...(targetPlatoons.length ? [{ targetPlatoon: { in: targetPlatoons } }] : []),
+    ...(authorizedCadetIds.length ? [{ attendance: { some: { cadetId: { in: authorizedCadetIds } } } }] : []),
+  ];
+
+  return { authorizedCadetIds, where: { OR: visibilityConditions } };
+}
+
 async function drillInstructorMayAccessTarget(role: string, userId: string, targetPlatoon?: string | null): Promise<boolean> {
   if (role !== 'DRILL_INSTRUCTOR') return true;
   const assignments = await prisma.drillInstructorAssignment.findMany({
@@ -113,7 +140,7 @@ async function getEligibleCadetsForMuster(role: string, userId: string, targetPl
 
   return prisma.user.findMany({
     where: whereClause,
-    select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true, biometricTemplate: { select: { id: true } } },
+    select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true },
   });
 }
 
@@ -223,7 +250,6 @@ export const createAttendanceSession = async (req: AuthRequest, res: Response): 
         fullName: c.fullName,
         regimentalNumber: c.regimentalNumber,
         platoonName: c.platoonName,
-        hasBiometrics: !!c.biometricTemplate,
       })),
     });
   } catch (error) {
@@ -240,20 +266,11 @@ export const getAttendanceSessions = async (req: AuthRequest, res: Response): Pr
       return;
     }
 
-    const whereClause: any = {};
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
-    if (authorizedIds !== null) {
-      const authorizedCadets = await prisma.user.findMany({ where: { id: { in: authorizedIds } }, select: { platoonName: true } });
-      const targetPlatoons = [...new Set(authorizedCadets.map((cadet) => cadet.platoonName))];
-      whereClause.OR = [
-        { conductedBy: req.user.id },
-        ...(targetPlatoons.length ? [{ targetPlatoon: { in: targetPlatoons } }] : []),
-        ...(authorizedIds.length ? [{ attendance: { some: { cadetId: { in: authorizedIds } } } }] : []),
-      ];
-    }
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
+    const authorizedIds = sessionScope.authorizedCadetIds;
 
     const sessions = await prisma.trainingSession.findMany({
-      where: whereClause,
+      where: sessionScope.where,
       include: {
         attendance: {
           select: {
@@ -293,10 +310,15 @@ export const getAttendanceSessions = async (req: AuthRequest, res: Response): Pr
 // 3. Get attendance records for a specific session
 export const getSessionAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    if (!req.user) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
     const { sessionId } = req.params;
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
 
-    const session = await prisma.trainingSession.findUnique({
-      where: { id: String(sessionId) },
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(sessionId), ...sessionScope.where },
       include: {
         attendance: {
           include: {
@@ -318,16 +340,11 @@ export const getSessionAttendance = async (req: AuthRequest, res: Response): Pro
     });
 
     if (!session) {
-      res.status(404).json({ success: false, message: 'Attendance session not found' });
+      res.status(404).json({ success: false, message: 'Attendance session not found.' });
       return;
     }
 
-    if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, session.targetPlatoon))) {
-      res.status(403).json({ success: false, message: 'Attendance session is outside your assigned platoon scope.' });
-      return;
-    }
-
-    const authorizedIds = await getAuthorizedCadetIds(req.user!.role, req.user!.id);
+    const authorizedIds = sessionScope.authorizedCadetIds;
     if (authorizedIds !== null) {
       session.attendance = session.attendance.filter((record) => authorizedIds.includes(record.cadetId));
     }
@@ -362,8 +379,9 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
     }
 
     // 1. Session Existence & Closed Session Validation
-    const session = await prisma.trainingSession.findUnique({
-      where: { id: String(sessionId) },
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(sessionId), ...sessionScope.where },
       select: { id: true, title: true, activity: true, date: true, status: true, expectedCount: true, targetPlatoon: true },
     });
 
@@ -401,16 +419,14 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
     }
 
     // 3. Senior Mentor Squad Scope Authorization
-    {
-      const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
-      if (!attendanceCadetInScope(authorizedIds, eligibleCadet.id)) {
-        res.status(403).json({
-          success: false,
-          code: 'NOT_ELIGIBLE',
-          message: 'Cadet is not assigned to your senior mentor squad.',
-        });
-        return;
-      }
+    const authorizedIds = sessionScope.authorizedCadetIds;
+    if (!attendanceCadetInScope(authorizedIds, eligibleCadet.id)) {
+      res.status(403).json({
+        success: false,
+        code: 'NOT_ELIGIBLE',
+        message: 'Cadet is not assigned to your senior mentor squad.',
+      });
+      return;
     }
 
     // 4. Approved Leave Conflict Validation (Blocks conflicting PRESENT status)
@@ -515,6 +531,12 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         },
       });
 
+      const visiblePresentCount = authorizedIds === null
+        ? presentCount
+        : await tx.trainingAttendance.count({
+          where: { sessionId: session.id, status: 'PRESENT', cadetId: { in: authorizedIds } },
+        });
+
       await tx.trainingSession.update({
         where: { id: session.id },
         data: { presentCount },
@@ -531,7 +553,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         },
       });
 
-      return { record, presentCount };
+      return { record, presentCount: visiblePresentCount };
     });
 
     // 7. Post-commit notification side effects (audit is part of the transaction).
@@ -692,7 +714,11 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
       return;
     }
 
-    const session = await prisma.trainingSession.findUnique({ where: { id: String(sessionId) } });
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(sessionId), ...sessionScope.where },
+      select: { id: true, date: true, status: true },
+    });
     if (!session) {
       res.status(404).json({ success: false, message: 'Parade training session not found' });
       return;
@@ -702,7 +728,7 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
       return;
     }
 
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
+    const authorizedIds = sessionScope.authorizedCadetIds;
     const seenCadetIds = new Set<string>();
 
     let successCount = 0;
@@ -803,515 +829,24 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
 // 7b. Issue Single-Use Verification Challenge Token
 // Required before every face verification request — prevents replay, forgery, and cross-session attacks.
 export const issueVerificationChallenge = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    if (!req.user) {
-      res.status(401).json({ success: false, message: 'Authentication required' });
-      return;
-    }
-
-    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
-      res.status(403).json({
-        success: false,
-        message: 'Unauthorized: Insufficient role clearance for biometric verification.',
-      });
-      return;
-    }
-
-    // ── DEFENSE AGAINST FORGED DESCRIPTOR & PRESENTATION ATTACKS ────────
-    // Browser-based FaceNet/face-api cannot provide a defensible presentation-attack
-    // defense (ISO/IEC 30107-3 compliant). Client-supplied descriptors and nonces
-    // cannot verify physical presence against 2D photos, videos, or synthetic vectors.
-    // Automatic biometric attendance is disabled by default.
-    // Authorized operators must use the audited manual attendance marking process.
-    if (process.env.ENABLE_BIOMETRIC_ATTENDANCE !== 'true') {
-      res.status(403).json({
-        success: false,
-        code: 'BIOMETRIC_AUTOMATION_DISABLED',
-        message:
-          'Automatic biometric face attendance is disabled pending hardware-backed presentation attack detection (ISO/IEC 30107-3). Please use the authorized, audited manual attendance workflow.',
-      });
-      return;
-    }
-
-    const { sessionId } = req.params;
-
-    const session = await prisma.trainingSession.findUnique({
-      where: { id: String(sessionId) },
-      select: { id: true, status: true, targetPlatoon: true },
-    });
-
-    if (!session) {
-      res.status(404).json({ success: false, message: 'Attendance session not found.' });
-      return;
-    }
-
-    if (!(await drillInstructorMayAccessTarget(req.user.role, req.user.id, session.targetPlatoon))) {
-      res.status(403).json({ success: false, message: 'Attendance session is outside your assigned platoon scope.' });
-      return;
-    }
-
-    if (session.status === 'CLOSED') {
-      res.status(400).json({
-        success: false,
-        code: 'SESSION_CLOSED',
-        message: 'Session is closed. No further verification allowed.',
-      });
-      return;
-    }
-
-    // DoS defense: bound challenge store size
-    if (!req.authSessionId) {
-      res.status(401).json({ success: false, message: 'A current session is required. Please sign in again.' });
-      return;
-    }
-
-    // Tokens are hashed in the process-local store and bound to the durable auth session.
-    const issued = verificationChallengeStore.issue({
-      sessionId: session.id,
-      userId: req.user.id,
-      authSessionId: req.authSessionId,
-    });
-    if (!issued) {
-      res.status(429).json({
-        success: false,
-        code: 'RATE_LIMIT_EXCEEDED',
-        message: 'Too many pending verification challenges. Consume one or retry shortly.',
-      });
-      return;
-    }
-
-    res.json({
-      success: true,
-      challengeToken: issued.token,
-      expiresAt: new Date(issued.expiresAt).toISOString(),
-      ttlSeconds: CHALLENGE_TTL_MS / 1000,
-    });
-  } catch (error) {
-    console.error('issueVerificationChallenge error:', error);
-    res.status(500).json({ success: false, message: 'Failed to issue verification challenge' });
+  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
+  if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
+    res.status(403).json({ success: false, message: 'Unauthorized: Insufficient role clearance for biometric verification.' });
+    return;
   }
+  rejectUnclearedBiometricOperation(res);
 };
 
 // 8. Live Face Verification & Instant Cadet Identification
 export const verifyFaceAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    if (!req.user) {
-      res.status(401).json({ success: false, message: 'Authentication required' });
-      return;
-    }
-
-    // Authorized parade officers: Platoon Senior, Senior, Admin/ANO, Drill Instructor
-    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
-      res.status(403).json({
-        success: false,
-        message: 'Unauthorized: Insufficient role clearance for biometric verification.',
-      });
-      return;
-    }
-
-    // ── DEFENSE AGAINST FORGED DESCRIPTOR & PRESENTATION ATTACKS ────────
-    // Browser-based FaceNet/face-api cannot provide a defensible presentation-attack
-    // defense (ISO/IEC 30107-3 compliant). Client-supplied descriptors or challenge nonces
-    // cannot verify physical presence against 2D photos, videos, or synthetic vectors.
-    // Automatic biometric attendance is disabled by default.
-    // Operators must use the authorized, audited manual attendance marking process.
-    if (process.env.ENABLE_BIOMETRIC_ATTENDANCE !== 'true') {
-      res.status(403).json({
-        success: false,
-        code: 'BIOMETRIC_AUTOMATION_DISABLED',
-        message:
-          'Automatic biometric face attendance is disabled pending hardware-backed presentation attack detection (ISO/IEC 30107-3). Please use the authorized, audited manual attendance workflow.',
-      });
-      return;
-    }
-
-    const { sessionId } = req.params;
-    const { descriptor, challengeToken } = req.body;
-
-    if (
-      !Array.isArray(descriptor) ||
-      descriptor.length < 128 ||
-      !descriptor.every((val) => typeof val === 'number' && Number.isFinite(val))
-    ) {
-      res.status(400).json({
-        success: false,
-        code: 'INVALID_DESCRIPTOR',
-        message: 'Invalid biometric face descriptor. 128-dimensional finite numeric embedding required.',
-      });
-      return;
-    }
-
-    // ── Challenge Token Validation ──────────────────────────────────────
-    // Limits replay and cross-session/operator reuse. This nonce does not establish
-    // descriptor authenticity or liveness; attendance remains disabled by default.
-    if (!challengeToken || typeof challengeToken !== 'string') {
-      res.status(400).json({
-        success: false,
-        code: 'CHALLENGE_REQUIRED',
-        message: 'A valid verification challenge token is required. Request one from the challenge endpoint first.',
-      });
-      return;
-    }
-
-    const consumedChallenge = verificationChallengeStore.consume(challengeToken);
-    if (consumedChallenge.status === 'missing') {
-      res.status(400).json({
-        success: false,
-        code: 'CHALLENGE_INVALID',
-        message: 'Challenge token is invalid, already consumed, or expired.',
-      });
-      return;
-    }
-    const challenge = consumedChallenge.challenge;
-    if (consumedChallenge.status === 'expired') {
-      res.status(400).json({
-        success: false,
-        code: 'CHALLENGE_EXPIRED',
-        message: 'Challenge token has expired. Request a new challenge.',
-      });
-      return;
-    }
-
-    if (challenge.sessionId !== String(sessionId)) {
-      res.status(400).json({
-        success: false,
-        code: 'CHALLENGE_SESSION_MISMATCH',
-        message: 'Challenge token was issued for a different attendance session.',
-      });
-      return;
-    }
-
-    if (challenge.userId !== req.user.id || challenge.authSessionId !== req.authSessionId) {
-      res.status(400).json({
-        success: false,
-        code: 'CHALLENGE_USER_MISMATCH',
-        message: 'Challenge token was issued for a different operator.',
-      });
-      return;
-    }
-
-    // Fetch session and verify it is ACTIVE
-    const session = await prisma.trainingSession.findUnique({
-      where: { id: String(sessionId) },
-      include: {
-        attendance: true,
-      },
-    });
-
-    if (!session) {
-      res.status(404).json({ success: false, message: 'Attendance session not found.' });
-      return;
-    }
-
-    if (!(await drillInstructorMayAccessTarget(req.user.role, req.user.id, session.targetPlatoon))) {
-      res.status(403).json({ success: false, message: 'Attendance session is outside your assigned platoon scope.' });
-      return;
-    }
-
-    if (session.status === 'CLOSED') {
-      res.status(400).json({
-        success: false,
-        code: 'SESSION_CLOSED',
-        message: 'This attendance session has ended and is CLOSED. No further attendance can be marked.',
-      });
-      return;
-    }
-
-    // Resolve the session roster and operator authorization before touching templates.
-    // This prevents even an internal comparison against out-of-scope cadets.
-    const eligibleCadets = await getEligibleCadetsForMuster(
-      req.user.role,
-      req.user.id,
-      session.targetPlatoon || 'Unit Contingent',
-      new Date(session.date),
-    );
-    const eligibleIds = eligibleCadets.map((cadet) => cadet.id);
-    if (eligibleIds.length === 0) {
-      res.status(422).json({ success: false, code: 'FACE_NOT_VERIFIED', message: 'Face not verified. Please try again.' });
-      return;
-    }
-
-    let biometricConfig;
-    try { biometricConfig = loadBiometricRuntimeConfig(); } catch {
-      res.status(503).json({ success: false, code: 'BIOMETRIC_NOT_CONFIGURED', message: 'Biometric verification is unavailable. Use manual attendance.' });
-      return;
-    }
-
-    const eligibleTemplates = await prisma.biometricTemplate.findMany({
-      where: { cadetId: { in: eligibleIds } },
-      include: {
-        cadet: {
-          select: {
-            id: true,
-            fullName: true,
-            regimentalNumber: true,
-            collegeRollNumber: true,
-            platoonName: true,
-            status: true,
-            role: true,
-            phone: true,
-          },
-        },
-      },
-    });
-
-    // Legacy plaintext and known synthetic seed rows are deliberately non-matchable.
-    let bestMatchTemplate: typeof eligibleTemplates[number] | null = null;
-    let minDistance = Infinity;
-
-    for (const template of eligibleTemplates) {
-      try {
-        if (isSyntheticBiometricTemplate(template)) continue;
-        const stored = decryptBiometricPayload(template.descriptor, template.cadetId, biometricConfig.keyring);
-        const allowIsolatedFixture = process.env.NODE_ENV === 'test' && process.env.PURE_MOCK_TEST === 'true';
-        if (!isBiometricPayloadCompatible(stored, biometricConfig, allowIsolatedFixture)) continue;
-        const storedVector = stored.descriptor;
-        let sumSq = 0;
-        for (let i = 0; i < 128; i++) {
-          const diff = (descriptor[i] || 0) - (storedVector[i] || 0);
-          sumSq += diff * diff;
-        }
-        const dist = Math.sqrt(sumSq);
-        if (dist < minDistance) {
-          minDistance = dist;
-          bestMatchTemplate = template;
-        }
-      } catch (err) {
-        // Skip malformed templates
-      }
-    }
-
-    // Kept as a compatibility threshold only. Browser-derived descriptors remain
-    // CLIENT_UNATTESTED, and therefore cannot match until a trusted capture exists.
-    const MATCH_THRESHOLD = 0.58;
-
-    if (!bestMatchTemplate || minDistance > MATCH_THRESHOLD) {
-      res.status(422).json({
-        success: false,
-        code: 'FACE_NOT_VERIFIED',
-        message: 'Face not verified. Please try again.',
-        distance: minDistance < Infinity ? Math.round(minDistance * 1000) / 1000 : null,
-      });
-      return;
-    }
-
-    const matchedCadet = bestMatchTemplate.cadet;
-
-    // Check account status
-    if (!['APPROVED', 'ACTIVE'].includes(matchedCadet.status)) {
-      res.status(403).json({
-        success: false,
-        code: 'CADET_INACTIVE',
-        cadet: { fullName: matchedCadet.fullName, regimentalNumber: matchedCadet.regimentalNumber },
-        message: `Cadet account is ${matchedCadet.status}. Verification not authorized.`,
-      });
-      return;
-    }
-
-    // CHECK 2: APPROVED LEAVE
-    const sessionDateStart = new Date(session.date);
-    sessionDateStart.setUTCHours(0, 0, 0, 0);
-    const sessionDateEnd = new Date(session.date);
-    sessionDateEnd.setUTCHours(23, 59, 59, 999);
-
-    const approvedLeave = await prisma.leave.findFirst({
-      where: {
-        cadetId: matchedCadet.id,
-        status: 'APPROVED',
-        startDate: { lte: sessionDateEnd },
-        endDate: { gte: sessionDateStart },
-      },
-    });
-
-    if (approvedLeave) {
-      res.status(400).json({
-        success: false,
-        code: 'APPROVED_LEAVE',
-        cadet: {
-          fullName: matchedCadet.fullName,
-          regimentalNumber: matchedCadet.regimentalNumber,
-          leaveReason: approvedLeave.reason,
-        },
-        message: 'Absent — Approved Leave. Cadet has an authorized leave sanction for this date.',
-      });
-      return;
-    }
-
-    // CHECK 3: DUPLICATE ATTENDANCE
-    const existingAttendance = await prisma.trainingAttendance.findUnique({
-      where: {
-        sessionId_cadetId: {
-          sessionId: session.id,
-          cadetId: matchedCadet.id,
-        },
-      },
-    });
-
-    if (existingAttendance && existingAttendance.status === 'PRESENT') {
-      const markedTime = new Date(existingAttendance.createdAt).toLocaleTimeString('en-US', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false,
-      });
-
-      res.status(409).json({
-        success: false,
-        code: 'ALREADY_MARKED',
-        duplicate: true,
-        cadet: {
-          id: matchedCadet.id,
-          fullName: matchedCadet.fullName,
-          regimentalNumber: matchedCadet.regimentalNumber,
-        },
-        markedTime,
-        message: `✓ Already Marked Present\nCadet: ${matchedCadet.fullName}\nTime: ${markedTime}`,
-      });
-      return;
-    }
-
-    // MARK PRESENT WITH METRIC LOGGING
-    const confidenceScore = Math.round((1 - minDistance) * 1000) / 10; // e.g. 98.4%
-    const now = new Date();
-    const formattedTime = now.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    });
-
-    const verifiedBy = `${req.user.fullName} (${req.user.role})`;
-
-    // Claim/create exactly once. A competing scan either loses the conditional
-    // update or the existing (sessionId,cadetId) unique key and returns a conflict.
-    const writeResult = await prisma.$transaction(async (tx) => {
-      const existing = await tx.trainingAttendance.findUnique({
-        where: { sessionId_cadetId: { sessionId: session.id, cadetId: matchedCadet.id } },
-        select: { id: true, status: true, createdAt: true },
-      });
-      if (existing?.status === 'PRESENT') return { duplicate: true as const };
-
-      const data = {
-        status: 'PRESENT' as const,
-        verificationMethod: 'LIVE_FACE_VERIFIED' as const,
-        verificationStatus: 'VERIFIED' as const,
-        confidenceScore,
-        verifiedBy,
-      };
-      let record;
-      if (existing) {
-        const claimed = await tx.trainingAttendance.updateMany({
-          where: { id: existing.id, status: existing.status },
-          data,
-        });
-        if (claimed.count !== 1) return { duplicate: true as const };
-        record = await tx.trainingAttendance.findUniqueOrThrow({
-          where: { id: existing.id },
-        });
-      } else {
-        record = await tx.trainingAttendance.create({
-          data: {
-            sessionId: session.id,
-            cadetId: matchedCadet.id,
-            ...data,
-            createdAt: now,
-          },
-        });
-      }
-
-      // Update real-time session counter inside transaction for consistency
-      const presentCount = await tx.trainingAttendance.count({
-        where: {
-          sessionId: session.id,
-          status: 'PRESENT',
-        },
-      });
-
-      await tx.trainingSession.update({
-        where: { id: session.id },
-        data: { presentCount },
-      });
-
-      // Attendance is security-critical; do not commit the mark if its audit event
-      // cannot be persisted. This avoids success responses with missing audit.
-      await tx.auditLog.create({
-        data: {
-          actorId: req.user!.id,
-          actorName: req.user!.fullName,
-          action: 'ATTENDANCE_MARKED_PRESENT',
-          targetType: 'TrainingAttendance',
-          targetId: record.id,
-          details: JSON.stringify({ cadetId: matchedCadet.id, sessionId: session.id, status: 'PRESENT', method: 'LIVE_FACE_VERIFIED' }),
-        },
-      });
-      return { duplicate: false as const, record, presentCount };
-    });
-
-    if (writeResult.duplicate) {
-      res.status(409).json({
-        success: false,
-        code: 'ALREADY_MARKED',
-        duplicate: true,
-        message: `${matchedCadet.fullName} is already marked PRESENT for this session.`,
-      });
-      return;
-    }
-    const { record, presentCount } = writeResult;
-
-    const remainingCount = Math.max(0, session.expectedCount - presentCount);
-    const dateFormatted = new Date(session.date).toLocaleDateString('en-US', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    });
-
-    // Database-First Rule: Trigger asynchronous SMS & WhatsApp notifications after attendance commit
-    triggerPresentAttendanceNotifications({
-      attendanceId: record.id,
-      sessionId: session.id,
-      cadet: {
-        id: matchedCadet.id,
-        fullName: matchedCadet.fullName,
-        phone: matchedCadet.phone,
-        regimentalNumber: matchedCadet.regimentalNumber,
-      },
-      activityName: session.activity || session.title || 'Training Parade',
-      dateStr: dateFormatted,
-      timeStr: formattedTime,
-    }).catch((err) => console.error('[PRESENT NOTIFICATION TRIGGER ERROR]:', err));
-
-    res.json({
-      success: true,
-      code: 'FACE_VERIFIED',
-      message: '✓ FACE VERIFIED',
-      cadet: {
-        id: matchedCadet.id,
-        fullName: matchedCadet.fullName,
-        regimentalNumber: matchedCadet.regimentalNumber,
-        collegeRollNumber: matchedCadet.collegeRollNumber,
-        platoonName: matchedCadet.platoonName,
-      },
-      time: formattedTime,
-      confidenceScore,
-      sessionStats: {
-        expected: session.expectedCount,
-        present: presentCount,
-        remaining: remainingCount,
-      },
-      record,
-      notifications: {
-        sms: 'QUEUED',
-        whatsapp: 'QUEUED',
-      },
-    });
-  } catch (error) {
-    if ((error as any)?.code === 'P2002') {
-      res.status(409).json({ success: false, code: 'ALREADY_MARKED', duplicate: true, message: 'Attendance was recorded by another request.' });
-      return;
-    }
-    console.error('verifyFaceAttendance error:', error);
-    res.status(500).json({ success: false, message: 'Face attendance verification failed' });
+  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
+  if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
+    res.status(403).json({ success: false, message: 'Unauthorized: Insufficient role clearance for biometric verification.' });
+    return;
   }
+  // Never accept browser descriptors, quality scores, liveness claims or mock
+  // evidence in an application attendance path.
+  rejectUnclearedBiometricOperation(res);
 };
 
 // 9. End Attendance Session & Reconcile Absent List
@@ -1329,8 +864,9 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
 
     const { sessionId } = req.params;
 
-    const session = await prisma.trainingSession.findUnique({
-      where: { id: String(sessionId) },
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(sessionId), ...sessionScope.where },
       include: {
         attendance: true,
       },
@@ -1347,7 +883,7 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
     }
 
     if (req.user.role !== 'ADMIN_ANO' && session.conductedBy !== req.user.id) {
-      res.status(403).json({ success: false, message: 'Only the session creator or an administrator may close this session.' });
+      res.status(404).json({ success: false, message: 'Session not found' });
       return;
     }
 
@@ -1514,10 +1050,15 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
 // 10. Get Absent List for a Session
 export const getSessionAbsentList = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    if (!req.user) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
     const { sessionId } = req.params;
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
 
-    const session = await prisma.trainingSession.findUnique({
-      where: { id: String(sessionId) },
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(sessionId), ...sessionScope.where },
       include: {
         attendance: {
           include: {
@@ -1536,16 +1077,11 @@ export const getSessionAbsentList = async (req: AuthRequest, res: Response): Pro
     });
 
     if (!session) {
-      res.status(404).json({ success: false, message: 'Session not found' });
+      res.status(404).json({ success: false, message: 'Attendance session not found.' });
       return;
     }
 
-    if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, session.targetPlatoon))) {
-      res.status(403).json({ success: false, message: 'Attendance session is outside your assigned platoon scope.' });
-      return;
-    }
-
-    const authorizedIds = await getAuthorizedCadetIds(req.user!.role, req.user!.id);
+    const authorizedIds = sessionScope.authorizedCadetIds;
     const visibleAttendance = authorizedIds === null
       ? session.attendance
       : session.attendance.filter((record) => authorizedIds.includes(record.cadetId));
@@ -1578,102 +1114,12 @@ export const getSessionAbsentList = async (req: AuthRequest, res: Response): Pro
 
 // 11. Biometric Enrollment: Store 128-d Face Embedding in DB
 export const enrollBiometricTemplate = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    if (!req.user) {
-      res.status(401).json({ success: false, message: 'Authentication required' });
-      return;
-    }
-
-    if (!['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
-      res.status(403).json({ success: false, message: 'Unauthorized: Insufficient enrollment privileges.' });
-      return;
-    }
-
-    const { cadetId, descriptor, qualityScore, biometricConsent, replaceExisting } = req.body;
-
-    if (biometricConsent !== true) {
-      res.status(400).json({ success: false, code: 'BIOMETRIC_CONSENT_REQUIRED', message: 'Explicit biometric consent is required.' });
-      return;
-    }
-
-    if (!cadetId || !isValidFaceDescriptor(descriptor)) {
-      res.status(400).json({
-        success: false,
-        message: 'Cadet ID and a valid 128-value finite face descriptor are required.',
-      });
-      return;
-    }
-    if (typeof qualityScore !== 'number' || !Number.isFinite(qualityScore) || qualityScore < 0 || qualityScore > 1) {
-      res.status(400).json({ success: false, message: 'A measured face detection confidence value is required.' });
-      return;
-    }
-
-    const cadet = await prisma.user.findUnique({ where: { id: String(cadetId) } });
-    if (!cadet) {
-      res.status(404).json({ success: false, message: 'Cadet record not found.' });
-      return;
-    }
-
-    if (cadet.role !== 'CADET' || !['APPROVED', 'ACTIVE'].includes(cadet.status)) {
-      res.status(400).json({ success: false, message: 'Only approved, active cadet accounts can be enrolled.' });
-      return;
-    }
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
-    if (!attendanceCadetInScope(authorizedIds, cadet.id)) {
-      res.status(403).json({ success: false, message: 'Cadet is outside your authorized enrollment scope.' });
-      return;
-    }
-
-    const existingTemplate = await prisma.biometricTemplate.findUnique({ where: { cadetId: cadet.id }, select: { id: true } });
-    if (existingTemplate && replaceExisting !== true) {
-      res.status(409).json({ success: false, code: 'BIOMETRIC_ALREADY_ENROLLED', message: 'This cadet already has a biometric template. Ask an administrator to review it.' });
-      return;
-    }
-
-    let runtimeConfig;
-    try { runtimeConfig = loadBiometricRuntimeConfig(); } catch {
-      res.status(503).json({ success: false, code: 'BIOMETRIC_NOT_CONFIGURED', message: 'Secure biometric enrollment is unavailable. Contact an administrator.' });
-      return;
-    }
-    const payload = buildBiometricPayload(descriptor, cadet.id, { id: req.user.id, role: req.user.role }, runtimeConfig);
-    const encryptedDescriptor = encryptBiometricPayload(payload, cadet.id, runtimeConfig.keyring);
-
-    const template = await prisma.$transaction(async (tx) => {
-      const saved = existingTemplate
-        ? await tx.biometricTemplate.update({ where: { cadetId: cadet.id }, data: { descriptor: encryptedDescriptor, photoSnapshot: null, qualityScore, registeredBy: `${req.user!.fullName} (${req.user!.role})` } })
-        : await tx.biometricTemplate.create({ data: { cadetId: cadet.id, descriptor: encryptedDescriptor, photoSnapshot: null, qualityScore, registeredBy: `${req.user!.fullName} (${req.user!.role})` } });
-      await tx.auditLog.create({ data: {
-        actorId: req.user!.id, actorName: req.user!.fullName,
-        action: 'BIOMETRIC_CONSENT_GIVEN',
-        targetType: 'BIOMETRIC_TEMPLATE', targetId: cadet.id,
-        details: JSON.stringify({ purpose: payload.consent.purpose, policyVersion: payload.consent.policyVersion, consentedAt: payload.consent.consentedAt, captureStatus: payload.captureStatus }),
-      } });
-      if (existingTemplate) await tx.auditLog.create({ data: {
-        actorId: req.user!.id, actorName: req.user!.fullName,
-        action: 'BIOMETRIC_TEMPLATE_REPLACED', targetType: 'BIOMETRIC_TEMPLATE', targetId: cadet.id,
-        details: JSON.stringify({ purpose: payload.consent.purpose, policyVersion: payload.consent.policyVersion }),
-      } });
-      return saved;
-    });
-
-    res.json({
-      success: true,
-      message: `Biometric face template registered successfully for ${cadet.fullName}.`,
-      cadet: {
-        id: cadet.id,
-        fullName: cadet.fullName,
-        regimentalNumber: cadet.regimentalNumber,
-      },
-      registeredAt: template.registeredAt,
-    });
-  } catch (error) {
-    if ((error as any)?.code === 'P2002') {
-      res.status(409).json({ success: false, code: 'BIOMETRIC_ALREADY_ENROLLED', message: 'This cadet already has a biometric template. Ask an administrator to review it.' });
-      return;
-    }
-    console.error('enrollBiometricTemplate error:', error);
-    res.status(500).json({ success: false, message: 'Failed to enroll biometric template' });
+  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
+  if (!['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
+    res.status(403).json({ success: false, message: 'Unauthorized: Insufficient enrollment privileges.' });
+    return;
   }
+  rejectUnclearedBiometricOperation(res);
 };
 
 export const revokeBiometricConsent = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -1711,150 +1157,120 @@ export const revokeBiometricConsent = async (req: AuthRequest, res: Response): P
 
 // 12. Get Biometric Enrollment Roster Status
 export const getBiometricEnrollmentRoster = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const whereClause: any = { role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } };
-    const authorizedIds = await getAuthorizedCadetIds(req.user!.role, req.user!.id);
-    if (authorizedIds !== null) whereClause.id = { in: authorizedIds };
-
-    const cadets = await prisma.user.findMany({
-      where: whereClause,
-      select: {
-        id: true,
-        fullName: true,
-        regimentalNumber: true,
-        collegeRollNumber: true,
-        platoonName: true,
-        year: true,
-        branch: true,
-        biometricTemplate: {
-          select: {
-            id: true,
-            registeredAt: true,
-            qualityScore: true,
-            registeredBy: true,
-          },
-        },
-      },
-      orderBy: { fullName: 'asc' },
-    });
-
-    res.json({
-      success: true,
-      count: cadets.length,
-      enrolledCount: cadets.filter((c) => !!c.biometricTemplate).length,
-      cadets: cadets.map((c) => ({
-        id: c.id,
-        fullName: c.fullName,
-        regimentalNumber: c.regimentalNumber,
-        collegeRollNumber: c.collegeRollNumber,
-        platoonName: c.platoonName,
-        year: c.year,
-        branch: c.branch,
-        isEnrolled: !!c.biometricTemplate,
-        enrollmentDetails: c.biometricTemplate || null,
-      })),
-    });
-  } catch (error) {
-    console.error('getBiometricEnrollmentRoster error:', error);
-    res.status(500).json({ success: false, message: 'Failed to retrieve biometric roster' });
+  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
+  if (!['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
+    res.status(403).json({ success: false, message: 'Unauthorized biometric access.' });
+    return;
   }
+  rejectUnclearedBiometricOperation(res);
 };
 
 // 13. Pre-load Eligible Biometrics for Active Attendance Session (Section 9 Requirement)
-export const getEligibleBiometrics = async (req: AuthRequest, res: Response): Promise<void> => {
+/**
+ * Non-biometric roster used by the audited manual attendance fallback. This
+ * endpoint deliberately never selects or serializes biometric templates.
+ */
+export const getSessionEligibleCadets = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!req.user) {
       res.status(401).json({ success: false, message: 'Authentication required' });
       return;
     }
+    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
+      res.status(403).json({ success: false, message: 'Unauthorized attendance roster access.' });
+      return;
+    }
 
-    const { sessionId } = req.params;
-    const session = await prisma.trainingSession.findUnique({
-      where: { id: String(sessionId) },
-      select: {
-        id: true,
-        title: true,
-        targetPlatoon: true,
-        status: true,
-        expectedCount: true,
-      },
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(req.params.sessionId), ...sessionScope.where },
+      select: { id: true, targetPlatoon: true, date: true, status: true },
     });
-
     if (!session) {
-      res.status(404).json({ success: false, message: 'Attendance session not found' });
+      res.status(404).json({ success: false, message: 'Attendance session not found.' });
       return;
     }
-
     if (!(await drillInstructorMayAccessTarget(req.user.role, req.user.id, session.targetPlatoon))) {
-      res.status(403).json({ success: false, message: 'Attendance session is outside your assigned platoon scope.' });
+      res.status(404).json({ success: false, message: 'Attendance session not found.' });
+      return;
+    }
+    if (session.status !== 'ACTIVE') {
+      res.status(409).json({ success: false, code: 'SESSION_NOT_ACTIVE', message: 'This attendance session is not active.' });
       return;
     }
 
-    const whereClause: any = { role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } };
-
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
-    if (authorizedIds !== null) whereClause.id = { in: authorizedIds };
+    const dayStart = new Date(session.date);
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const dayEnd = new Date(session.date);
+    dayEnd.setUTCHours(23, 59, 59, 999);
+    const where: any = {
+      role: 'CADET',
+      status: { in: ['APPROVED', 'ACTIVE'] },
+      leaves: { none: { status: 'APPROVED', startDate: { lte: dayEnd }, endDate: { gte: dayStart } } },
+    };
     if (session.targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(session.targetPlatoon)) {
-      whereClause.platoonName = session.targetPlatoon;
+      where.platoonName = session.targetPlatoon;
     }
+    const authorizedIds = sessionScope.authorizedCadetIds;
+    if (authorizedIds !== null) where.id = { in: authorizedIds };
 
     const cadets = await prisma.user.findMany({
-      where: whereClause,
+      where,
       select: {
         id: true,
         fullName: true,
         regimentalNumber: true,
         collegeRollNumber: true,
         platoonName: true,
-        biometricTemplate: {
-          select: {
-            descriptor: true,
-            qualityScore: true,
-          },
-        },
+        trainingAttendances: { where: { sessionId: session.id }, select: { status: true } },
       },
+      orderBy: { fullName: 'asc' },
     });
-
-    // Security: Raw face descriptors are NEVER sent to the client.
-    // All biometric matching is performed exclusively on the server.
-    const eligibleCadets = cadets.map((c) => {
-      return {
-        id: c.id,
-        fullName: c.fullName,
-        regimentalNumber: c.regimentalNumber,
-        collegeRollNumber: c.collegeRollNumber,
-        platoonName: c.platoonName,
-        hasBiometrics: !!(c.biometricTemplate?.descriptor),
-      };
-    });
-
-    // If session expectedCount was 0 when created, sync it to current active eligible count
-    if (session.expectedCount === 0 && eligibleCadets.length > 0) {
-      prisma.trainingSession.update({
-        where: { id: session.id },
-        data: { expectedCount: eligibleCadets.length },
-      }).catch(() => {});
-    }
-
     res.json({
       success: true,
       sessionId: session.id,
-      targetPlatoon: session.targetPlatoon,
-      totalEligible: eligibleCadets.length,
-      enrolledCount: eligibleCadets.filter((c) => c.hasBiometrics).length,
-      cadets: eligibleCadets,
+      totalEligible: cadets.length,
+      cadets: cadets.map(({ trainingAttendances, ...cadet }) => ({
+        ...cadet,
+        attendanceStatus: trainingAttendances[0]?.status || null,
+      })),
     });
   } catch (error) {
-    console.error('getEligibleBiometrics error:', error);
-    res.status(500).json({ success: false, message: 'Failed to load eligible biometrics' });
+    console.error('getSessionEligibleCadets error:', error);
+    res.status(500).json({ success: false, message: 'Failed to load the manual attendance roster.' });
   }
+};
+
+export const getEligibleBiometrics = async (req: AuthRequest, res: Response): Promise<void> => {
+  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
+  if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
+    res.status(403).json({ success: false, message: 'Unauthorized biometric access.' });
+    return;
+  }
+  rejectUnclearedBiometricOperation(res);
 };
 
 // 14. Get Notification Delivery Ledger for a Session
 export const getSessionNotificationsLedger = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    if (!req.user) {
+      res.status(401).json({ success: false, message: 'Authentication required' });
+      return;
+    }
     const { sessionId } = req.params;
-    const ledger = await getSessionNotificationAuditLedger(String(sessionId));
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(sessionId), ...sessionScope.where },
+      select: { id: true },
+    });
+    if (!session) {
+      res.status(404).json({ success: false, message: 'Attendance session not found.' });
+      return;
+    }
+    const allNotifications = await getSessionNotificationAuditLedger(session.id);
+    const ledger = sessionScope.authorizedCadetIds === null
+      ? allNotifications
+      : allNotifications.filter(({ cadetId }) => sessionScope.authorizedCadetIds!.includes(cadetId));
     res.json({
       success: true,
       sessionId,
@@ -1879,9 +1295,10 @@ export const getSessionLiveStats = async (req: AuthRequest, res: Response): Prom
     }
 
     const { sessionId } = req.params;
+    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
 
-    const session = await prisma.trainingSession.findUnique({
-      where: { id: String(sessionId) },
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(sessionId), ...sessionScope.where },
       select: { id: true, expectedCount: true, presentCount: true, status: true, targetPlatoon: true, date: true },
     });
 
@@ -1890,13 +1307,8 @@ export const getSessionLiveStats = async (req: AuthRequest, res: Response): Prom
       return;
     }
 
-    if (!(await drillInstructorMayAccessTarget(req.user.role, req.user.id, session.targetPlatoon))) {
-      res.status(403).json({ success: false, message: 'Attendance session is outside your assigned platoon scope.' });
-      return;
-    }
-
     // Always re-count from attendance records — DB is the single source of truth
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
+    const authorizedIds = sessionScope.authorizedCadetIds;
     const livePresent = await prisma.trainingAttendance.count({
       where: { sessionId: session.id, status: 'PRESENT', ...(authorizedIds === null ? {} : { cadetId: { in: authorizedIds } }) },
     });

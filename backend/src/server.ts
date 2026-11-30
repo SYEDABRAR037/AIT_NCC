@@ -122,6 +122,7 @@ app.use('/api/performance', performanceRoutes);
 app.use('/api/ranks', rankRoutes);
 app.use('/api', mediaRoutes);
 
+
 // 404 JSON Handler for all API routes (Phases 2 & 4: API endpoints must never return HTML)
 app.all('/api/*', (_req: Request, res: Response) => {
   res.status(404).json({

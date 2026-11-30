@@ -8,6 +8,20 @@
 
 export type BiometricProviderStartupMode = 'DISABLED';
 
+/**
+ * The legacy descriptor-based controller path is retained only for the isolated
+ * mocked regression suite. A deployment flag alone must never activate it.
+ */
+export function isBiometricAttendanceTestHarnessEnabled(
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const isolatedMockTest = env.NODE_ENV === 'test'
+    && env.PURE_MOCK_TEST === 'true'
+    && env.NCC_TEST_DATABASE_ISOLATED === 'false'
+    && activeDeploymentMarkers(env).length === 0;
+  return isolatedMockTest && env.ENABLE_BIOMETRIC_ATTENDANCE === 'true';
+}
+
 const PROVIDER_CONFIGURATION_KEYS = [
   'BIOMETRIC_PROVIDER',
   'BIOMETRIC_MOCK_PROVIDER_ENABLED',

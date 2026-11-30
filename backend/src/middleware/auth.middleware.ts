@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { prisma } from '../db';
 import { Role, AccountStatus } from '@prisma/client';
 import { isSessionActive } from '../services/sessionPolicy';
+import { isLoginAccountStatusEligible } from '../services/loginEligibility';
 
 export interface AuthRequest extends Request {
   authSessionId?: string;
@@ -120,6 +121,11 @@ export const authenticateToken = async (
         status: user.status,
         message: 'Your cadet account is inactive or passed out.',
       });
+      return;
+    }
+
+    if (!isLoginAccountStatusEligible(user.role, user.status)) {
+      res.status(403).json({ success: false, status: user.status, message: 'Your account is not eligible to use this service.' });
       return;
     }
 
