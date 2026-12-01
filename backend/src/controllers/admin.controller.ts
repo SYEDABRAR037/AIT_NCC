@@ -1,5 +1,6 @@
 import { Response } from 'express';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { prisma } from '../db';
 import { canTransitionCampParticipantStatus } from '../services/workflowPolicy';
 import { AuthRequest } from '../middleware/auth.middleware';
@@ -1043,7 +1044,6 @@ export const bulkImportCadets = async (req: AuthRequest, res: Response): Promise
       return;
     }
 
-    const defaultPasswordHash = await bcrypt.hash('CadetPass@2026', 10);
     let importedCount = 0;
     const errors: string[] = [];
 
@@ -1080,7 +1080,7 @@ export const bulkImportCadets = async (req: AuthRequest, res: Response): Promise
           year: c.year || 'FE (1st Year)',
           branch: c.branch || 'Computer Engineering',
           platoonName: c.platoonName || 'Senior Division',
-          passwordHash: defaultPasswordHash,
+          passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10),
           role: 'CADET',
           status: 'ACTIVE',
         },

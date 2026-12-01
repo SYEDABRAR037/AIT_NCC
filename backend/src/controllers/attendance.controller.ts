@@ -4,9 +4,11 @@ import { AuthRequest } from '../middleware/auth.middleware';
 import { resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
 import { attendanceCadetInScope } from '../services/attendanceScope';
 import { assignedDrillPlatoonNames, drillInstructorCanAccessTarget } from '../services/drillInstructorScope';
+import { nccCalendarDayBounds, normalizeNccDateOnly } from '../services/nccCalendarDate.service';
 import {
   triggerPresentAttendanceNotifications,
   triggerAbsentAttendanceNotifications,
+  enqueuePersistedAttendanceNotifications,
   getSessionNotificationAuditLedger,
   maskPhoneNumber,
 } from '../services/attendanceNotification.service';
@@ -30,47 +32,48 @@ const rejectUnclearedBiometricOperation = (res: Response): void => {
 // - PLATOON_SENIOR: cadets in the authenticated officer's assigned platoons.
 // - SENIOR: cadets explicitly assigned via SeniorAssignment.
 // ---------------------------------------------------------------------------
-async function getAuthorizedCadetIds(
+export async function getAuthorizedCadetIds(
   role: string,
-  userId: string
+  userId: string,
+  db: any = prisma,
 ): Promise<string[] | null> {
   // null means "no restriction — return all active cadets" and is reserved for ANO/Admin.
   if (role === 'ADMIN_ANO') return null;
 
   if (role === 'DRILL_INSTRUCTOR') {
-    const assignments = await prisma.drillInstructorAssignment.findMany({
+    const assignments = await db.drillInstructorAssignment.findMany({
       where: { drillInstructorId: userId },
       select: { platoon: { select: { name: true } } },
     });
     const assignedNames = assignedDrillPlatoonNames(assignments);
     if (assignedNames.length === 0) return [];
-    const cadets = await prisma.user.findMany({
+    const cadets = await db.user.findMany({
       where: { role: 'CADET', platoonName: { in: assignedNames } },
       select: { id: true },
     });
-    return cadets.map(({ id }) => id);
+    return cadets.map(({ id }: { id: string }) => id);
   }
 
   if (role === 'PLATOON_SENIOR') {
-    const officer = await prisma.user.findUnique({ where: { id: userId }, select: { platoonName: true } });
-    const platoons = await resolvePlatoonSeniorScope(userId, officer?.platoonName);
-    const cadets = await prisma.user.findMany({ where: { role: 'CADET', platoonName: { in: platoons } }, select: { id: true } });
-    return cadets.map(({ id }) => id);
+    const officer = await db.user.findUnique({ where: { id: userId }, select: { platoonName: true } });
+    const platoons = await resolvePlatoonSeniorScope(userId, officer?.platoonName, db);
+    const cadets = await db.user.findMany({ where: { role: 'CADET', platoonName: { in: platoons } }, select: { id: true } });
+    return cadets.map(({ id }: { id: string }) => id);
   }
 
   if (role === 'SENIOR') {
-    const assignments = await prisma.seniorAssignment.findMany({
+    const assignments = await db.seniorAssignment.findMany({
       where: { seniorId: userId },
       select: { cadetId: true },
     });
-    return assignments.map((a) => a.cadetId);
+    return assignments.map((a: { cadetId: string }) => a.cadetId);
   }
 
   return [];
 }
 
 /** Reuse the attendance-session listing policy for both list and detail access. */
-async function getAttendanceSessionAccessScope(role: string, userId: string): Promise<{
+export async function getAttendanceSessionAccessScope(role: string, userId: string, db: any = prisma): Promise<{
   authorizedCadetIds: string[] | null;
   where: Record<string, any>;
 }> {
@@ -78,70 +81,132 @@ async function getAttendanceSessionAccessScope(role: string, userId: string): Pr
   // ownership or historic attendance. In particular, ownership must not make
   // a session outside the current assignment visible.
   if (role === 'DRILL_INSTRUCTOR') {
-    const assignments = await prisma.drillInstructorAssignment.findMany({
+    const assignments = await db.drillInstructorAssignment.findMany({
       where: { drillInstructorId: userId },
       select: { platoon: { select: { name: true } } },
     });
     const assignedPlatoons = assignedDrillPlatoonNames(assignments);
     const cadets = assignedPlatoons.length
-      ? await prisma.user.findMany({
+      ? await db.user.findMany({
         where: { role: 'CADET', platoonName: { in: assignedPlatoons } },
         select: { id: true },
       })
       : [];
     return {
-      authorizedCadetIds: cadets.map(({ id }) => id),
+      authorizedCadetIds: cadets.map(({ id }: { id: string }) => id),
       where: { targetPlatoon: { in: assignedPlatoons } },
     };
   }
 
-  const authorizedCadetIds = await getAuthorizedCadetIds(role, userId);
+  const authorizedCadetIds = await getAuthorizedCadetIds(role, userId, db);
   if (authorizedCadetIds === null) return { authorizedCadetIds, where: {} };
 
-  const authorizedCadets = await prisma.user.findMany({
+  const authorizedCadets = await db.user.findMany({
     where: { id: { in: authorizedCadetIds } },
     select: { platoonName: true },
   });
-  const targetPlatoons = [...new Set(authorizedCadets.map((cadet) => cadet.platoonName))];
+  const targetPlatoons = [...new Set(authorizedCadets.map((cadet: { platoonName: string | null }) => cadet.platoonName))];
   const visibilityConditions = [
-    { conductedBy: userId },
     ...(targetPlatoons.length ? [{ targetPlatoon: { in: targetPlatoons } }] : []),
     ...(authorizedCadetIds.length ? [{ attendance: { some: { cadetId: { in: authorizedCadetIds } } } }] : []),
   ];
 
-  return { authorizedCadetIds, where: { OR: visibilityConditions } };
+  // Ownership does not grant an exception to current assignment scope. A
+  // scoped operator may see a session by assigned target platoon, or by
+  // historical attendance for a cadet they are currently authorized to see.
+  return {
+    authorizedCadetIds,
+    where: visibilityConditions.length ? { OR: visibilityConditions } : { id: { in: [] } },
+  };
 }
 
-async function drillInstructorMayAccessTarget(role: string, userId: string, targetPlatoon?: string | null): Promise<boolean> {
+/** Recheck session visibility against the same role scope used by the list API. */
+export async function mayAccessAttendanceSession(
+  role: string,
+  userId: string,
+  session: { id: string },
+  db: any = prisma,
+): Promise<boolean> {
+  if (role === 'ADMIN_ANO') return true;
+  const scope = await getAttendanceSessionAccessScope(role, userId, db);
+  if (scope.authorizedCadetIds === null) return true;
+  const visibleSession = await db.trainingSession.findFirst({
+    where: { id: session.id, ...scope.where },
+    select: { id: true },
+  });
+  return Boolean(visibleSession);
+}
+
+export async function drillInstructorMayAccessTarget(role: string, userId: string, targetPlatoon?: string | null, db: any = prisma): Promise<boolean> {
   if (role !== 'DRILL_INSTRUCTOR') return true;
-  const assignments = await prisma.drillInstructorAssignment.findMany({
+  const assignments = await db.drillInstructorAssignment.findMany({
     where: { drillInstructorId: userId },
     select: { platoon: { select: { name: true } } },
   });
   return drillInstructorCanAccessTarget(assignedDrillPlatoonNames(assignments), targetPlatoon);
 }
 
-async function getEligibleCadetsForMuster(role: string, userId: string, targetPlatoon: string, date: Date) {
-  const sessionDateStart = new Date(date);
-  sessionDateStart.setUTCHours(0, 0, 0, 0);
-  const sessionDateEnd = new Date(date);
-  sessionDateEnd.setUTCHours(23, 59, 59, 999);
+type AttendanceCadet = { id: string; fullName: string; regimentalNumber: string; collegeRollNumber: string | null; platoonName: string | null; phone: string | null; wingCategory?: string | null };
+
+/** Full active reporting roster in the session's current authorization scope. */
+export async function getSessionReportingRoster(
+  role: string,
+  userId: string,
+  targetPlatoon: string,
+  date: Date,
+  db: any = prisma,
+): Promise<AttendanceCadet[]> {
   const whereClause: any = {
     role: 'CADET',
     status: { in: ['APPROVED', 'ACTIVE'] },
-    leaves: { none: { status: 'APPROVED', startDate: { lte: sessionDateEnd }, endDate: { gte: sessionDateStart } } },
   };
 
   if (targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(targetPlatoon)) {
     whereClause.platoonName = targetPlatoon;
   }
-  const authorizedIds = await getAuthorizedCadetIds(role, userId);
+  const authorizedIds = await getAuthorizedCadetIds(role, userId, db);
   if (authorizedIds !== null) whereClause.id = { in: authorizedIds };
 
-  return prisma.user.findMany({
+  return db.user.findMany({
+    where: whereClause,
+    select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true, wingCategory: true },
+  });
+}
+
+/** Cadets in scope who may be manually marked PRESENT on the session date. */
+export async function getEligibleCadetsForMuster(
+  role: string,
+  userId: string,
+  targetPlatoon: string,
+  date: Date,
+  db: any = prisma,
+): Promise<AttendanceCadet[]> {
+  const sessionDate = nccCalendarDayBounds(date);
+  const whereClause: any = {
+    role: 'CADET',
+    status: { in: ['APPROVED', 'ACTIVE'] },
+    leaves: { none: { status: 'APPROVED', startDate: { lte: sessionDate.end }, endDate: { gte: sessionDate.start } } },
+  };
+  if (targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(targetPlatoon)) whereClause.platoonName = targetPlatoon;
+  const authorizedIds = await getAuthorizedCadetIds(role, userId, db);
+  if (authorizedIds !== null) whereClause.id = { in: authorizedIds };
+  return db.user.findMany({
     where: whereClause,
     select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true },
   });
+}
+
+export async function getApprovedLeaveCadetIds(db: any, cadetIds: string[], date: Date): Promise<Set<string>> {
+  if (!cadetIds.length) return new Set();
+  const bounds = nccCalendarDayBounds(date);
+  const leaves = await db.leave.findMany({
+    where: {
+      cadetId: { in: cadetIds }, status: 'APPROVED',
+      startDate: { lte: bounds.end }, endDate: { gte: bounds.start },
+    },
+    select: { cadetId: true },
+  });
+  return new Set(leaves.map((leave: { cadetId: string }) => leave.cadetId));
 }
 
 export const previewAttendanceEligibility = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -155,7 +220,11 @@ export const previewAttendanceEligibility = async (req: AuthRequest, res: Respon
       res.status(400).json({ success: false, message: 'Select a training activity and valid parade date.' });
       return;
     }
-    const sessionDate = new Date(`${date}T12:00:00.000Z`);
+    let sessionDate: Date;
+    try { sessionDate = normalizeNccDateOnly(String(date)); } catch {
+      res.status(400).json({ success: false, message: 'Select a valid parade date.' });
+      return;
+    }
     if (Number.isNaN(sessionDate.getTime())) {
       res.status(400).json({ success: false, message: 'Select a valid parade date.' });
       return;
@@ -194,14 +263,18 @@ export const createAttendanceSession = async (req: AuthRequest, res: Response): 
       return;
     }
 
-    const { title, activity, timing, startTime, location, focus, targetPlatoon, date } = req.body;
+    const { title, activity, timing, startTime, location, focus, targetPlatoon, date, notes } = req.body;
 
     if (!activity) {
       res.status(400).json({ success: false, message: 'Activity is required' });
       return;
     }
 
-    const sessionDate = date ? new Date(date) : new Date();
+    let sessionDate: Date;
+    try { sessionDate = normalizeNccDateOnly(date ? String(date) : new Date()); } catch {
+      res.status(400).json({ success: false, message: 'Select a valid parade date.' });
+      return;
+    }
     let effectivePlatoon = String(targetPlatoon || (req.user.role === 'PLATOON_SENIOR' ? req.user.platoonName : 'Unit Contingent'));
     const effectiveTitle = title ? String(title).trim() : `${activity} — Parade Muster`;
 
@@ -224,10 +297,11 @@ export const createAttendanceSession = async (req: AuthRequest, res: Response): 
         timing: timing ? String(timing).trim() : '0600 - 0730 hrs',
         startTime: startTime ? String(startTime).trim() : '06:00',
         location: location ? String(location).trim() : 'AIT Parade Grounds',
-        focus: focus ? String(focus).trim() : 'Live Biometric Muster',
+        focus: focus ? String(focus).trim() : 'Manual attendance muster',
         conductedBy: req.user.id,
         creatorRole: req.user.role,
         targetPlatoon: effectivePlatoon,
+        ...(notes && String(notes).trim() ? { notes: String(notes).trim().slice(0, 500) } : {}),
         status: 'ACTIVE',
         expectedCount: eligibleCadets.length,
         presentCount: 0,
@@ -238,11 +312,11 @@ export const createAttendanceSession = async (req: AuthRequest, res: Response): 
 
     // IMPORTANT: Per strict requirement, do NOT pre-mark cadets Present!
     // The session begins in ACTIVE state with 0 present records.
-    // Present records are created one-by-one as cadets step in front of the camera.
+    // Present records are created only through authorized manual attendance.
 
     res.status(201).json({
       success: true,
-      message: `Live attendance session started. ${eligibleCadets.length} eligible cadets expected.`,
+      message: `Attendance session started. ${eligibleCadets.length} eligible cadets expected.`,
       session,
       expectedCount: eligibleCadets.length,
       eligibleCadets: eligibleCadets.map((c) => ({
@@ -294,7 +368,7 @@ export const getAttendanceSessions = async (req: AuthRequest, res: Response): Pr
         return {
           ...s,
           attendance,
-          presentCount: attendance.filter((a) => a.status === 'PRESENT').length,
+          presentCount: attendance.filter((a) => a.status === 'PRESENT' || a.status === 'MANUAL_PRESENT').length,
           absentCount: attendance.filter((a) => a.status === 'ABSENT').length,
           excusedCount: attendance.filter((a) => a.status === 'EXCUSED').length,
           totalEnrolled: attendance.length,
@@ -371,6 +445,17 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
 
     const { sessionId } = req.params;
     const { cadetId, status } = req.body;
+    const simulationOnly = req.body?.simulationOnly === true;
+    const correctionReason = typeof req.body?.correctionReason === 'string' ? req.body.correctionReason.trim() : '';
+
+    if (simulationOnly && process.env.NODE_ENV !== 'development') {
+      res.status(404).json({ success: false, message: 'Synthetic attendance simulation is unavailable.' });
+      return;
+    }
+    if (simulationOnly && status !== 'PRESENT') {
+      res.status(400).json({ success: false, message: 'Synthetic simulation can only exercise a synthetic present mark.' });
+      return;
+    }
 
     const validStatuses = ['PRESENT', 'ABSENT', 'EXCUSED'];
     if (!validStatuses.includes(status)) {
@@ -403,11 +488,19 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       });
       return;
     }
+    if (session.status !== 'ACTIVE') {
+      res.status(409).json({
+        success: false,
+        code: 'SESSION_NOT_ACTIVE',
+        message: `Cannot mark attendance while session status is ${session.status}.`,
+      });
+      return;
+    }
 
     // 2. Cadet Eligibility Check
     const eligibleCadet = await prisma.user.findFirst({
       where: { id: String(cadetId), role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } },
-      select: { id: true, fullName: true, regimentalNumber: true, phone: true },
+      select: { id: true, fullName: true, regimentalNumber: true, phone: true, email: true },
     });
     if (!eligibleCadet) {
       res.status(409).json({
@@ -415,6 +508,10 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         code: 'CADET_NOT_ACTIVE',
         message: 'Attendance can only be changed for an active or approved cadet. Historical attendance is preserved.',
       });
+      return;
+    }
+    if (simulationOnly && (!eligibleCadet.regimentalNumber.startsWith('TEST-') || !eligibleCadet.email.toLowerCase().endsWith('.invalid'))) {
+      res.status(400).json({ success: false, code: 'SYNTHETIC_IDENTITY_REQUIRED', message: 'Simulation accepts only synthetic TEST- identities with a reserved .invalid email.' });
       return;
     }
 
@@ -429,12 +526,40 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       return;
     }
 
-    // 4. Approved Leave Conflict Validation (Blocks conflicting PRESENT status)
+    // 4. Existing Attendance Lookup & Duplicate PRESENT Prevention
+    const existingAttendance = await prisma.trainingAttendance.findUnique({
+      where: {
+        sessionId_cadetId: {
+          sessionId: session.id,
+          cadetId: eligibleCadet.id,
+        },
+      },
+    });
+
+    if (status === 'PRESENT' && existingAttendance && (existingAttendance.status === 'PRESENT' || existingAttendance.status === 'MANUAL_PRESENT')) {
+      res.status(409).json({
+        success: false,
+        code: 'ALREADY_MARKED',
+        duplicate: true,
+        message: `${eligibleCadet.fullName} is already marked PRESENT for this session.`,
+        cadet: {
+          id: eligibleCadet.id,
+          fullName: eligibleCadet.fullName,
+          regimentalNumber: eligibleCadet.regimentalNumber,
+        },
+        markedTime: new Date(existingAttendance.createdAt).toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        }),
+      });
+      return;
+    }
+
+    // 5. Approved Leave Conflict Validation (Blocks conflicting PRESENT status)
     if (status === 'PRESENT') {
-      const sessionDateStart = new Date(session.date);
-      sessionDateStart.setUTCHours(0, 0, 0, 0);
-      const sessionDateEnd = new Date(session.date);
-      sessionDateEnd.setUTCHours(23, 59, 59, 999);
+      const { start: sessionDateStart, end: sessionDateEnd } = nccCalendarDayBounds(session.date);
 
       const approvedLeave = await prisma.leave.findFirst({
         where: {
@@ -461,130 +586,184 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       }
     }
 
-    // 5. Existing Attendance Lookup & Duplicate PRESENT Prevention
-    const existingAttendance = await prisma.trainingAttendance.findUnique({
-      where: {
-        sessionId_cadetId: {
-          sessionId: session.id,
-          cadetId: eligibleCadet.id,
-        },
-      },
-    });
-
-    if (status === 'PRESENT' && existingAttendance && existingAttendance.status === 'PRESENT') {
-      res.status(409).json({
-        success: false,
-        code: 'ALREADY_MARKED',
-        duplicate: true,
-        message: `${eligibleCadet.fullName} is already marked PRESENT for this session.`,
-        cadet: {
-          id: eligibleCadet.id,
-          fullName: eligibleCadet.fullName,
-          regimentalNumber: eligibleCadet.regimentalNumber,
-        },
-        markedTime: new Date(existingAttendance.createdAt).toLocaleTimeString('en-US', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: false,
-        }),
-      });
-      return;
-    }
-
     const verifiedBy = `${req.user.fullName} (${req.user.role})`;
     const now = new Date();
 
     // 6. Atomic Attendance Write & Session Counter Synchronization in $transaction
-    const { record, presentCount } = await prisma.$transaction(async (tx) => {
+    const { record, presentCount, committedSession, notificationIds } = await prisma.$transaction(async (tx) => {
+      const sessionClaim = await tx.trainingSession.updateMany({
+        where: { id: String(sessionId), status: 'ACTIVE' },
+        data: { status: 'ACTIVE' },
+      });
+      if (sessionClaim.count !== 1) throw Object.assign(new Error('SESSION_NOT_ACTIVE'), { code: 'SESSION_NOT_ACTIVE' });
+
+      const transactionScope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
+      const committedSession = await tx.trainingSession.findFirst({
+        where: { id: String(sessionId), ...transactionScope.where },
+        select: { id: true, title: true, activity: true, date: true, status: true, targetPlatoon: true, activeOperatorId: true },
+      });
+      if (!committedSession) throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
+      if (committedSession.status !== 'ACTIVE') throw Object.assign(new Error('SESSION_NOT_ACTIVE'), { code: 'SESSION_NOT_ACTIVE' });
+      if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, committedSession.targetPlatoon, tx))) {
+        throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
+      }
+
+      const committedCadet = await tx.user.findFirst({
+        where: {
+          id: String(cadetId), role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] },
+          ...(committedSession.targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(committedSession.targetPlatoon)
+            ? { platoonName: committedSession.targetPlatoon }
+            : {}),
+        },
+        select: { id: true, fullName: true, regimentalNumber: true, phone: true, platoonName: true, email: true },
+      });
+      if (!committedCadet) throw Object.assign(new Error('CADET_NOT_ELIGIBLE'), { code: 'CADET_NOT_ELIGIBLE' });
+      if (simulationOnly && (!committedCadet.regimentalNumber.startsWith('TEST-') || !committedCadet.email.toLowerCase().endsWith('.invalid'))) {
+        throw Object.assign(new Error('SYNTHETIC_IDENTITY_REQUIRED'), { code: 'SYNTHETIC_IDENTITY_REQUIRED' });
+      }
+      if (!attendanceCadetInScope(transactionScope.authorizedCadetIds, committedCadet.id)) {
+        throw Object.assign(new Error('NOT_ELIGIBLE'), { code: 'NOT_ELIGIBLE' });
+      }
+
+      const currentAttendance = await tx.trainingAttendance.findUnique({
+        where: { sessionId_cadetId: { sessionId: committedSession.id, cadetId: committedCadet.id } },
+        select: { status: true },
+      });
+      if (status === 'PRESENT' && (currentAttendance?.status === 'PRESENT' || currentAttendance?.status === 'MANUAL_PRESENT')) {
+        throw Object.assign(new Error('ALREADY_MARKED'), { code: 'ALREADY_MARKED' });
+      }
+      if (status === 'PRESENT') {
+        const { start: dayStart, end: dayEnd } = nccCalendarDayBounds(committedSession.date);
+        const currentLeave = await tx.leave.findFirst({
+          where: { cadetId: committedCadet.id, status: 'APPROVED', startDate: { lte: dayEnd }, endDate: { gte: dayStart } },
+          select: { id: true },
+        });
+        if (currentLeave) throw Object.assign(new Error('APPROVED_LEAVE'), { code: 'APPROVED_LEAVE' });
+      }
+      if (currentAttendance && currentAttendance.status !== status && correctionReason.length < 8) {
+        throw Object.assign(new Error('CORRECTION_REASON_REQUIRED'), { code: 'CORRECTION_REASON_REQUIRED' });
+      }
+
       const record = await tx.trainingAttendance.upsert({
         where: {
           sessionId_cadetId: {
-            sessionId: session.id,
-            cadetId: eligibleCadet.id,
+            sessionId: committedSession.id,
+            cadetId: committedCadet.id,
           },
         },
         create: {
-          sessionId: session.id,
-          cadetId: eligibleCadet.id,
+          sessionId: committedSession.id,
+          cadetId: committedCadet.id,
           status,
-          verificationMethod: 'MANUAL_AUDITED',
+          verificationMethod: simulationOnly ? 'SIMULATION_TEST' : 'MANUAL_AUDITED',
           verificationStatus: 'VERIFIED',
-          verifiedBy,
+          verifiedBy: simulationOnly ? `${verifiedBy} — SYNTHETIC SIMULATION` : verifiedBy,
           createdAt: now,
         },
         update: {
           status,
-          verificationMethod: 'MANUAL_AUDITED',
+          verificationMethod: simulationOnly ? 'SIMULATION_TEST' : 'MANUAL_AUDITED',
           verificationStatus: 'VERIFIED',
-          verifiedBy,
+          verifiedBy: simulationOnly ? `${verifiedBy} — SYNTHETIC SIMULATION` : verifiedBy,
         },
         include: {
           cadet: { select: { id: true, fullName: true, regimentalNumber: true, phone: true } },
         },
       });
 
-      const presentCount = await tx.trainingAttendance.count({
-        where: {
-          sessionId: session.id,
-          status: 'PRESENT',
-        },
-      });
+      const presentCount = await tx.trainingAttendance.count({ where: { sessionId: committedSession.id, status: { in: ['PRESENT', 'MANUAL_PRESENT'] } } });
 
-      const visiblePresentCount = authorizedIds === null
+      const visiblePresentCount = transactionScope.authorizedCadetIds === null
         ? presentCount
         : await tx.trainingAttendance.count({
-          where: { sessionId: session.id, status: 'PRESENT', cadetId: { in: authorizedIds } },
+          where: { sessionId: committedSession.id, status: { in: ['PRESENT', 'MANUAL_PRESENT'] }, cadetId: { in: transactionScope.authorizedCadetIds } },
         });
 
-      await tx.trainingSession.update({
-        where: { id: session.id },
-        data: { presentCount },
+      const counterUpdate = await tx.trainingSession.updateMany({
+        where: { id: committedSession.id, status: 'ACTIVE' },
+        data: {
+          presentCount,
+          ...(committedSession.activeOperatorId === req.user!.id
+            ? { operatorLockExpiresAt: new Date(Date.now() + 5 * 60_000) }
+            : {}),
+        },
       });
+      if (counterUpdate.count !== 1) throw Object.assign(new Error('SESSION_NOT_ACTIVE'), { code: 'SESSION_NOT_ACTIVE' });
 
       await tx.auditLog.create({
         data: {
           actorId: req.user!.id,
           actorName: req.user!.fullName,
-          action: status === 'PRESENT' ? 'ATTENDANCE_MARKED_PRESENT' : 'ATTENDANCE_STATUS_UPDATED',
+          action: simulationOnly ? 'ATTENDANCE_SIMULATION_TEST_MARKED' : status === 'PRESENT' ? 'ATTENDANCE_MARKED_PRESENT' : 'ATTENDANCE_STATUS_UPDATED',
           targetType: 'TrainingAttendance',
           targetId: record.id,
-          details: JSON.stringify({ cadetId: eligibleCadet.id, sessionId: session.id, status, method: 'MANUAL_AUDITED' }),
+          details: JSON.stringify({
+            cadetId: committedCadet.id,
+            sessionId: committedSession.id,
+            previousStatus: currentAttendance?.status ?? null,
+            status,
+            method: simulationOnly ? 'SIMULATION_TEST' : 'MANUAL_AUDITED',
+            ...(currentAttendance && currentAttendance.status !== status ? { correctionReason } : {}),
+          }),
         },
       });
 
-      return { record, presentCount: visiblePresentCount };
-    });
+      let notificationIds: string[] = [];
+      if (status === 'PRESENT' && !simulationOnly) {
+        const dateFormatted = new Date(committedSession.date).toLocaleDateString('en-US', {
+          timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric',
+        });
+        const notificationResult = await triggerPresentAttendanceNotifications({
+          attendanceId: record.id,
+          sessionId: committedSession.id,
+          cadet: {
+            id: committedCadet.id,
+            fullName: committedCadet.fullName,
+            phone: committedCadet.phone,
+            regimentalNumber: committedCadet.regimentalNumber,
+          },
+          activityName: committedSession.activity || committedSession.title || 'Training Parade',
+          dateStr: dateFormatted,
+          timeStr: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+        }, { db: tx, enqueue: false });
+        notificationIds = notificationResult.notificationIds;
+      }
 
-    // 7. Post-commit notification side effects (audit is part of the transaction).
-    const dateFormatted = session.date ? new Date(session.date).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' }) : now.toLocaleDateString();
-    const timeFormatted = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+      return { record, presentCount: visiblePresentCount, committedSession, notificationIds };
+    }, { isolationLevel: 'Serializable' });
 
-    if (status === 'PRESENT') {
-      triggerPresentAttendanceNotifications({
-        attendanceId: record.id,
-        sessionId: session.id,
-        cadet: {
-          id: eligibleCadet.id,
-          fullName: eligibleCadet.fullName,
-          phone: eligibleCadet.phone,
-          regimentalNumber: eligibleCadet.regimentalNumber,
-        },
-        activityName: session.activity || session.title || 'Training Parade',
-        dateStr: dateFormatted,
-        timeStr: timeFormatted,
-      }).catch((err) => console.error('[MARK ATTENDANCE NOTIFICATION ERROR]:', err));
-
-    }
+    // Only newly persisted intents are handed to the existing in-process
+    // dispatcher, and only after the attendance/audit transaction commits.
+    enqueuePersistedAttendanceNotifications(notificationIds);
 
     res.json({
       success: true,
-      message: `Attendance marked as ${status} for ${record.cadet.fullName}`,
+      message: simulationOnly
+        ? `Synthetic simulation recorded for ${record.cadet.fullName}; this is not biometric verification.`
+        : `Attendance marked as ${status} for ${record.cadet.fullName}`,
       record,
       presentCount,
-      notifications: status === 'PRESENT' ? { sms: 'QUEUED', whatsapp: 'QUEUED' } : undefined,
+      simulationOnly,
+      notifications: status === 'PRESENT' && !simulationOnly ? { sms: 'QUEUED', whatsapp: 'QUEUED' } : undefined,
     });
   } catch (error: any) {
+    if (error?.code === 'CORRECTION_REASON_REQUIRED') {
+      res.status(400).json({ success: false, code: error.code, message: 'A correction reason of at least 8 characters is required.' });
+      return;
+    }
+    if (error?.code === 'SYNTHETIC_IDENTITY_REQUIRED') {
+      res.status(400).json({ success: false, code: error.code, message: 'Simulation accepts only synthetic test identities.' });
+      return;
+    }
+    if (['SESSION_NOT_ACTIVE', 'SESSION_NOT_VISIBLE', 'CADET_NOT_ELIGIBLE', 'NOT_ELIGIBLE', 'APPROVED_LEAVE', 'ALREADY_MARKED'].includes(error?.code)) {
+      const statusCode = error.code === 'SESSION_NOT_VISIBLE' ? 404 : error.code === 'SESSION_NOT_ACTIVE' ? 409 : error.code === 'ALREADY_MARKED' ? 409 : error.code === 'APPROVED_LEAVE' ? 400 : 403;
+      res.status(statusCode).json({ success: false, code: error.code, message: error.code === 'SESSION_NOT_VISIBLE' ? 'Attendance session not found.' : 'Attendance could not be recorded because eligibility or session state changed.' });
+      return;
+    }
+    if (error?.code === 'P2034') {
+      res.status(409).json({ success: false, code: 'SESSION_CONCURRENT_UPDATE', message: 'The session changed during attendance marking. Refresh and try again.' });
+      return;
+    }
     if (error?.code === 'P2002' || error?.message?.includes('Unique constraint')) {
       res.status(409).json({
         success: false,
@@ -706,6 +885,10 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
       res.status(401).json({ success: false, message: 'Authentication required' });
       return;
     }
+    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) {
+      res.status(403).json({ success: false, message: 'Unauthorized attendance import.' });
+      return;
+    }
 
     const { sessionId, records } = req.body;
 
@@ -714,25 +897,34 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
       return;
     }
 
-    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
-    const session = await prisma.trainingSession.findFirst({
-      where: { id: String(sessionId), ...sessionScope.where },
-      select: { id: true, date: true, status: true },
+    const session = await prisma.trainingSession.findUnique({
+      where: { id: String(sessionId) },
+      select: { id: true, status: true, date: true, targetPlatoon: true, conductedBy: true },
     });
     if (!session) {
       res.status(404).json({ success: false, message: 'Parade training session not found' });
       return;
     }
-    if (session.status === 'CLOSED') {
-      res.status(409).json({ success: false, message: 'Attendance session is closed.' });
+    if (!(await mayAccessAttendanceSession(req.user.role, req.user.id, session))) {
+      res.status(404).json({ success: false, message: 'Parade training session not found' });
+      return;
+    }
+    if (session.status !== 'ACTIVE') {
+      res.status(409).json({ success: false, message: 'Attendance session is not active.' });
       return;
     }
 
-    const authorizedIds = sessionScope.authorizedCadetIds;
+    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
     const seenCadetIds = new Set<string>();
 
-    let successCount = 0;
     const errors: string[] = [];
+    const acceptedRecords: Array<{
+      cadetId: string;
+      fullName: string;
+      regimentalNumber: string;
+      status: 'PRESENT' | 'ABSENT' | 'EXCUSED';
+      correctionReason: string | null;
+    }> = [];
 
     for (const item of records) {
       if (!item || typeof item !== 'object') {
@@ -751,6 +943,7 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
             { collegeRollNumber: { equals: String(identifier).trim(), mode: 'insensitive' } },
           ],
         },
+        select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, phone: true, platoonName: true },
       });
 
       if (!cadet) {
@@ -760,6 +953,11 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
 
       if (!attendanceCadetInScope(authorizedIds, cadet.id)) {
         errors.push('A cadet is outside your authorized attendance scope.');
+        continue;
+      }
+      if (session.targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(session.targetPlatoon)
+        && cadet.platoonName !== session.targetPlatoon) {
+        errors.push('A cadet is outside this session’s platoon roster.');
         continue;
       }
       if (seenCadetIds.has(cadet.id)) {
@@ -773,41 +971,141 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
         errors.push('An attendance status is invalid.');
         continue;
       }
-      const status = rawStatus;
+      const status = rawStatus as 'PRESENT' | 'ABSENT' | 'EXCUSED';
+
+      const existingRecord = await prisma.trainingAttendance.findUnique({
+        where: { sessionId_cadetId: { sessionId: session.id, cadetId: cadet.id } },
+        select: { status: true },
+      });
+      const correctionReason = typeof item.correctionReason === 'string' ? item.correctionReason.trim() : '';
+      if (existingRecord && existingRecord.status !== status && correctionReason.length < 8) {
+        errors.push('An existing attendance change requires a correction reason of at least 8 characters.');
+        continue;
+      }
 
       if (status === 'PRESENT') {
-        const dayStart = new Date(session.date);
-        dayStart.setUTCHours(0, 0, 0, 0);
-        const dayEnd = new Date(session.date);
-        dayEnd.setUTCHours(23, 59, 59, 999);
+        const { start: dayStart, end: dayEnd } = nccCalendarDayBounds(session.date);
         const leave = await prisma.leave.findFirst({ where: { cadetId: cadet.id, status: 'APPROVED', startDate: { lte: dayEnd }, endDate: { gte: dayStart } }, select: { id: true } });
         if (leave) {
           errors.push('A cadet on approved leave cannot be marked present.');
           continue;
         }
       }
-
-      await prisma.trainingAttendance.upsert({
-        where: {
-          sessionId_cadetId: {
-            sessionId: session.id,
-            cadetId: cadet.id,
-          },
-        },
-        create: {
-          sessionId: session.id,
-          cadetId: cadet.id,
-          status,
-          verifiedBy: `SHEET_IMPORT (${req.user.fullName || 'Officer'})`,
-        },
-        update: {
-          status,
-          verifiedBy: `SHEET_IMPORT (${req.user.fullName || 'Officer'})`,
-        },
+      acceptedRecords.push({
+        cadetId: cadet.id,
+        fullName: cadet.fullName,
+        regimentalNumber: cadet.regimentalNumber,
+        status,
+        correctionReason: correctionReason || null,
       });
-
-      successCount++;
     }
+
+    const successCount = acceptedRecords.length === 0 ? 0 : await prisma.$transaction(async (tx) => {
+      const activeSessionClaim = await tx.trainingSession.updateMany({
+        where: { id: session.id, status: 'ACTIVE' },
+        data: { status: 'ACTIVE' },
+      });
+      if (activeSessionClaim.count !== 1) throw Object.assign(new Error('SESSION_NOT_ACTIVE'), { code: 'SESSION_NOT_ACTIVE' });
+      const currentSession = await tx.trainingSession.findUnique({
+        where: { id: session.id },
+        select: { id: true, status: true, conductedBy: true, targetPlatoon: true, date: true },
+      });
+      if (!currentSession || currentSession.status !== 'ACTIVE') {
+        throw new Error('Attendance session is no longer active.');
+      }
+      if (!(await mayAccessAttendanceSession(req.user!.role, req.user!.id, currentSession, tx))) {
+        throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
+      }
+      const transactionAuthorizedIds = await getAuthorizedCadetIds(req.user!.role, req.user!.id, tx);
+
+      for (const item of acceptedRecords) {
+        const cadetStillEligible = await tx.user.findFirst({
+          where: {
+            id: item.cadetId,
+            role: 'CADET',
+            status: { in: ['APPROVED', 'ACTIVE'] },
+            ...(currentSession.targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(currentSession.targetPlatoon)
+              ? { platoonName: currentSession.targetPlatoon }
+              : {}),
+          },
+          select: { id: true },
+        });
+        if (!cadetStillEligible) {
+          throw Object.assign(new Error('Attendance import eligibility changed.'), { code: 'ATTENDANCE_ELIGIBILITY_CHANGED' });
+        }
+        if (!attendanceCadetInScope(transactionAuthorizedIds, item.cadetId)) {
+          throw Object.assign(new Error('Attendance import authorization changed.'), { code: 'ATTENDANCE_SCOPE_CHANGED' });
+        }
+
+        if (item.status === 'PRESENT') {
+          const { start: dayStart, end: dayEnd } = nccCalendarDayBounds(currentSession.date);
+          const approvedLeave = await tx.leave.findFirst({
+            where: {
+              cadetId: item.cadetId,
+              status: 'APPROVED',
+              startDate: { lte: dayEnd },
+              endDate: { gte: dayStart },
+            },
+            select: { id: true },
+          });
+          if (approvedLeave) {
+            throw Object.assign(new Error('Attendance import leave eligibility changed.'), { code: 'ATTENDANCE_LEAVE_CONFLICT' });
+          }
+        }
+
+        const existingRecord = await tx.trainingAttendance.findUnique({
+          where: { sessionId_cadetId: { sessionId: session.id, cadetId: item.cadetId } },
+          select: { status: true },
+        });
+        if (existingRecord && existingRecord.status !== item.status && (!item.correctionReason || item.correctionReason.length < 8)) {
+          throw Object.assign(new Error('Attendance correction reason required.'), { code: 'ATTENDANCE_CORRECTION_REASON_REQUIRED' });
+        }
+
+        const verifiedBy = `${req.user!.fullName || 'Officer'} (${req.user!.role}) — SHEET_IMPORT`;
+        const record = await tx.trainingAttendance.upsert({
+          where: { sessionId_cadetId: { sessionId: session.id, cadetId: item.cadetId } },
+          create: {
+            sessionId: session.id,
+            cadetId: item.cadetId,
+            status: item.status,
+            verificationMethod: 'MANUAL_AUDITED',
+            verificationStatus: 'VERIFIED',
+            verifiedBy,
+          },
+          update: {
+            status: item.status,
+            verificationMethod: 'MANUAL_AUDITED',
+            verificationStatus: 'VERIFIED',
+            verifiedBy,
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            actorId: req.user!.id,
+            actorName: req.user!.fullName,
+            action: item.status === 'PRESENT' ? 'ATTENDANCE_MARKED_PRESENT' : 'ATTENDANCE_STATUS_UPDATED',
+            targetType: 'TrainingAttendance',
+            targetId: record.id,
+            details: JSON.stringify({
+              cadetId: item.cadetId,
+              sessionId: session.id,
+              previousStatus: existingRecord?.status ?? null,
+              status: item.status,
+              method: 'SHEET_IMPORT',
+              ...(existingRecord && existingRecord.status !== item.status ? { correctionReason: item.correctionReason } : {}),
+            }),
+          },
+        });
+      }
+
+      const presentCount = await tx.trainingAttendance.count({ where: { sessionId: session.id, status: { in: ['PRESENT', 'MANUAL_PRESENT'] } } });
+      const counterUpdate = await tx.trainingSession.updateMany({
+        where: { id: session.id, status: 'ACTIVE' },
+        data: { presentCount },
+      });
+      if (counterUpdate.count !== 1) throw Object.assign(new Error('SESSION_NOT_ACTIVE'), { code: 'SESSION_NOT_ACTIVE' });
+      return acceptedRecords.length;
+    }, { isolationLevel: 'Serializable' });
 
     res.json({
       success: true,
@@ -816,7 +1114,23 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
       errorsCount: errors.length,
       errors: errors.slice(0, 10),
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 'SESSION_NOT_ACTIVE' || error?.code === 'P2034') {
+      res.status(409).json({ success: false, code: 'SESSION_NOT_ACTIVE', message: 'Attendance session changed while importing. Refresh and retry.' });
+      return;
+    }
+    if (error?.code === 'SESSION_NOT_VISIBLE') {
+      res.status(404).json({ success: false, message: 'Parade training session not found' });
+      return;
+    }
+    if (['ATTENDANCE_ELIGIBILITY_CHANGED', 'ATTENDANCE_SCOPE_CHANGED', 'ATTENDANCE_LEAVE_CONFLICT'].includes(error?.code)) {
+      res.status(409).json({ success: false, code: 'ATTENDANCE_ELIGIBILITY_CHANGED', message: 'Cadet eligibility changed while importing. Refresh the roster and retry.' });
+      return;
+    }
+    if (error?.code === 'ATTENDANCE_CORRECTION_REASON_REQUIRED') {
+      res.status(400).json({ success: false, code: error.code, message: 'Each attendance correction requires a reason of at least 8 characters.' });
+      return;
+    }
     console.error('bulkImportAttendance error:', error);
     res.status(500).json({ success: false, message: 'Failed to bulk import attendance' });
   }
@@ -864,12 +1178,8 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
 
     const { sessionId } = req.params;
 
-    const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
-    const session = await prisma.trainingSession.findFirst({
-      where: { id: String(sessionId), ...sessionScope.where },
-      include: {
-        attendance: true,
-      },
+    const session = await prisma.trainingSession.findUnique({
+      where: { id: String(sessionId) },
     });
 
     if (!session) {
@@ -877,13 +1187,40 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
       return;
     }
 
-    if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, session.targetPlatoon))) {
-      res.status(403).json({ success: false, message: 'Attendance session is outside your assigned platoon scope.' });
+    if (!(await mayAccessAttendanceSession(req.user!.role, req.user!.id, session))) {
+      res.status(404).json({ success: false, message: 'Session not found' });
+      return;
+    }
+
+    if (session.status === 'CLOSED') {
+      res.status(200).json({
+        success: true,
+        idempotent: true,
+        message: 'Attendance Session Closed',
+        session,
+        summary: {
+          expected: session.expectedCount,
+          totalRoster: session.expectedCount + session.absentCount,
+          present: session.presentCount,
+          absent: session.absentCount,
+          totalAbsent: session.absentCount,
+          excused: 0,
+          unexcusedCount: session.absentCount,
+          excusedCount: 0,
+          absentNotifications: { smsQueued: 0, whatsappQueued: 0 },
+        },
+        absentCadets: [],
+      });
+      return;
+    }
+
+    if (!['ACTIVE', 'PAUSED'].includes(session.status)) {
+      res.status(409).json({ success: false, code: 'SESSION_NOT_ACTIVE', message: 'Only an active attendance session can be closed.' });
       return;
     }
 
     if (req.user.role !== 'ADMIN_ANO' && session.conductedBy !== req.user.id) {
-      res.status(404).json({ success: false, message: 'Session not found' });
+      res.status(403).json({ success: false, message: 'Only the session creator or an administrator may close this session.' });
       return;
     }
 
@@ -894,75 +1231,88 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
       hour12: false,
     });
 
-    // Reuse the same server-side muster calculation used when the session was created.
-    const eligibleCadets = await getEligibleCadetsForMuster(session.creatorRole, session.conductedBy, session.targetPlatoon || 'Unit Contingent', session.date);
-
-    // Determine who was marked PRESENT
-    const presentCadetIds = new Set(
-      session.attendance.filter((a) => a.status === 'PRESENT').map((a) => a.cadetId)
-    );
-
+    // Reconcile the session's full currently scoped roster; leave changes status, not membership.
     const absentCadetsList: any[] = [];
-    const absentNotificationJobs: Array<{ attendanceId: string; cadet: { id: string; fullName: string; phone: string | null; regimentalNumber: string }; activityName: string; dateStr: string; timeStr: string }> = [];
-    const absentCandidates: Array<{ cadet: typeof eligibleCadets[number]; leave: any; status: 'ABSENT' | 'EXCUSED'; method: 'NO_ATTENDANCE' | 'APPROVED_LEAVE'; reason: string }> = [];
-    const sessionDateStart = new Date(session.date);
-    sessionDateStart.setHours(0, 0, 0, 0);
-    const sessionDateEnd = new Date(session.date);
-    sessionDateEnd.setHours(23, 59, 59, 999);
+    const notificationIds: string[] = [];
+    const sessionDate = nccCalendarDayBounds(session.date);
     const sessionDateFormatted = new Date(session.date).toLocaleDateString('en-US', {
+      timeZone: 'Asia/Kolkata',
       day: 'numeric',
       month: 'long',
       year: 'numeric',
     });
 
-    let unexcusedCount = 0;
-    let excusedCount = 0;
+    const finalized = await prisma.$transaction(async (tx) => {
+      // Claim closure on the same row used by manual marking. The transient
+      // CLOSING value is invisible until commit; competing marks wait and then
+      // fail their ACTIVE predicate, or serialize before this close.
+      const closeClaim = await tx.trainingSession.updateMany({
+        where: { id: session.id, status: { in: ['ACTIVE', 'PAUSED'] } },
+        data: { status: 'CLOSING' },
+      });
+      if (closeClaim.count !== 1) {
+        throw Object.assign(new Error('Attendance session is no longer active.'), { code: 'SESSION_NOT_ACTIVE' });
+      }
 
-    // Reconcile unverified cadets
-    for (const cadet of eligibleCadets) {
-      if (!presentCadetIds.has(cadet.id)) {
-        // Check for approved leave
-        const leave = await prisma.leave.findFirst({
-          where: {
-            cadetId: cadet.id,
-            status: 'APPROVED',
-            startDate: { lte: sessionDateEnd },
-            endDate: { gte: sessionDateStart },
-          },
+      const lockedSession = await tx.trainingSession.findUnique({
+        where: { id: session.id },
+        select: { id: true, title: true, activity: true, date: true, status: true, conductedBy: true, creatorRole: true, targetPlatoon: true },
+      });
+      if (!lockedSession || lockedSession.status !== 'CLOSING') {
+        throw Object.assign(new Error('Attendance session is no longer active.'), { code: 'SESSION_NOT_ACTIVE' });
+      }
+      if (req.user!.role !== 'ADMIN_ANO' && lockedSession.conductedBy !== req.user!.id) {
+        throw Object.assign(new Error('Attendance session is not visible.'), { code: 'SESSION_NOT_VISIBLE' });
+      }
+      if (!(await mayAccessAttendanceSession(req.user!.role, req.user!.id, lockedSession, tx))) {
+        throw Object.assign(new Error('Attendance session is not visible.'), { code: 'SESSION_NOT_VISIBLE' });
+      }
+
+      // Closure reconciles the complete in-scope roster. Approved leave affects
+      // the final status, not whether the cadet appears in the report.
+      const transactionRoster = await getSessionReportingRoster(
+        lockedSession.creatorRole,
+        lockedSession.conductedBy,
+        lockedSession.targetPlatoon || 'Unit Contingent',
+        lockedSession.date,
+        tx,
+      );
+      const transactionRosterIds = transactionRoster.map((cadet) => cadet.id);
+      const latestAttendanceRows = transactionRosterIds.length === 0 ? [] : await tx.trainingAttendance.findMany({
+        where: { sessionId: lockedSession.id, cadetId: { in: transactionRosterIds }, status: { in: ['PRESENT', 'MANUAL_PRESENT'] } },
+        select: { cadetId: true },
+      });
+      const latestPresentIds = new Set(latestAttendanceRows.map((record: { cadetId: string }) => record.cadetId));
+      const transactionAbsentCandidates: Array<{ cadet: typeof transactionRoster[number]; leave: any; status: 'ABSENT' | 'EXCUSED'; method: 'NO_ATTENDANCE' | 'APPROVED_LEAVE'; reason: string }> = [];
+      let unexcusedCount = 0;
+      let excusedCount = 0;
+      absentCadetsList.length = 0;
+
+      for (const cadet of transactionRoster) {
+        if (latestPresentIds.has(cadet.id)) continue;
+        const leave = await tx.leave.findFirst({
+          where: { cadetId: cadet.id, status: 'APPROVED', startDate: { lte: sessionDate.end }, endDate: { gte: sessionDate.start } },
         });
-
         const status = leave ? 'EXCUSED' : 'ABSENT';
         const method = leave ? 'APPROVED_LEAVE' : 'NO_ATTENDANCE';
         const reason = leave ? `Approved Leave: ${leave.reason}` : 'Unexcused Absence';
-
-        if (leave) {
-          excusedCount++;
-        } else {
-          unexcusedCount++;
-        }
-
-        absentCandidates.push({ cadet, leave, status, method, reason });
-
+        if (leave) excusedCount++; else unexcusedCount++;
+        transactionAbsentCandidates.push({ cadet, leave, status, method, reason });
         absentCadetsList.push({
           id: cadet.id,
           fullName: cadet.fullName,
           regimentalNumber: cadet.regimentalNumber,
           platoonName: cadet.platoonName,
-          statusCategory: leave ? 'Absent — Approved Leave' : 'Absent — No Attendance',
+          statusCategory: leave ? 'Excused — Approved Leave' : 'Absent — No Attendance',
           reason,
-          hasLeave: !!leave,
+          hasLeave: Boolean(leave),
           smsStatus: leave ? 'EXEMPT (APPROVED LEAVE)' : (cadet.phone ? 'QUEUED' : 'FAILED (NO PHONE)'),
           whatsappStatus: leave ? 'EXEMPT (APPROVED LEAVE)' : (cadet.phone ? 'QUEUED' : 'FAILED (NO PHONE)'),
           maskedPhone: maskPhoneNumber(cadet.phone || ''),
         });
       }
-    }
 
-    const finalPresentCount = presentCadetIds.size;
-    const finalAbsentCount = absentCadetsList.length;
-
-    const updatedSession = await prisma.$transaction(async (tx) => {
-      for (const candidate of absentCandidates) {
+      for (const candidate of transactionAbsentCandidates) {
         const absentRecord = await tx.trainingAttendance.upsert({
           where: { sessionId_cadetId: { sessionId: session.id, cadetId: candidate.cadet.id } },
           create: {
@@ -981,13 +1331,20 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
           },
         });
         if (!candidate.leave) {
-          absentNotificationJobs.push({
+          const notificationResult = await triggerAbsentAttendanceNotifications({
             attendanceId: absentRecord.id,
-            cadet: { id: candidate.cadet.id, fullName: candidate.cadet.fullName, phone: candidate.cadet.phone, regimentalNumber: candidate.cadet.regimentalNumber },
-            activityName: session.activity || session.title || 'Training Parade',
+            sessionId: lockedSession.id,
+            cadet: {
+              id: candidate.cadet.id,
+              fullName: candidate.cadet.fullName,
+              phone: candidate.cadet.phone,
+              regimentalNumber: candidate.cadet.regimentalNumber,
+            },
+            activityName: lockedSession.activity || lockedSession.title || 'Training Parade',
             dateStr: sessionDateFormatted,
             timeStr: endTime,
-          });
+          }, { db: tx, enqueue: false });
+          notificationIds.push(...(notificationResult.notificationIds || []));
         }
       }
       const updated = await tx.trainingSession.update({
@@ -995,8 +1352,13 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
         data: {
           status: 'CLOSED',
           endTime,
-          presentCount: finalPresentCount,
-          absentCount: finalAbsentCount,
+          pausedAt: null,
+          activeOperatorId: null,
+          operatorLockedAt: null,
+          operatorLockExpiresAt: null,
+          expectedCount: latestPresentIds.size + unexcusedCount,
+          presentCount: latestPresentIds.size,
+          absentCount: unexcusedCount,
         },
       });
       await tx.auditLog.create({
@@ -1006,44 +1368,105 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
           action: 'ATTENDANCE_SESSION_FINALIZED',
           targetType: 'TrainingSession',
           targetId: session.id,
-          details: `Finalized session ${session.id} (${session.title}). Expected=${eligibleCadets.length}, Present=${finalPresentCount}, Absent=${finalAbsentCount} (${unexcusedCount} unexcused, ${excusedCount} approved leave). Queued ${unexcusedCount} Absent SMS and ${unexcusedCount} Absent WhatsApp notifications.`,
+          details: `Finalized session ${session.id} (${lockedSession.title}). Roster=${transactionRoster.length}, Expected=${latestPresentIds.size + unexcusedCount}, Present=${latestPresentIds.size}, Absent=${unexcusedCount}, Excused=${excusedCount}. Queued ${unexcusedCount} Absent SMS and ${unexcusedCount} Absent WhatsApp notifications.`,
         },
       });
-      return updated;
-    });
+      return {
+        session: updated,
+        expectedCount: latestPresentIds.size + unexcusedCount,
+        totalRosterCount: transactionRoster.length,
+        presentCount: latestPresentIds.size,
+        absentCount: transactionAbsentCandidates.length,
+        unexcusedCount,
+        excusedCount,
+        notificationIds: [...notificationIds],
+        absentCadets: [...absentCadetsList],
+      };
+    }, { isolationLevel: 'Serializable' });
 
-    for (const job of absentNotificationJobs) {
-      triggerAbsentAttendanceNotifications({
-        attendanceId: job.attendanceId,
-        sessionId: session.id,
-        cadet: job.cadet,
-        activityName: job.activityName,
-        dateStr: job.dateStr,
-        timeStr: job.timeStr,
-      })
-        .catch((err) => console.error('[ABSENT NOTIFICATION TRIGGER ERROR]:', err));
-    }
+    enqueuePersistedAttendanceNotifications(finalized.notificationIds);
 
     res.json({
       success: true,
       message: 'Attendance Session Closed',
-      session: updatedSession,
+      session: finalized.session,
       summary: {
-        expected: eligibleCadets.length,
-        present: finalPresentCount,
-        absent: finalAbsentCount,
-        unexcusedCount,
-        excusedCount,
+        expected: finalized.expectedCount,
+        totalRoster: finalized.totalRosterCount,
+        present: finalized.presentCount,
+        absent: finalized.unexcusedCount,
+        totalAbsent: finalized.unexcusedCount,
+        excused: finalized.excusedCount,
+        unexcusedCount: finalized.unexcusedCount,
+        excusedCount: finalized.excusedCount,
         absentNotifications: {
-          smsQueued: unexcusedCount,
-          whatsappQueued: unexcusedCount,
+          smsQueued: finalized.unexcusedCount,
+          whatsappQueued: finalized.unexcusedCount,
         },
       },
-      absentCadets: absentCadetsList,
+      absentCadets: finalized.absentCadets,
     });
   } catch (error) {
+    if ((error as any)?.code === 'SESSION_NOT_ACTIVE') {
+      res.status(409).json({ success: false, code: 'SESSION_NOT_ACTIVE', message: 'Only an active attendance session can be closed.' });
+      return;
+    }
+    if ((error as any)?.code === 'P2034') {
+      res.status(409).json({ success: false, code: 'SESSION_CONCURRENT_UPDATE', message: 'The session changed during closure. Refresh and try again.' });
+      return;
+    }
     console.error('endAttendanceSession error:', error);
     res.status(500).json({ success: false, message: 'Failed to end attendance session' });
+  }
+};
+
+/** Pause or resume a session without changing its attendance data. */
+export const setAttendanceSessionPaused = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
+    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) {
+      res.status(403).json({ success: false, message: 'Unauthorized to control this attendance session.' }); return;
+    }
+    if (typeof req.body?.paused !== 'boolean') {
+      res.status(400).json({ success: false, message: 'A boolean paused value is required.' }); return;
+    }
+    const sessionId = String(req.params.sessionId || '');
+    const desiredStatus = req.body?.paused === true ? 'PAUSED' : 'ACTIVE';
+    const expectedStatus = desiredStatus === 'PAUSED' ? 'ACTIVE' : 'PAUSED';
+    const result = await prisma.$transaction(async (tx) => {
+      const session = await tx.trainingSession.findUnique({
+        where: { id: sessionId },
+        select: { id: true, status: true, conductedBy: true, targetPlatoon: true },
+      });
+      if (!session || !(await mayAccessAttendanceSession(req.user!.role, req.user!.id, session, tx))) {
+        throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
+      }
+      if (req.user!.role !== 'ADMIN_ANO' && session.conductedBy !== req.user!.id) {
+        throw Object.assign(new Error('SESSION_OWNER_REQUIRED'), { code: 'SESSION_OWNER_REQUIRED' });
+      }
+      const changed = await tx.trainingSession.updateMany({
+        where: { id: session.id, status: expectedStatus },
+        data: { status: desiredStatus },
+      });
+      if (changed.count !== 1) throw Object.assign(new Error('SESSION_STATE_CHANGED'), { code: 'SESSION_STATE_CHANGED' });
+      const updated = await tx.trainingSession.findUnique({ where: { id: session.id } });
+      await tx.auditLog.create({ data: {
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        action: desiredStatus === 'PAUSED' ? 'ATTENDANCE_SESSION_PAUSED' : 'ATTENDANCE_SESSION_RESUMED',
+        targetType: 'TrainingSession',
+        targetId: session.id,
+        details: JSON.stringify({ sessionId: session.id, status: desiredStatus }),
+      } });
+      return updated;
+    }, { isolationLevel: 'Serializable' });
+    res.json({ success: true, session: result, message: desiredStatus === 'PAUSED' ? 'Attendance session paused.' : 'Attendance session resumed.' });
+  } catch (error: any) {
+    if (error?.code === 'SESSION_NOT_VISIBLE') { res.status(404).json({ success: false, message: 'Attendance session not found.' }); return; }
+    if (error?.code === 'SESSION_OWNER_REQUIRED') { res.status(403).json({ success: false, message: 'Only the session creator or an administrator may control this session.' }); return; }
+    if (error?.code === 'SESSION_STATE_CHANGED' || error?.code === 'P2034') { res.status(409).json({ success: false, code: 'SESSION_STATE_CHANGED', message: 'The session state changed. Refresh and try again.' }); return; }
+    console.error('setAttendanceSessionPaused error:', error);
+    res.status(500).json({ success: false, message: 'Attendance session could not be updated.' });
   }
 };
 
@@ -1102,7 +1525,9 @@ export const getSessionAbsentList = async (req: AuthRequest, res: Response): Pro
         collegeRollNumber: a.cadet.collegeRollNumber,
         platoonName: a.cadet.platoonName,
         status: a.status,
-        statusLabel: a.verificationMethod === 'APPROVED_LEAVE' ? 'Absent — Approved Leave' : 'Absent — No Attendance',
+        statusLabel: a.status === 'EXCUSED'
+          ? a.verificationMethod === 'APPROVED_LEAVE' ? 'Excused — Approved Leave' : 'Excused'
+          : 'Absent — No Attendance',
         verificationMethod: a.verificationMethod,
       })),
     });
@@ -1199,10 +1624,7 @@ export const getSessionEligibleCadets = async (req: AuthRequest, res: Response):
       return;
     }
 
-    const dayStart = new Date(session.date);
-    dayStart.setUTCHours(0, 0, 0, 0);
-    const dayEnd = new Date(session.date);
-    dayEnd.setUTCHours(23, 59, 59, 999);
+    const { start: dayStart, end: dayEnd } = nccCalendarDayBounds(session.date);
     const where: any = {
       role: 'CADET',
       status: { in: ['APPROVED', 'ACTIVE'] },
@@ -1261,16 +1683,17 @@ export const getSessionNotificationsLedger = async (req: AuthRequest, res: Respo
     const sessionScope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
     const session = await prisma.trainingSession.findFirst({
       where: { id: String(sessionId), ...sessionScope.where },
-      select: { id: true },
+      select: { id: true, targetPlatoon: true },
     });
     if (!session) {
       res.status(404).json({ success: false, message: 'Attendance session not found.' });
       return;
     }
-    const allNotifications = await getSessionNotificationAuditLedger(session.id);
-    const ledger = sessionScope.authorizedCadetIds === null
-      ? allNotifications
-      : allNotifications.filter(({ cadetId }) => sessionScope.authorizedCadetIds!.includes(cadetId));
+    const ledger = await getSessionNotificationAuditLedger(
+      session.id,
+      sessionScope.authorizedCadetIds,
+      session.targetPlatoon,
+    );
     res.json({
       success: true,
       sessionId,
@@ -1307,36 +1730,37 @@ export const getSessionLiveStats = async (req: AuthRequest, res: Response): Prom
       return;
     }
 
-    // Always re-count from attendance records — DB is the single source of truth
-    const authorizedIds = sessionScope.authorizedCadetIds;
-    const livePresent = await prisma.trainingAttendance.count({
-      where: { sessionId: session.id, status: 'PRESENT', ...(authorizedIds === null ? {} : { cadetId: { in: authorizedIds } }) },
-    });
-
-    let liveExpected = authorizedIds === null
-      ? session.expectedCount
-      : (await getEligibleCadetsForMuster(req.user.role, req.user.id, session.targetPlatoon || 'Unit Contingent', session.date)).length;
-    if (authorizedIds === null && liveExpected === 0) {
-      const activeCadetCount = await prisma.user.count({
-        where: { role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } },
-      });
-      if (activeCadetCount > 0) {
-        liveExpected = activeCadetCount;
-        prisma.trainingSession.update({
-          where: { id: session.id },
-          data: { expectedCount: liveExpected },
-        }).catch(() => {});
-      }
-    }
+    const targetPlatoon = session.targetPlatoon || 'Unit Contingent';
+    const closed = session.status === 'CLOSED';
+    const reportingRoster = closed
+      ? await prisma.trainingAttendance.findMany({
+        where: {
+          sessionId: session.id,
+          ...(sessionScope.authorizedCadetIds === null ? {} : { cadetId: { in: sessionScope.authorizedCadetIds } }),
+          ...(targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(targetPlatoon)
+            ? { cadet: { is: { platoonName: targetPlatoon } } }
+            : {}),
+        },
+        select: { cadetId: true, status: true },
+      })
+      : await getSessionReportingRoster(req.user.role, req.user.id, targetPlatoon, session.date);
+    const rosterIds = reportingRoster.map((row: any) => closed ? row.cadetId : row.id);
+    const attendanceRows = closed
+      ? reportingRoster
+      : rosterIds.length
+        ? await prisma.trainingAttendance.findMany({
+          where: { sessionId: session.id, cadetId: { in: rosterIds } },
+          select: { cadetId: true, status: true },
+        })
+        : [];
+    const presentIds = new Set(attendanceRows.filter((row: any) => row.status === 'PRESENT' || row.status === 'MANUAL_PRESENT').map((row: any) => row.cadetId));
+    const leaveIds = closed ? new Set<string>() : await getApprovedLeaveCadetIds(prisma, rosterIds, session.date);
+    const excusedCount = closed
+      ? attendanceRows.filter((row: any) => row.status === 'EXCUSED').length
+      : [...leaveIds].filter((cadetId) => !presentIds.has(cadetId)).length;
+    const livePresent = presentIds.size;
+    const liveExpected = Math.max(0, rosterIds.length - excusedCount);
     const liveRemaining = Math.max(0, liveExpected - livePresent);
-
-    // Non-blocking drift correction: sync presentCount in session row if stale
-    if (session.presentCount !== livePresent) {
-      prisma.trainingSession.update({
-        where: { id: session.id },
-        data: { presentCount: livePresent },
-      }).catch(() => {});
-    }
 
     res.json({
       success: true,
@@ -1345,6 +1769,7 @@ export const getSessionLiveStats = async (req: AuthRequest, res: Response): Prom
       stats: {
         expected: liveExpected,
         present: livePresent,
+        excused: excusedCount,
         remaining: liveRemaining,
       },
       timestamp: new Date().toISOString(),
@@ -1352,5 +1777,118 @@ export const getSessionLiveStats = async (req: AuthRequest, res: Response): Prom
   } catch (error) {
     console.error('getSessionLiveStats error:', error);
     res.status(500).json({ success: false, message: 'Failed to retrieve live session stats' });
+  }
+};
+
+/** Authorized, non-biometric attendance report for a single session. */
+export const getAttendanceSessionReport = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
+    const scope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
+    const session = await prisma.trainingSession.findFirst({
+      where: { id: String(req.params.sessionId), ...scope.where },
+      select: { id: true, title: true, activity: true, date: true, status: true, expectedCount: true, targetPlatoon: true },
+    });
+    if (!session) { res.status(404).json({ success: false, message: 'Attendance session not found.' }); return; }
+
+    const targetPlatoon = session.targetPlatoon || 'Unit Contingent';
+    const closed = session.status === 'CLOSED';
+    const scopedAttendanceWhere = {
+      sessionId: session.id,
+      ...(scope.authorizedCadetIds === null ? {} : { cadetId: { in: scope.authorizedCadetIds } }),
+      ...(targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(targetPlatoon)
+        ? { cadet: { is: { platoonName: targetPlatoon } } }
+        : {}),
+    };
+    const eligibleRoster: AttendanceCadet[] = closed
+      ? (await prisma.trainingAttendance.findMany({
+        where: scopedAttendanceWhere,
+        select: {
+          status: true,
+          createdAt: true,
+          verificationMethod: true,
+          cadet: { select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true } },
+        },
+        orderBy: { cadet: { fullName: 'asc' } },
+      })).map((record: any) => record.cadet)
+      : await getSessionReportingRoster(req.user.role, req.user.id, targetPlatoon, session.date);
+    const eligibleIds = eligibleRoster.map((cadet) => cadet.id);
+    const attendance = closed
+      ? await prisma.trainingAttendance.findMany({
+        where: scopedAttendanceWhere,
+        select: {
+          status: true,
+          createdAt: true,
+          verificationMethod: true,
+          cadet: { select: { id: true, fullName: true, regimentalNumber: true, platoonName: true } },
+        },
+        orderBy: { cadet: { fullName: 'asc' } },
+      })
+      : eligibleIds.length ? await prisma.trainingAttendance.findMany({
+        where: { sessionId: session.id, cadetId: { in: eligibleIds } },
+        select: {
+          status: true,
+          createdAt: true,
+          verificationMethod: true,
+          cadet: { select: { id: true, fullName: true, regimentalNumber: true, platoonName: true } },
+        },
+        orderBy: { cadet: { fullName: 'asc' } },
+      }) : [];
+    const approvedLeaveIds = closed ? new Set<string>() : await getApprovedLeaveCadetIds(prisma, eligibleIds, session.date);
+    const attendanceByCadet = new Map(attendance.map((record) => [record.cadet.id, record]));
+    const reportRecords = eligibleRoster.map((cadet) => {
+      const record = attendanceByCadet.get(cadet.id);
+      const status = record?.status === 'PRESENT' || record?.status === 'MANUAL_PRESENT'
+        ? record.status
+        : approvedLeaveIds.has(cadet.id)
+          ? 'EXCUSED'
+          : record?.status || 'PENDING';
+      return { cadet, record, status };
+    });
+    const excusedCount = reportRecords.filter((row) => row.status === 'EXCUSED').length;
+    const eligibleCount = Math.max(0, reportRecords.length - excusedCount);
+    const counts = {
+      totalRoster: reportRecords.length,
+      eligible: eligibleCount,
+      expected: eligibleCount,
+      present: reportRecords.filter((row) => row.status === 'PRESENT' || row.status === 'MANUAL_PRESENT').length,
+      absent: reportRecords.filter((row) => row.status === 'ABSENT').length,
+      excused: excusedCount,
+      pending: reportRecords.filter((row) => row.status === 'PENDING' || row.status === 'PENDING_REVIEW').length,
+    };
+    const platoons = new Map<string, { eligible: number; present: number; absent: number; excused: number }>();
+    for (const { cadet, status } of reportRecords) {
+      const name = cadet.platoonName || 'Unassigned';
+      const current = platoons.get(name) || { eligible: 0, present: 0, absent: 0, excused: 0 };
+      if (status !== 'EXCUSED') current.eligible += 1;
+      if (status === 'PRESENT' || status === 'MANUAL_PRESENT') current.present += 1;
+      if (status === 'ABSENT') current.absent += 1;
+      if (status === 'EXCUSED') current.excused += 1;
+      platoons.set(name, current);
+    }
+    res.json({
+      success: true,
+      report: {
+        session: { id: session.id, title: session.title, activity: session.activity, date: session.date, status: session.status },
+        counts: { ...counts, percentage: counts.eligible ? Math.round((counts.present / counts.eligible) * 10000) / 100 : 0 },
+        platoons: [...platoons.entries()].map(([platoonName, value]) => ({ platoonName, ...value })),
+        records: reportRecords.map(({ cadet, record, status }) => {
+          return {
+            cadetId: cadet.id,
+            fullName: cadet.fullName,
+            regimentalNumber: cadet.regimentalNumber,
+            platoonName: cadet.platoonName,
+            status,
+            markedAt: record?.createdAt || null,
+            method: record?.verificationMethod || (status === 'EXCUSED' ? 'APPROVED_LEAVE' : null),
+          };
+        }),
+        categoryBreakdownAvailable: false,
+        categoryBreakdownNote: 'The current cadet schema does not contain an approved His-SWS / Her-SWS category field.',
+      },
+    });
+  } catch (error) {
+    console.error('getAttendanceSessionReport error:', error);
+    res.status(500).json({ success: false, message: 'Attendance report could not be generated.' });
   }
 };

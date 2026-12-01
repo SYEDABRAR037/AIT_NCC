@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { X, UserPlus, Shield, Camera, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAccessibleDialog } from '../../hooks/useAccessibleDialog';
 import { OTPVerification } from '../common/OTPVerification';
+import {
+  compressRegistrationPhoto,
+  createRegistrationPayload,
+  isRegistrationPayloadWithinBudget,
+} from '../../utils/registrationPhoto';
 
 interface RegisterModalProps {
   isOpen: boolean;
@@ -27,16 +32,16 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
 
   const [profilePhoto, setProfilePhoto] = useState<string | null>(null);
   const [photoStatus, setPhotoStatus] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const photoSelectionId = useRef(0);
 
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [emailProofId, setEmailProofId] = useState('');
-  const [mobileProofId, setMobileProofId] = useState('');
   const [verifiedEmail, setVerifiedEmail] = useState(false);
-  const [verifiedMobile, setVerifiedMobile] = useState(false);
-  const [activeOtp, setActiveOtp] = useState<{ channel: 'email' | 'mobile'; id: string; destination: string; expiresAt: string; serverNow: string } | null>(null);
+  const [activeOtp, setActiveOtp] = useState<{ channel: 'email'; id: string; destination: string; expiresAt: string; serverNow: string } | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpCooldown, setOtpCooldown] = useState(0);
@@ -58,9 +63,11 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     });
     setProfilePhoto(null);
     setPhotoStatus(null);
+    setPhotoError(null);
+    photoSelectionId.current += 1;
     setErrorMsg(null);
     setSuccessMsg(null);
-    setEmailProofId(''); setMobileProofId(''); setVerifiedEmail(false); setVerifiedMobile(false); setActiveOtp(null);
+    setEmailProofId(''); setVerifiedEmail(false); setActiveOtp(null);
   };
 
   const handleCloseModal = () => {
@@ -97,15 +104,14 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     const { name, value } = e.target;
     setFormData((old) => ({ ...old, [name]: value }));
     if (name === 'email') { setVerifiedEmail(false); setEmailProofId(''); if (activeOtp?.channel === 'email') setActiveOtp(null); }
-    if (name === 'phone') { setVerifiedMobile(false); setMobileProofId(''); if (activeOtp?.channel === 'mobile') setActiveOtp(null); }
   };
 
-  const requestOtp = async (channel: 'email' | 'mobile') => {
+  const requestOtp = async () => {
     setOtpError(null); setOtpLoading(true);
     try {
-      const result = await requestRegistrationOtp(channel, channel === 'email' ? formData.email : formData.phone, formData.fullName);
+      const result = await requestRegistrationOtp('email', formData.email, formData.fullName);
       if (!result.success) { setOtpError(result.message || 'Unable to send OTP. Please try again.'); return; }
-      setActiveOtp({ channel, id: result.challengeId, destination: result.destination, expiresAt: result.expiresAt, serverNow: result.serverNow });
+      setActiveOtp({ channel: 'email', id: result.challengeId, destination: result.destination, expiresAt: result.expiresAt, serverNow: result.serverNow });
       setOtpCooldown(30);
     } catch { setOtpError('Could not reach the verification service. Check your connection and try again.'); }
     finally { setOtpLoading(false); }
@@ -117,8 +123,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     try {
       const result = await verifyRegistrationOtp(activeOtp.channel, activeOtp.id, otp);
       if (!result.success) { setOtpError(result.message || 'Code verification failed.'); return; }
-      if (activeOtp.channel === 'email') { setEmailProofId(activeOtp.id); setVerifiedEmail(true); }
-      else { setMobileProofId(activeOtp.id); setVerifiedMobile(true); }
+      setEmailProofId(activeOtp.id); setVerifiedEmail(true);
       setActiveOtp(null);
     } catch { setOtpError('Unable to verify code. Please try again.'); }
     finally { setOtpLoading(false); }
@@ -136,16 +141,24 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     finally { setOtpLoading(false); }
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        setProfilePhoto(result);
-        setPhotoStatus('Profile photo saved successfully.');
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    const selectionId = ++photoSelectionId.current;
+    setPhotoError(null);
+    setPhotoStatus('Preparing a smaller profile photo…');
+    setProfilePhoto(null);
+    try {
+      const result = await compressRegistrationPhoto(file);
+      if (selectionId !== photoSelectionId.current) return;
+      setProfilePhoto(result);
+      setPhotoStatus('Photo is compressed and ready.');
+    } catch (error) {
+      if (selectionId !== photoSelectionId.current) return;
+      setPhotoStatus(null);
+      setPhotoError(error instanceof Error && error.message === 'PHOTO_INPUT_TOO_LARGE'
+        ? 'This image file is too large to process. Choose an image under 20 MB, or continue without a photo.'
+        : 'This image could not be reduced to the safe upload size. Choose another image, or continue without a photo.');
     }
   };
 
@@ -165,20 +178,28 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     }
 
 
-    if (!verifiedMobile || !verifiedEmail || !mobileProofId || !emailProofId) {
-      setErrorMsg('Verify your mobile number and email before submitting.');
+    if (!verifiedEmail || !emailProofId) {
+      setErrorMsg('Verify your email before submitting.');
+      return;
+    }
+    if (photoError) {
+      setErrorMsg(photoError);
       return;
     }
 
     setSubmitting(true);
     try {
-      const payload: any = {
-        ...formData,
-        mobileChallengeId: mobileProofId,
-        emailChallengeId: emailProofId,
-        profilePhotoUrl: profilePhoto,
-        profilePhoto,
-      };
+      const payload = createRegistrationPayload(formData, emailProofId, profilePhoto);
+      if (!isRegistrationPayloadWithinBudget(payload)) {
+        const message = profilePhoto
+          ? 'Registration details and photo exceed the safe upload size. Choose a smaller photo or continue without one.'
+          : 'Registration details exceed the safe upload size. Shorten the text fields and try again.';
+        setPhotoError(profilePhoto ? message : null);
+        setPhotoStatus(null);
+        setProfilePhoto(null);
+        setErrorMsg(message);
+        return;
+      }
       const res = await registerCadet(payload);
       if (res.success) {
         setSuccessMsg(res.message || 'Registration submitted. Your application is under review.');
@@ -390,7 +411,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   onChange={handleChange}
                   style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
                 />
-                <button type="button" disabled={!formData.email || otpLoading || verifiedEmail} onClick={() => requestOtp('email')} className="btn-secondary" style={{ marginTop: '0.45rem' }}>
+                <button type="button" disabled={!formData.email || otpLoading || verifiedEmail} onClick={requestOtp} className="btn-secondary" style={{ marginTop: '0.45rem' }}>
                   {verifiedEmail ? '✓ Email Verified' : 'Verify Email'}
                 </button>
               </div>
@@ -408,9 +429,6 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   onChange={handleChange}
                   style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
                 />
-                <button type="button" disabled={!formData.phone || otpLoading || verifiedMobile} onClick={() => requestOtp('mobile')} className="btn-secondary" style={{ marginTop: '0.45rem' }}>
-                  {verifiedMobile ? '✓ Mobile Verified' : 'Verify Mobile'}
-                </button>
               </div>
 
               <div>
@@ -432,7 +450,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 key={`${activeOtp.id}-${activeOtp.expiresAt}`}
                 destination={activeOtp.destination}
                 embedded
-                heading={`Verify ${activeOtp.channel === 'email' ? 'Email' : 'Mobile'}`}
+                heading="Verify Email"
                 instruction={`Enter the 6-digit code sent to ${activeOtp.destination}.`}
                 expiresInSeconds={otpSeconds}
                 verifyDisabled={otpSeconds <= 0}
@@ -444,8 +462,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
               />
             )}
             {otpError && !activeOtp && <p role="alert" style={{ color: 'var(--color-error)' }}>{otpError}</p>}
-            <p aria-live="polite" style={{ margin: 0, fontSize: '0.85rem', color: verifiedEmail && verifiedMobile ? 'var(--color-success)' : 'var(--color-muted)' }}>
-              {verifiedMobile ? '✓ Mobile verified' : 'Mobile verification required.'} {' '}
+            <p aria-live="polite" style={{ margin: 0, fontSize: '0.85rem', color: verifiedEmail ? 'var(--color-success)' : 'var(--color-muted)' }}>
               {verifiedEmail ? '✓ Email verified' : 'Email verification required.'}
             </p>
 
@@ -522,8 +539,16 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   />
                   {photoStatus && (
                     <span role="status" aria-live="polite" style={{ fontSize: '0.78rem', color: 'var(--color-success)', fontWeight: 600 }}>
-                      ✓ {photoStatus}
+                      {photoStatus === 'Preparing a smaller profile photo…' ? photoStatus : `✓ ${photoStatus}`}
                     </span>
+                  )}
+                  {photoError && (
+                    <div role="alert" style={{ color: 'var(--color-error)', fontSize: '0.78rem' }}>
+                      {photoError}
+                      <button type="button" onClick={() => { setPhotoError(null); setPhotoStatus(null); setProfilePhoto(null); }} style={{ display: 'block', marginTop: '0.3rem' }}>
+                        Continue without a photo
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -583,9 +608,15 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
 
             <div role="note" style={{ backgroundColor: 'var(--navy-badge-bg)', border: '1px solid var(--navy-badge-border)', borderRadius: '6px', padding: '1rem', color: 'var(--navy-primary)' }}>
               <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Biometric enrollment is optional</strong>
-              <span style={{ fontSize: '0.85rem', lineHeight: 1.5 }}>
+              <span style={{ fontSize: '0.85rem', lineHeight: 1.5, display: 'block' }}>
                 Face capture is not part of registration. After your account is approved, NCC staff may offer a separate enrollment process. Declining biometric enrollment does not affect your application, normal portal access, or manual attendance.
               </span>
+              <details style={{ marginTop: '0.55rem', fontSize: '0.8rem' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 700 }}>View Biometric Attendance Notice &amp; Consent Rules (Policy 2026.12.v1)</summary>
+                <div style={{ marginTop: '0.45rem', lineHeight: 1.5, color: 'var(--navy-text-muted)' }}>
+                  When biometric attendance is cleared and enabled by unit leadership, cadets may voluntarily opt in from their Cadet Profile with explicit subject consent (guardian consent for minors remains subject to unit policy). Unencrypted facial images are not retained, and you can withdraw consent and delete your template at any time.
+                </div>
+              </details>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem', marginTop: '0.5rem' }}>
@@ -594,13 +625,13 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
               </button>
               <button
                 type="submit"
-                disabled={submitting || !verifiedMobile || !verifiedEmail}
+                disabled={submitting || !verifiedEmail}
                 className="btn-primary"
                 style={{
-                  opacity: !verifiedMobile || !verifiedEmail ? 0.65 : 1,
-                  cursor: !verifiedMobile || !verifiedEmail ? 'not-allowed' : 'pointer',
+                  opacity: !verifiedEmail ? 0.65 : 1,
+                  cursor: !verifiedEmail ? 'not-allowed' : 'pointer',
                 }}
-                title={!verifiedMobile || !verifiedEmail ? 'Verify your mobile number and email before submitting' : ''}
+                title={!verifiedEmail ? 'Verify your email before submitting' : ''}
               >
                 <UserPlus size={16} />
                 <span>{submitting ? 'VALIDATING WITH DATABASE...' : 'SUBMIT APPLICATION'}</span>

@@ -1,0 +1,27 @@
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  .ncc-print-report-root,
+  .ncc-print-report-root * {
+    visibility: visible !important;
+  }
+
+  .ncc-print-report-root {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0.75rem !important;
+  }
+
+  .ncc-print-hide {
+    display: none !important;
+  }
+}

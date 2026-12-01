@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 
 const STAGING_BRANCH = 'ncc-staging';
-const STAGING_BACKEND_URL = 'https://ait-ncc-backend.onrender.com';
+const STAGING_BACKEND_URL = 'https://ait-ncc-backend-staging.onrender.com';
 const previewContexts = new Set(['deploy-preview', 'branch-deploy']);
 const previewBranches = new Set(['codex/ncc-release-candidate-20261028']);
 
@@ -68,8 +68,10 @@ function generateNetlifyFiles(env = process.env, outputDirectory) {
     // attendance, and biometric workflows. They are never reachable from the
     // static preview UI, and must not be published as downloadable assets.
     const restrictedAssetPrefixes = [
+      'CircularFaceScanner-',
       'FaceAttendanceModal-',
       'FaceEnrollmentModal-',
+      'SessionReportModal-',
       'face-api',
       'LoginModal-',
       'OTPVerification-',
@@ -114,9 +116,10 @@ function generateNetlifyFiles(env = process.env, outputDirectory) {
     'upgrade-insecure-requests',
   ].join('; ');
   const headerContent = `/*\n  Content-Security-Policy: ${csp}\n`;
-  const permissionsPolicy = isPublicPreview
-    ? 'camera=(), microphone=(), geolocation=()'
-    : 'camera=(self), microphone=(), geolocation=()';
+  // Biometric attendance is disabled (pending institutional clearance).
+  // No approved feature requires camera access on any build target.
+  // camera=() is enforced for all build contexts including staging.
+  const permissionsPolicy = 'camera=(), microphone=(), geolocation=()';
   const previewHeaders = isPublicPreview ? '  X-Robots-Tag: noindex, nofollow\n' : '';
   fs.writeFileSync(headersFile, `${headerContent}  Permissions-Policy: ${permissionsPolicy}\n${previewHeaders}`, 'utf8');
 

@@ -2,7 +2,15 @@ import { prisma } from '../db';
 
 export type NotificationEventType = 'ATTENDANCE_MARKED_PRESENT' | 'ATTENDANCE_MARKED_ABSENT';
 export type NotificationChannel = 'SMS' | 'WHATSAPP';
-export type DeliveryStatus = 'QUEUED' | 'SENT' | 'DELIVERED' | 'FAILED';
+export type DeliveryStatus =
+  | 'QUEUED'
+  | 'PROCESSING'
+  | 'RETRY_SCHEDULED'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'SENT'
+  | 'DELIVERED'
+  | 'INVALID_RECIPIENT'
+  | 'FAILED';
 
 export interface CadetNotificationTarget {
   id: string;
@@ -155,134 +163,364 @@ export const formatWhatsAppMessage = (
 };
 
 // =========================================================================
-// ASYNCHRONOUS WORKER QUEUE & DISPATCHER
+// DURABLE POSTGRESQL WORKER QUEUE & DISPATCHER
 // =========================================================================
 
+export interface NotificationDispatchResult {
+  success: boolean;
+  notConfigured?: boolean;
+  invalidRecipient?: boolean;
+  providerMessageId?: string;
+  error?: string;
+}
+
+export interface ClaimedNotificationJob {
+  id: string;
+  sessionId: string;
+  cadetId: string;
+  eventType: string;
+  channel: string;
+  recipientPhone: string;
+  messageContent: string;
+  templateId: string | null;
+  retryCount: number;
+  leaseToken: string;
+  nextAttemptAt: Date;
+  leaseExpiresAt: Date | null;
+  lastAttemptAt: Date | null;
+}
+
+export type NotificationProviderDispatcher = (job: {
+  id: string;
+  channel: NotificationChannel;
+  recipientPhone: string;
+  messageContent: string;
+  templateId?: string | null;
+}) => Promise<NotificationDispatchResult>;
+
+export interface DurableWorkerConfig {
+  pollIntervalMs?: number;
+  batchSize?: number;
+  leaseDurationMs?: number;
+  maxRetries?: number;
+  baseRetryDelayMs?: number;
+  maxRetryDelayMs?: number;
+  providerUnavailableDelayMs?: number;
+  jitterRandom?: () => number;
+}
+
+export const computeRetryBackoffMs = (
+  attemptNumber: number,
+  baseDelayMs = 15_000,
+  maxDelayMs = 15 * 60_000,
+  jitterRandom: () => number = Math.random
+): number => {
+  const safeAttempt = Math.max(1, attemptNumber);
+  const exponential = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, safeAttempt - 1));
+  const boundedJitter = Math.floor(exponential * 0.25 * Math.min(1, Math.max(0, jitterRandom())));
+  return Math.min(maxDelayMs, exponential + boundedJitter);
+};
+
+export const claimDueNotificationJobs = async (
+  db: any = prisma,
+  options: { limit?: number; leaseDurationMs?: number; now?: Date; sessionId?: string } = {}
+): Promise<ClaimedNotificationJob[]> => {
+  const now = options.now ?? new Date();
+  const limit = Math.max(1, Math.min(100, options.limit ?? 10));
+  const leaseDurationMs = Math.max(1_000, options.leaseDurationMs ?? 60_000);
+  const leaseExpiresAt = new Date(now.getTime() + leaseDurationMs);
+  const sessionFilter = options.sessionId ?? null;
+
+  const rows = await db.$queryRaw<ClaimedNotificationJob[]>`
+    WITH due AS (
+      SELECT "id"
+      FROM "public"."AttendanceNotification"
+      WHERE (
+        (${sessionFilter}::text IS NULL OR "sessionId" = ${sessionFilter}::text)
+        AND (
+          ("status" IN ('QUEUED', 'RETRY_SCHEDULED', 'PROVIDER_UNAVAILABLE') AND "nextAttemptAt" <= ${now})
+          OR (
+            "status" = 'PROCESSING'
+            AND "leaseExpiresAt" IS NOT NULL
+            AND "leaseExpiresAt" <= ${now}
+          )
+        )
+      )
+      ORDER BY "nextAttemptAt" ASC, "queuedAt" ASC
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE "public"."AttendanceNotification" AS n
+    SET
+      "status" = 'PROCESSING',
+      "leaseToken" = gen_random_uuid(),
+      "leaseExpiresAt" = ${leaseExpiresAt},
+      "lastAttemptAt" = ${now},
+      "updatedAt" = ${now}
+    FROM due
+    WHERE n."id" = due."id"
+    RETURNING
+      n."id",
+      n."sessionId",
+      n."cadetId",
+      n."eventType",
+      n."channel",
+      n."recipientPhone",
+      n."messageContent",
+      n."templateId",
+      n."retryCount",
+      n."leaseToken"::text AS "leaseToken",
+      n."nextAttemptAt",
+      n."leaseExpiresAt",
+      n."lastAttemptAt"
+  `;
+
+  return Array.isArray(rows) ? rows : [];
+};
+
 class NotificationWorkerQueue {
-  private queue: string[] = [];
-  private isProcessing = false;
+  private timer: NodeJS.Timeout | null = null;
+  private isStarted = false;
+  private activeDrain: Promise<number> | null = null;
+  private pendingWake = false;
   private maxRetries = 3;
+  private pollIntervalMs = 5_000;
+  private batchSize = 10;
+  private leaseDurationMs = 60_000;
+  private baseRetryDelayMs = 15_000;
+  private maxRetryDelayMs = 15 * 60_000;
+  private providerUnavailableDelayMs = 5 * 60_000;
 
-  public enqueue(notificationId: string) {
-    this.queue.push(notificationId);
-    this.scheduleProcess();
+  public start(config: DurableWorkerConfig = {}): void {
+    this.pollIntervalMs = config.pollIntervalMs ?? this.pollIntervalMs;
+    this.batchSize = config.batchSize ?? this.batchSize;
+    this.leaseDurationMs = config.leaseDurationMs ?? this.leaseDurationMs;
+    this.maxRetries = config.maxRetries ?? this.maxRetries;
+    this.baseRetryDelayMs = config.baseRetryDelayMs ?? this.baseRetryDelayMs;
+    this.maxRetryDelayMs = config.maxRetryDelayMs ?? this.maxRetryDelayMs;
+    this.providerUnavailableDelayMs = config.providerUnavailableDelayMs ?? this.providerUnavailableDelayMs;
+
+    if (this.isStarted) return;
+    this.isStarted = true;
+
+    this.timer = setInterval(() => {
+      void this.triggerPoll();
+    }, this.pollIntervalMs);
+    this.timer.unref();
+
+    // Recover any due or expired-lease persisted jobs left over from restart/crash.
+    void this.triggerPoll();
   }
 
-  private scheduleProcess() {
-    if (this.isProcessing) return;
-    setImmediate(() => this.processNext());
-  }
-
-  private async processNext() {
-    if (this.queue.length === 0) {
-      this.isProcessing = false;
-      return;
+  public async stop(): Promise<void> {
+    this.isStarted = false;
+    this.pendingWake = false;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
     }
-
-    this.isProcessing = true;
-    const notificationId = this.queue.shift();
-    if (!notificationId) {
-      this.isProcessing = false;
-      return;
-    }
-
-    try {
-      await this.processJob(notificationId);
-    } catch (err) {
-      console.error(`[WORKER ERROR] Job ${notificationId} crashed:`, err);
-    } finally {
-      setTimeout(() => this.processNext(), 40);
+    if (this.activeDrain) {
+      await this.activeDrain.catch(() => undefined);
     }
   }
 
-  private async processJob(notificationId: string) {
-    const record = await prisma.attendanceNotification.findUnique({
-      where: { id: notificationId },
-    });
-
-    if (!record || record.status === 'DELIVERED') {
-      return;
-    }
-
-    if (record.status === 'FAILED' && record.failureReason?.includes('Invalid or missing')) {
-      return;
-    }
-
-    await prisma.attendanceNotification.update({
-      where: { id: notificationId },
-      data: {
-        status: 'SENT',
-        sentAt: new Date(),
-      },
-    });
-
-    try {
-      let dispatchResult: { success: boolean; notConfigured?: boolean; providerMessageId?: string; error?: string };
-
-      if (record.channel === 'SMS') {
-        dispatchResult = await this.dispatchSmsProvider(record.recipientPhone, record.messageContent, record.templateId);
-      } else {
-        dispatchResult = await this.dispatchWhatsAppProvider(record.recipientPhone, record.messageContent, record.templateId);
+  public enqueue(_notificationId?: string): void {
+    // PostgreSQL is already the source of truth; wake active polling worker cleanly.
+    if (!this.isStarted) return;
+    setImmediate(() => {
+      if (this.isStarted) {
+        void this.triggerPoll();
       }
+    });
+  }
 
-      if (dispatchResult.success) {
-        const isMockTest = process.env.NODE_ENV === 'test' || process.env.PURE_MOCK_TEST === 'true';
-        await prisma.attendanceNotification.update({
-          where: { id: notificationId },
-          data: {
-            status: isMockTest ? 'DELIVERED' : 'SENT',
-            sentAt: new Date(),
-            ...(isMockTest ? { deliveredAt: new Date() } : {}),
-            providerMessageId: dispatchResult.providerMessageId || `CARRIER_ACK_${Date.now()}`,
-          },
+  private triggerPoll(): Promise<number> {
+    if (!this.isStarted) return Promise.resolve(0);
+    if (this.activeDrain) {
+      this.pendingWake = true;
+      return this.activeDrain;
+    }
+    const run = (async () => {
+      let processedTotal = 0;
+      do {
+        this.pendingWake = false;
+        processedTotal += await this.drainDueJobs({
+          batchSize: this.batchSize,
+          leaseDurationMs: this.leaseDurationMs,
+          maxRetries: this.maxRetries,
+          baseRetryDelayMs: this.baseRetryDelayMs,
+          maxRetryDelayMs: this.maxRetryDelayMs,
+          providerUnavailableDelayMs: this.providerUnavailableDelayMs,
         });
-        console.log(`[ATTENDANCE NOTIFICATION ${isMockTest ? 'DELIVERED' : 'SENT'}] Channel: ${record.channel} | Recipient: ${maskPhoneNumber(record.recipientPhone)} | Event: ${record.eventType}`);
-      } else if (dispatchResult.notConfigured) {
-        // Distinguish QUEUED (provider not configured) from SENT/DELIVERED; do not fake delivery.
-        await prisma.attendanceNotification.update({
-          where: { id: notificationId },
-          data: {
-            status: 'QUEUED',
-            failureReason: dispatchResult.error || 'PROVIDER_NOT_CONFIGURED',
-          },
+      } while (this.isStarted && this.pendingWake);
+      return processedTotal;
+    })().finally(() => {
+      this.activeDrain = null;
+    });
+
+    this.activeDrain = run;
+    return run;
+  }
+
+  public async drainDueJobs(
+    options: DurableWorkerConfig & { db?: any; dispatcher?: NotificationProviderDispatcher; now?: Date } = {}
+  ): Promise<number> {
+    const db = options.db || prisma;
+    const batchSize = options.batchSize ?? this.batchSize;
+    const claimed = await claimDueNotificationJobs(db, {
+      limit: batchSize,
+      leaseDurationMs: options.leaseDurationMs ?? this.leaseDurationMs,
+      now: options.now,
+    });
+
+    for (const job of claimed) {
+      try {
+        await this.processClaimedJob(job, options);
+      } catch (err) {
+        console.error(`[WORKER ERROR] Job ${job.id} crashed:`, err);
+      }
+    }
+    return claimed.length;
+  }
+
+  private async updateJobWithLeaseFence(
+    db: any,
+    job: ClaimedNotificationJob,
+    data: Record<string, any>
+  ): Promise<boolean> {
+    const updated = await db.attendanceNotification.updateMany({
+      where: {
+        id: job.id,
+        leaseToken: job.leaseToken,
+        status: 'PROCESSING',
+      },
+      data,
+    });
+    if (updated.count === 0) {
+      console.warn(`[NOTIFICATION LEASE STALE] Skipping update for job ${job.id}; leaseToken ${job.leaseToken} lost.`);
+      return false;
+    }
+    return true;
+  }
+
+  public async processClaimedJob(
+    job: ClaimedNotificationJob,
+    options: DurableWorkerConfig & { db?: any; dispatcher?: NotificationProviderDispatcher; now?: Date } = {}
+  ): Promise<{ applied: boolean; status: DeliveryStatus }> {
+    const db = options.db || prisma;
+    const now = options.now ?? new Date();
+    const maxRetries = options.maxRetries ?? this.maxRetries;
+    const baseRetryDelayMs = options.baseRetryDelayMs ?? this.baseRetryDelayMs;
+    const maxRetryDelayMs = options.maxRetryDelayMs ?? this.maxRetryDelayMs;
+    const providerUnavailableDelayMs = options.providerUnavailableDelayMs ?? this.providerUnavailableDelayMs;
+    const jitterRandom = options.jitterRandom ?? Math.random;
+
+    const phoneCheck = normalizePhoneNumber(job.recipientPhone);
+    if (!phoneCheck.isValid) {
+      const applied = await this.updateJobWithLeaseFence(db, job, {
+        status: 'INVALID_RECIPIENT',
+        failedAt: now,
+        failureReason: phoneCheck.error || 'Invalid or missing recipient phone number',
+        leaseToken: null,
+        leaseExpiresAt: null,
+      });
+      return { applied, status: 'INVALID_RECIPIENT' };
+    }
+
+    let dispatchResult: NotificationDispatchResult;
+    try {
+      const dispatcher = options.dispatcher;
+      if (dispatcher) {
+        dispatchResult = await dispatcher({
+          id: job.id,
+          channel: job.channel === 'SMS' ? 'SMS' : 'WHATSAPP',
+          recipientPhone: phoneCheck.normalized,
+          messageContent: job.messageContent,
+          templateId: job.templateId,
         });
-        console.warn(`[ATTENDANCE NOTIFICATION QUEUED — PROVIDER NOT CONFIGURED] Job ${notificationId} | Channel: ${record.channel}`);
+      } else if (job.channel === 'SMS') {
+        dispatchResult = await this.dispatchSmsProvider(phoneCheck.normalized, job.messageContent, job.templateId);
       } else {
-        const newRetryCount = record.retryCount + 1;
-        if (newRetryCount < this.maxRetries) {
-          console.warn(`[NOTIFICATION RETRY] Job ${notificationId} failed attempt ${newRetryCount}. Requeueing... Error: ${dispatchResult.error}`);
-          await prisma.attendanceNotification.update({
-            where: { id: notificationId },
-            data: {
-              status: 'QUEUED',
-              retryCount: newRetryCount,
-              failureReason: dispatchResult.error,
-            },
-          });
-          setTimeout(() => this.enqueue(notificationId), 1000 * Math.pow(2, newRetryCount));
-        } else {
-          await prisma.attendanceNotification.update({
-            where: { id: notificationId },
-            data: {
-              status: 'FAILED',
-              failedAt: new Date(),
-              failureReason: `Max retries exceeded: ${dispatchResult.error || 'Provider unreachable'}`,
-            },
-          });
-          console.error(`[NOTIFICATION PERMANENT FAILURE] Job ${notificationId} marked FAILED after ${this.maxRetries} attempts.`);
-        }
+        dispatchResult = await this.dispatchWhatsAppProvider(phoneCheck.normalized, job.messageContent, job.templateId);
       }
     } catch (err: any) {
-      console.error(`[NOTIFICATION DISPATCH EXCEPTION] ${notificationId}:`, err);
-      await prisma.attendanceNotification.update({
-        where: { id: notificationId },
-        data: {
-          status: 'FAILED',
-          failedAt: new Date(),
-          failureReason: err?.message || 'Unexpected dispatch exception',
-        },
-      });
+      dispatchResult = {
+        success: false,
+        error: err?.message || 'Unexpected dispatch exception',
+      };
     }
+
+    if (dispatchResult.invalidRecipient) {
+      const applied = await this.updateJobWithLeaseFence(db, job, {
+        status: 'INVALID_RECIPIENT',
+        failedAt: now,
+        failureReason: dispatchResult.error || 'Invalid recipient phone number',
+        leaseToken: null,
+        leaseExpiresAt: null,
+      });
+      return { applied, status: 'INVALID_RECIPIENT' };
+    }
+
+    if (dispatchResult.success) {
+      const applied = await this.updateJobWithLeaseFence(db, job, {
+        status: 'SENT',
+        sentAt: now,
+        providerMessageId: dispatchResult.providerMessageId || `CARRIER_ACK_${now.getTime()}`,
+        failureReason: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      });
+      if (applied) {
+        console.log(
+          `[ATTENDANCE NOTIFICATION SENT] Channel: ${job.channel} | Recipient: ${maskPhoneNumber(phoneCheck.normalized)} | Event: ${job.eventType}`
+        );
+      }
+      return { applied, status: 'SENT' };
+    }
+
+    if (dispatchResult.notConfigured) {
+      const nextAttemptAt = new Date(now.getTime() + providerUnavailableDelayMs);
+      const applied = await this.updateJobWithLeaseFence(db, job, {
+        status: 'PROVIDER_UNAVAILABLE',
+        failureReason: dispatchResult.error || 'PROVIDER_NOT_CONFIGURED',
+        nextAttemptAt,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      });
+      console.warn(
+        `[ATTENDANCE NOTIFICATION PROVIDER_UNAVAILABLE] Job ${job.id} | Channel: ${job.channel} | Next check: ${nextAttemptAt.toISOString()}`
+      );
+      return { applied, status: 'PROVIDER_UNAVAILABLE' };
+    }
+
+    const nextRetryCount = job.retryCount + 1;
+    if (nextRetryCount <= maxRetries) {
+      const backoffMs = computeRetryBackoffMs(nextRetryCount, baseRetryDelayMs, maxRetryDelayMs, jitterRandom);
+      const nextAttemptAt = new Date(now.getTime() + backoffMs);
+      const applied = await this.updateJobWithLeaseFence(db, job, {
+        status: 'RETRY_SCHEDULED',
+        retryCount: nextRetryCount,
+        nextAttemptAt,
+        failureReason: dispatchResult.error || 'Provider transient failure',
+        leaseToken: null,
+        leaseExpiresAt: null,
+      });
+      console.warn(
+        `[NOTIFICATION RETRY_SCHEDULED] Job ${job.id} attempt ${nextRetryCount}/${maxRetries} next at ${nextAttemptAt.toISOString()}`
+      );
+      return { applied, status: 'RETRY_SCHEDULED' };
+    }
+
+    const applied = await this.updateJobWithLeaseFence(db, job, {
+      status: 'FAILED',
+      retryCount: nextRetryCount,
+      failedAt: now,
+      failureReason: `Max retries exceeded (${maxRetries}): ${dispatchResult.error || 'Provider unreachable'}`,
+      leaseToken: null,
+      leaseExpiresAt: null,
+    });
+    console.error(`[NOTIFICATION PERMANENT FAILURE] Job ${job.id} marked FAILED after ${nextRetryCount} attempts.`);
+    return { applied, status: 'FAILED' };
   }
 
   /**
@@ -477,6 +715,87 @@ class NotificationWorkerQueue {
 
 export const notificationQueueWorker = new NotificationWorkerQueue();
 
+export const startAttendanceNotificationWorker = (config: DurableWorkerConfig = {}): void => {
+  notificationQueueWorker.start(config);
+};
+
+export const stopAttendanceNotificationWorker = async (): Promise<void> => {
+  await notificationQueueWorker.stop();
+};
+
+export const confirmNotificationDelivery = async (params: {
+  db?: any;
+  notificationId?: string;
+  providerMessageId?: string;
+  deliveredAt?: Date;
+}): Promise<{ updated: number }> => {
+  const db = params.db || prisma;
+  const deliveredAt = params.deliveredAt ?? new Date();
+  if (!params.notificationId && !params.providerMessageId) {
+    return { updated: 0 };
+  }
+  const where: Record<string, any> = {
+    status: 'SENT',
+  };
+  if (params.notificationId) where.id = params.notificationId;
+  if (params.providerMessageId) where.providerMessageId = params.providerMessageId;
+
+  const res = await db.attendanceNotification.updateMany({
+    where,
+    data: {
+      status: 'DELIVERED',
+      deliveredAt,
+    },
+  });
+  return { updated: res.count };
+};
+
+export const recoverAttendanceNotificationJobs = async (params: {
+  db?: any;
+  sessionId?: string;
+  notificationId?: string;
+  includeProviderUnavailable?: boolean;
+  now?: Date;
+} = {}): Promise<{ recoveredCount: number }> => {
+  const db = params.db || prisma;
+  const now = params.now ?? new Date();
+  const recoverableStatuses = params.includeProviderUnavailable !== false
+    ? ['FAILED', 'RETRY_SCHEDULED', 'PROVIDER_UNAVAILABLE']
+    : ['FAILED', 'RETRY_SCHEDULED'];
+
+  const updated = await db.$executeRaw`
+    UPDATE "public"."AttendanceNotification"
+    SET
+      "status" = 'QUEUED',
+      "retryCount" = 0,
+      "nextAttemptAt" = ${now},
+      "leaseToken" = NULL,
+      "leaseExpiresAt" = NULL,
+      "failedAt" = NULL,
+      "failureReason" = NULL,
+      "updatedAt" = ${now}
+    WHERE (
+      (${params.sessionId ?? null}::text IS NULL OR "sessionId" = ${params.sessionId ?? null}::text)
+      AND (${params.notificationId ?? null}::text IS NULL OR "id" = ${params.notificationId ?? null}::text)
+      AND "recipientPhone" <> 'UNREGISTERED'
+      AND (
+        "failureReason" IS NULL
+        OR (
+          "failureReason" NOT ILIKE '%No phone number%'
+          AND "failureReason" NOT ILIKE '%Invalid phone%'
+        )
+      )
+      AND (
+        "status" = ANY(${recoverableStatuses}::text[])
+        OR ("status" = 'PROCESSING' AND "leaseExpiresAt" IS NOT NULL AND "leaseExpiresAt" <= ${now})
+      )
+    )
+  `;
+
+  notificationQueueWorker.enqueue();
+  return { recoveredCount: Number(updated || 0) };
+};
+
 // Authentication OTPs always go to the supplied verified number, never through
 // attendance test-mode routing or its simulation fallback.
 export type OtpSmsFailure = 'NOT_CONFIGURED' | 'INVALID_DESTINATION' | 'PROVIDER_REJECTED';
@@ -545,22 +864,11 @@ export const sendOtpSms = async (phone: string, message: string): Promise<boolea
 
 export const queueAttendanceNotification = async (
   params: EnqueueNotificationParams,
-  channel: NotificationChannel
+  channel: NotificationChannel,
+  options: { db?: any; enqueue?: boolean } = {}
 ): Promise<{ success: boolean; recordId?: string; isDuplicate?: boolean; status: DeliveryStatus }> => {
+  const db = options.db || prisma;
   const idempotencyKey = `${params.sessionId}_${params.cadetId}_${params.eventType}_${channel}`;
-
-  const existing = await prisma.attendanceNotification.findUnique({
-    where: { idempotencyKey },
-  });
-
-  if (existing) {
-    return {
-      success: true,
-      recordId: existing.id,
-      isDuplicate: true,
-      status: existing.status as DeliveryStatus,
-    };
-  }
 
   const phoneCheck = normalizePhoneNumber(params.rawPhone);
   const formattedPhone = phoneCheck.isValid ? phoneCheck.normalized : (params.rawPhone || 'UNREGISTERED');
@@ -593,48 +901,75 @@ export const queueAttendanceNotification = async (
   const initialStatus: DeliveryStatus = phoneCheck.isValid ? 'QUEUED' : 'FAILED';
   const failureReason = phoneCheck.isValid ? null : phoneCheck.error;
 
-  try {
-    const created = await prisma.attendanceNotification.create({
-      data: {
-        attendanceId: params.attendanceId,
-        sessionId: params.sessionId,
-        cadetId: params.cadetId,
-        eventType: params.eventType,
-        channel,
-        recipientPhone: formattedPhone,
-        messageContent,
-        templateId,
-        status: initialStatus,
-        failureReason,
-        idempotencyKey,
-      },
-    });
-
-    if (phoneCheck.isValid) {
-      notificationQueueWorker.enqueue(created.id);
-    }
-
-    return {
-      success: true,
-      recordId: created.id,
-      isDuplicate: false,
+  const inserted = await db.attendanceNotification.createMany({
+    data: [{
+      attendanceId: params.attendanceId,
+      sessionId: params.sessionId,
+      cadetId: params.cadetId,
+      eventType: params.eventType,
+      channel,
+      recipientPhone: formattedPhone,
+      messageContent,
+      templateId,
       status: initialStatus,
-    };
-  } catch (err: any) {
-    if (err?.code === 'P2002') {
-      const dup = await prisma.attendanceNotification.findUnique({
-        where: { idempotencyKey },
-      });
-      return {
-        success: true,
-        recordId: dup?.id,
-        isDuplicate: true,
-        status: (dup?.status as DeliveryStatus) || 'QUEUED',
-      };
-    }
-    console.error(`[QUEUE ERROR] Failed to create attendance notification:`, err);
-    throw err;
+      failureReason,
+      idempotencyKey,
+      nextAttemptAt: new Date(),
+    }],
+    skipDuplicates: true,
+  });
+
+  const persisted = await db.attendanceNotification.findUnique({ where: { idempotencyKey } });
+  if (!persisted) throw new Error('Attendance notification intent was not persisted.');
+  const wasCreated = inserted.count === 1;
+
+  if (wasCreated && phoneCheck.isValid && options.enqueue !== false) {
+    notificationQueueWorker.enqueue(persisted.id);
   }
+
+  return {
+    success: true,
+    recordId: persisted.id,
+    isDuplicate: !wasCreated,
+    status: persisted.status as DeliveryStatus,
+  };
+};
+
+/** Hand committed, newly persisted jobs to the active durable dispatcher worker. */
+export const enqueuePersistedAttendanceNotifications = (notificationIds: string[]): void => {
+  for (const id of new Set(notificationIds)) notificationQueueWorker.enqueue(id);
+};
+
+type AttendanceNotificationTriggerOptions = { db?: any; enqueue?: boolean };
+type AttendanceNotificationTriggerResult = {
+  smsQueued: boolean;
+  whatsappQueued: boolean;
+  notificationIds: string[];
+};
+
+const triggerAttendanceNotifications = async (
+  commonParams: EnqueueNotificationParams,
+  options: AttendanceNotificationTriggerOptions = {}
+): Promise<AttendanceNotificationTriggerResult> => {
+  const channels: NotificationChannel[] = ['SMS', 'WHATSAPP'];
+  const persist = (channel: NotificationChannel) => queueAttendanceNotification(commonParams, channel, options);
+
+  // Inside an attendance transaction, propagate persistence failures so attendance
+  // and notification intents commit or roll back atomically.
+  const results = options.db
+    ? [await persist(channels[0]), await persist(channels[1])]
+    : await Promise.all(channels.map((channel) => persist(channel).catch((error) => {
+      console.error(`[${commonParams.eventType} ${channel} QUEUE ERROR]:`, error);
+      return { success: false, status: 'FAILED' as DeliveryStatus, recordId: undefined, isDuplicate: false };
+    })));
+
+  return {
+    smsQueued: results[0].success,
+    whatsappQueued: results[1].success,
+    notificationIds: results
+      .filter((result) => !result.isDuplicate && result.status === 'QUEUED' && result.recordId)
+      .map((result) => result.recordId!),
+  };
 };
 
 export const triggerPresentAttendanceNotifications = async (params: {
@@ -644,7 +979,7 @@ export const triggerPresentAttendanceNotifications = async (params: {
   activityName: string;
   dateStr: string;
   timeStr: string;
-}): Promise<{ smsQueued: boolean; whatsappQueued: boolean }> => {
+}, options: AttendanceNotificationTriggerOptions = {}): Promise<AttendanceNotificationTriggerResult> => {
   const commonParams: EnqueueNotificationParams = {
     attendanceId: params.attendanceId,
     sessionId: params.sessionId,
@@ -657,21 +992,7 @@ export const triggerPresentAttendanceNotifications = async (params: {
     timeStr: params.timeStr,
   };
 
-  const [smsRes, waRes] = await Promise.all([
-    queueAttendanceNotification(commonParams, 'SMS').catch((e) => {
-      console.error('[PRESENT SMS QUEUE ERROR]:', e);
-      return { success: false, status: 'FAILED' as DeliveryStatus };
-    }),
-    queueAttendanceNotification(commonParams, 'WHATSAPP').catch((e) => {
-      console.error('[PRESENT WA QUEUE ERROR]:', e);
-      return { success: false, status: 'FAILED' as DeliveryStatus };
-    }),
-  ]);
-
-  return {
-    smsQueued: smsRes.success,
-    whatsappQueued: waRes.success,
-  };
+  return triggerAttendanceNotifications(commonParams, options);
 };
 
 export const triggerAbsentAttendanceNotifications = async (params: {
@@ -681,7 +1002,7 @@ export const triggerAbsentAttendanceNotifications = async (params: {
   activityName: string;
   dateStr: string;
   timeStr: string;
-}): Promise<{ smsQueued: boolean; whatsappQueued: boolean }> => {
+}, options: AttendanceNotificationTriggerOptions = {}): Promise<AttendanceNotificationTriggerResult> => {
   const commonParams: EnqueueNotificationParams = {
     attendanceId: params.attendanceId,
     sessionId: params.sessionId,
@@ -694,26 +1015,21 @@ export const triggerAbsentAttendanceNotifications = async (params: {
     timeStr: params.timeStr,
   };
 
-  const [smsRes, waRes] = await Promise.all([
-    queueAttendanceNotification(commonParams, 'SMS').catch((e) => {
-      console.error('[ABSENT SMS QUEUE ERROR]:', e);
-      return { success: false, status: 'FAILED' as DeliveryStatus };
-    }),
-    queueAttendanceNotification(commonParams, 'WHATSAPP').catch((e) => {
-      console.error('[ABSENT WA QUEUE ERROR]:', e);
-      return { success: false, status: 'FAILED' as DeliveryStatus };
-    }),
-  ]);
-
-  return {
-    smsQueued: smsRes.success,
-    whatsappQueued: waRes.success,
-  };
+  return triggerAttendanceNotifications(commonParams, options);
 };
 
-export const getSessionNotificationAuditLedger = async (sessionId: string) => {
+export const getSessionNotificationAuditLedger = async (
+  sessionId: string,
+  authorizedCadetIds: string[] | null = null,
+  targetPlatoon?: string | null
+) => {
+  const where: any = { sessionId };
+  if (authorizedCadetIds !== null) where.cadetId = { in: authorizedCadetIds };
+  if (targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(targetPlatoon)) {
+    where.cadet = { is: { platoonName: targetPlatoon } };
+  }
   const records = await prisma.attendanceNotification.findMany({
-    where: { sessionId },
+    where,
     include: {
       cadet: {
         select: {
@@ -737,6 +1053,8 @@ export const getSessionNotificationAuditLedger = async (sessionId: string) => {
     channel: r.channel,
     maskedPhone: maskPhoneNumber(r.recipientPhone),
     status: r.status,
+    retryCount: r.retryCount,
+    nextAttemptAt: r.nextAttemptAt,
     providerMessageId: r.providerMessageId,
     failureReason: r.failureReason,
     queuedAt: r.queuedAt,

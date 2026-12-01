@@ -183,7 +183,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
           )}
 
           {loginOtp ? (
-            <OTPVerification key={`${loginOtp.id}-${loginOtp.expiresAt}`} destination={loginOtp.destination} heading="Verify your identity" instruction={`Enter the 6-digit code sent to ${loginOtp.destination}.`} expiresInSeconds={otpSeconds} verifyDisabled={otpSeconds <= 0} onVerify={handleLoginOtp} onResend={resendLoginOtp} loading={submitting} error={errorMsg} cooldown={otpCooldown} />
+            <div>
+              <OTPVerification key={`${loginOtp.id}-${loginOtp.expiresAt}`} destination={loginOtp.destination} heading="Verify your identity" instruction={`Enter the 6-digit code sent to ${loginOtp.destination}.`} expiresInSeconds={otpSeconds} verifyDisabled={otpSeconds <= 0} onVerify={handleLoginOtp} onResend={resendLoginOtp} loading={submitting} error={errorMsg} cooldown={otpCooldown} />
+            </div>
           ) : <form onSubmit={handleSubmit} aria-busy={submitting} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div>
               <label htmlFor="login-identifier" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>
