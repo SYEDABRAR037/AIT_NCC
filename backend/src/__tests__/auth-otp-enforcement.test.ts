@@ -176,7 +176,8 @@ async function run() {
     ['ADMIN_ANO', 'ACTIVE', true], ['ADMIN_ANO', 'APPROVED', true],
     ['PLATOON_SENIOR', 'ACTIVE', true], ['SENIOR', 'APPROVED', true],
     ['DRILL_INSTRUCTOR', 'ACTIVE', true], ['CADET', 'ACTIVE', true],
-    ['CADET', 'APPROVED', false], ['ADMIN_ANO', undefined, false],
+    ['CADET', 'APPROVED', false], ['CADET', 'UNDER_REVIEW', true], ['CADET', 'ANO_REVIEW', true],
+    ['CADET', 'RETURNED', true], ['CADET', 'REJECTED', true], ['ADMIN_ANO', undefined, false],
     ['SENIOR', 'INACTIVE', false], ['ADMIN_ANO', 'REJECTED', false],
     ['PLATOON_SENIOR', 'SUSPENDED', false], ['UNKNOWN_ROLE', 'ACTIVE', false],
   ];
@@ -238,6 +239,23 @@ async function run() {
   assert.strictEqual(limitedRes.statusCode, 429);
   assert.strictEqual(sessionCreates, 1, 'Attempt-limited OTP cannot create a session');
   console.log('[PASS] OTP invalidity, expiry, replay, attempt limits, and post-verification session creation');
+
+  const applicant = makeUser('pending-applicant', 'CADET', 'UNDER_REVIEW');
+  users.set(applicant.id, applicant);
+  const applicantLogin = makeResponse();
+  await login({ body: { identifier: applicant.regimentalNumber, password: 'Synthetic-Only-Password-2026!' }, ip: 'otp-pending-applicant', headers: {} } as any, applicantLogin as any);
+  assert.strictEqual(applicantLogin.body.otpRequired, true, 'Pending applicant status requires the normal email OTP');
+  const applicantChallenge = challenges.get(applicantLogin.body.challengeId);
+  const applicantCode = deliveredCodes.get(applicant.email)!.at(-1)!;
+  const applicantStatusRes = makeResponse();
+  await verifyLoginOtp({ body: { challengeId: applicantChallenge.id, otp: applicantCode }, ip: 'otp-pending-status' } as any, applicantStatusRes as any);
+  assert.strictEqual(applicantStatusRes.statusCode, 200);
+  assert.strictEqual(applicantStatusRes.body.applicationStatusOnly, true);
+  assert.strictEqual(applicantStatusRes.body.applicationStatus.status, 'UNDER_REVIEW');
+  assert.strictEqual(applicantStatusRes.body.token, undefined, 'Pending status view never issues a token');
+  assert.strictEqual(sessionCreates, 1, 'Pending status view never creates an authenticated session');
+  assert.strictEqual(challenges.get(applicantChallenge.id).consumedAt instanceof Date, true, 'Status OTP is single-use');
+  console.log('[PASS] Pending applicants can view their own status after email OTP without an app session or token');
 
   const missingStatusId = 'status-policy-missing';
   users.set(missingStatusId, makeUser(missingStatusId, 'ADMIN_ANO', undefined));

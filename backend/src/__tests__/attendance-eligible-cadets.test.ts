@@ -6,10 +6,13 @@ import { prisma } from '../db';
 import attendanceRoutes from '../routes/attendance.routes';
 
 const originals = {
+  transaction: prisma.$transaction,
+  auditLogCreate: prisma.auditLog.create,
   authSessionFindFirst: prisma.authSession.findFirst,
   userFindUnique: prisma.user.findUnique,
   userFindMany: prisma.user.findMany,
   trainingSessionFindFirst: prisma.trainingSession.findFirst,
+  trainingSessionFindMany: prisma.trainingSession.findMany,
   trainingSessionFindUnique: prisma.trainingSession.findUnique,
   trainingSessionCreate: prisma.trainingSession.create,
   trainingSessionUpdate: prisma.trainingSession.update,
@@ -116,10 +119,15 @@ async function run() {
     };
   };
   (prisma.trainingSession.findUnique as any) = async () => null;
+  (prisma.trainingSession.findMany as any) = async () => [];
   (prisma.trainingSession.create as any) = async ({ data }: any) => {
     createdSessionData = data;
     return { id: 'synthetic-created-session', ...data };
   };
+  (prisma as any).$transaction = async (callback: (tx: any) => Promise<unknown>) => callback({
+    trainingSession: { create: prisma.trainingSession.create },
+    auditLog: { create: async ({ data }: any) => data },
+  });
   (prisma.trainingSession.update as any) = async ({ where, data }: any) => {
     trainingSessionUpdateCalls++;
     return { id: where.id, ...data };
@@ -355,12 +363,13 @@ async function run() {
     const createSessionResponse = await fetch(`${base}/sessions`, {
       method: 'POST',
       headers: { authorization: `Bearer ${tokenForRole('ADMIN_ANO')}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ activity: 'Synthetic Manual Test', date: '2026-11-29' }),
+      body: JSON.stringify({ activity: 'Synthetic Manual Test', date: '2026-11-29', location: 'Synthetic Test Grounds' }),
     });
     createResponse.statusCode = createSessionResponse.status;
     createResponse.body = await createSessionResponse.json();
     assert.equal(createResponse.statusCode, 201, 'manual attendance session creation remains available');
     assert.equal(createResponse.body.eligibleCadets[0].id, 'synthetic-cadet-alpha');
+    assert.equal(createdSessionData.targetPlatoon, 'Unit Contingent', 'operator assignment scopes the roster while the session remains shared');
     assert.equal('hasBiometrics' in createResponse.body.eligibleCadets[0], false);
     assert.equal('biometricTemplate' in lastCadetQuery.select, false);
     assert.equal('biometricTemplate' in createdSessionData, false);
@@ -379,9 +388,12 @@ async function run() {
   } finally {
     await new Promise<void>((resolveClose, reject) => server.close((error: Error | undefined) => error ? reject(error) : resolveClose()));
     (prisma.authSession.findFirst as any) = originals.authSessionFindFirst;
+    (prisma as any).$transaction = originals.transaction;
+    (prisma.auditLog.create as any) = originals.auditLogCreate;
     (prisma.user.findUnique as any) = originals.userFindUnique;
     (prisma.user.findMany as any) = originals.userFindMany;
     (prisma.trainingSession.findFirst as any) = originals.trainingSessionFindFirst;
+    (prisma.trainingSession.findMany as any) = originals.trainingSessionFindMany;
     (prisma.trainingSession.findUnique as any) = originals.trainingSessionFindUnique;
     (prisma.trainingSession.create as any) = originals.trainingSessionCreate;
     (prisma.trainingSession.update as any) = originals.trainingSessionUpdate;

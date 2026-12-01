@@ -1,9 +1,10 @@
 import { Response } from 'express';
 import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
-import { Prisma, Role, AccountStatus } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import { resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
 import { reviewerCanAccessCadet } from '../services/reviewerScope';
+import { nextApplicationStatus } from '../services/applicationReviewPolicy.service';
 
 // 1. Get Pending Cadet Registrations (Phase 2 & Phase 3)
 // Visible to SENIOR, PLATOON_SENIOR, and ADMIN_ANO
@@ -21,11 +22,21 @@ export const getPendingApplications = async (req: AuthRequest, res: Response): P
     };
 
     if (req.user.role === 'SENIOR') {
-      const assignments = await prisma.seniorAssignment.findMany({ where: { seniorId: req.user.id }, select: { cadetId: true } });
-      whereClause.id = { in: assignments.map(({ cadetId }) => cadetId) };
+      const [assignments, reviewer] = await Promise.all([
+        prisma.seniorAssignment.findMany({ where: { seniorId: req.user.id }, select: { cadetId: true } }),
+        prisma.user.findUnique({ where: { id: req.user.id }, select: { platoonName: true } }),
+      ]);
+      const scope = [
+        ...(assignments.length ? [{ id: { in: assignments.map(({ cadetId }) => cadetId) } }] : []),
+        ...(reviewer?.platoonName ? [{ requestedPlatoonName: reviewer.platoonName }] : []),
+      ];
+      whereClause.OR = scope.length ? scope : [{ id: { in: [] } }];
     } else if (req.user.role === 'PLATOON_SENIOR') {
       const platoons = await resolvePlatoonSeniorScope(req.user.id, req.user.platoonName);
-      whereClause.platoonName = { in: platoons };
+      whereClause.OR = [
+        { requestedPlatoonName: { in: platoons } },
+        { requestedPlatoonName: null, platoonName: { in: platoons } },
+      ];
     }
 
     const applicationSelect = {
@@ -38,6 +49,7 @@ export const getPendingApplications = async (req: AuthRequest, res: Response): P
       year: true,
       branch: true,
       platoonName: true,
+      requestedPlatoonName: true,
       battalion: true,
       company: true,
       group: true,
@@ -105,6 +117,7 @@ export const getApplicationDetails = async (req: AuthRequest, res: Response): Pr
       year: true,
       branch: true,
       platoonName: true,
+      requestedPlatoonName: true,
       battalion: true,
       company: true,
       group: true,
@@ -134,6 +147,9 @@ export const getApplicationDetails = async (req: AuthRequest, res: Response): Pr
     const seniorAssignments = req.user.role === 'SENIOR'
       ? (await prisma.seniorAssignment.findMany({ where: { seniorId: req.user.id }, select: { cadetId: true } })).map(({ cadetId: assignedId }) => assignedId)
       : [];
+    const seniorProfile = req.user.role === 'SENIOR'
+      ? await prisma.user.findUnique({ where: { id: req.user.id }, select: { platoonName: true } })
+      : null;
     const authorizedPlatoons = req.user.role === 'PLATOON_SENIOR'
       ? await resolvePlatoonSeniorScope(req.user.id, req.user.platoonName)
       : [];
@@ -141,8 +157,10 @@ export const getApplicationDetails = async (req: AuthRequest, res: Response): Pr
       role: req.user.role,
       cadetId: cadet.id,
       seniorAssignments,
-      cadetPlatoon: cadet.platoonName,
-      authorizedPlatoons,
+      cadetPlatoon: cadet.requestedPlatoonName || cadet.platoonName,
+      authorizedPlatoons: req.user.role === 'SENIOR' && seniorProfile?.platoonName
+        ? [seniorProfile.platoonName]
+        : authorizedPlatoons,
     })) {
       res.status(403).json({ success: false, message: 'Cadet application is outside your authorized review scope.' });
       return;
@@ -225,6 +243,9 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
       const seniorAssignments = reviewerRole === 'SENIOR'
         ? (await tx.seniorAssignment.findMany({ where: { seniorId: req.user!.id }, select: { cadetId: true } })).map(({ cadetId: assignedId }) => assignedId)
         : [];
+      const seniorProfile = reviewerRole === 'SENIOR'
+        ? await tx.user.findUnique({ where: { id: req.user!.id }, select: { platoonName: true } })
+        : null;
       const authorizedPlatoons = reviewerRole === 'PLATOON_SENIOR'
         ? await resolvePlatoonSeniorScope(req.user!.id, req.user!.platoonName, tx)
         : [];
@@ -232,8 +253,10 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
         role: reviewerRole,
         cadetId: cadet.id,
         seniorAssignments,
-        cadetPlatoon: cadet.platoonName,
-        authorizedPlatoons,
+        cadetPlatoon: cadet.requestedPlatoonName || cadet.platoonName,
+        authorizedPlatoons: reviewerRole === 'SENIOR' && seniorProfile?.platoonName
+          ? [seniorProfile.platoonName]
+          : authorizedPlatoons,
       })) {
         throw { statusCode: 403, message: 'Cadet application is outside your authorized review scope.' };
       }
@@ -264,16 +287,20 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
         stage = 'ANO_FINAL_APPROVAL';
       }
 
-      let newStatus: AccountStatus = cadet.status;
+      const newStatus = nextApplicationStatus(reviewerRole, normalizedAction);
+      if (!newStatus) throw { statusCode: 400, message: 'This reviewer cannot perform the requested application action.' };
 
-      if (normalizedAction === 'REJECT') {
-        newStatus = 'REJECTED';
-      } else if (normalizedAction === 'HOLD' || normalizedAction === 'RETURN' || normalizedAction === 'CORRECTION_REQUESTED') {
-        newStatus = 'RETURNED';
-      } else if (normalizedAction === 'APPROVE') {
-        newStatus = reviewerRole === 'ADMIN_ANO' ? 'ACTIVE' : 'ANO_REVIEW';
-      } else if (normalizedAction === 'FORWARD') {
-        newStatus = 'ANO_REVIEW';
+      let finalAssignedPlatoonName: string | null = null;
+      if (reviewerRole === 'ADMIN_ANO' && normalizedAction === 'APPROVE') {
+        const requestedAssignment = String(req.body.platoonName || '').trim();
+        if (!requestedAssignment) {
+          throw { statusCode: 400, message: 'Assign a current platoon before final approval.' };
+        }
+        const assignedPlatoon = await tx.platoon.findUnique({ where: { name: requestedAssignment }, select: { name: true } });
+        if (!assignedPlatoon) {
+          throw { statusCode: 400, message: 'Select a current platoon before final approval.' };
+        }
+        finalAssignedPlatoonName = assignedPlatoon.name;
       }
 
       const transition = await tx.user.updateMany({
@@ -314,6 +341,13 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
         }
 
         if (designatedSeniorId) {
+          const mentor = await tx.user.findUnique({
+            where: { id: designatedSeniorId },
+            select: { id: true, role: true, status: true },
+          });
+          if (mentor?.role !== 'SENIOR' || !['ACTIVE', 'APPROVED'].includes(mentor.status)) {
+            throw { statusCode: 400, message: 'Choose an active Senior Cadet mentor, or leave the mentor unassigned.' };
+          }
           await tx.seniorAssignment.upsert({
             where: { cadetId: cadet.id },
             update: { seniorId: designatedSeniorId },
@@ -324,9 +358,7 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
 
       // 3. Update Cadet User Record
       const cadetUpdateData: any = { status: newStatus };
-      if (req.body.platoonName) {
-        cadetUpdateData.platoonName = String(req.body.platoonName).trim();
-      }
+      if (finalAssignedPlatoonName) cadetUpdateData.platoonName = finalAssignedPlatoonName;
       if (req.body.team) {
         cadetUpdateData.team = String(req.body.team).trim();
       }
@@ -344,6 +376,7 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
           year: true,
           branch: true,
           platoonName: true,
+          requestedPlatoonName: true,
           team: true,
           status: true,
         },

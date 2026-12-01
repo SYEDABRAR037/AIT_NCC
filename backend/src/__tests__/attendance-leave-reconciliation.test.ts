@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { prisma } from '../db';
 import { getAttendanceSessionReport, getSessionEligibleCadets, getSessionLiveStats, endAttendanceSession } from '../controllers/attendance.controller';
 import * as attendanceNotifications from '../services/attendanceNotification.service';
-import { nccCalendarDayBounds, normalizeNccDateOnly } from '../services/nccCalendarDate.service';
+import { nccCalendarDayBounds, nccCalendarTimestampBounds, normalizeNccDateOnly } from '../services/nccCalendarDate.service';
 
 const response = () => ({
   statusCode: 200,
@@ -79,6 +79,9 @@ async function run(): Promise<void> {
   assert.equal(beforeYearRollover.start.toISOString(), '2026-12-31T00:00:00.000Z');
   const atYearRollover = nccCalendarDayBounds(new Date('2026-12-31T18:30:00.000Z'));
   assert.equal(atYearRollover.start.toISOString(), '2027-01-01T00:00:00.000Z');
+  const legacySessionBounds = nccCalendarTimestampBounds('2026-12-01');
+  assert.equal(legacySessionBounds.start.toISOString(), '2026-11-30T18:30:00.000Z');
+  assert.equal(legacySessionBounds.end.toISOString(), '2026-12-01T18:29:59.999Z');
 
   (prisma.user as any).findMany = async ({ where }: any) => cadets.filter((cadet) =>
     cadet.role === where.role

@@ -18,6 +18,7 @@ const createRequest = (overrides: Record<string, unknown> = {}) => ({
     collegeRollNumber: 'TEST-ROLL-001',
     email: 'optional-bio-001@aitpune.test',
     phone: '9876543210',
+    requestedPlatoonName: 'Alpha',
     password: 'Synthetic-Only-Password-482!',
     emailChallengeId: 'email-proof-fixture',
     ...overrides,
@@ -31,12 +32,14 @@ async function run() {
     userFindFirst: prisma.user.findFirst,
     userCreate: prisma.user.create,
     transaction: prisma.$transaction,
+    platoonFindUnique: prisma.platoon.findUnique,
   };
   let userCreateCalls = 0;
   let lastCreatedUserData: any = null;
   const consumedProofIds: string[] = [];
   let templateCreateCalls = 0;
   let duplicateMode = false;
+  (prisma.platoon as any).findUnique = async ({ where }: any) => where.name === 'Alpha' ? { name: 'Alpha' } : null;
   const now = new Date();
   const proofs: Record<string, any> = {
     'email-proof-fixture': { id: 'email-proof-fixture', purpose: 'REGISTRATION_EMAIL', destination: 'optional-bio-001@aitpune.test', verifiedAt: now, proofExpiresAt: new Date(now.getTime() + 60_000), consumedAt: null },
@@ -68,6 +71,8 @@ async function run() {
     assert.strictEqual(absentResponse.body.biometricEnrolled, false);
     assert.strictEqual(lastCreatedUserData.mobileVerified, false, 'A valid mobile is stored without mobile OTP verification.');
     assert.strictEqual(lastCreatedUserData.emailVerified, true);
+    assert.strictEqual(lastCreatedUserData.platoonName, '', 'Applicant preference is not treated as official assignment.');
+    assert.strictEqual(lastCreatedUserData.requestedPlatoonName, 'Alpha');
     assert.deepStrictEqual(consumedProofIds, ['email-proof-fixture'], 'Only the verified email proof is consumed.');
 
     // Explicit refusal is also valid. Legacy biometric fields are ignored and never persisted.
@@ -78,6 +83,7 @@ async function run() {
       biometricConsent: false,
       faceDescriptor: new Array(128).fill(0.25),
       qualityScore: 0.99,
+      requestedPlatoonName: 'Alpha',
     }) as any, refusedResponse as any);
     assert.strictEqual(refusedResponse.statusCode, 201);
     assert.strictEqual(refusedResponse.body.success, true);
@@ -106,6 +112,10 @@ async function run() {
     assert.strictEqual(invalidProofResponse.body.message, 'Email verification is required before submitting the application.');
     assert.strictEqual(userCreateCalls, 2);
 
+    const unknownPlatoonResponse = createResponse();
+    await register(createRequest({ requestedPlatoonName: 'Invented Platoon' }) as any, unknownPlatoonResponse as any);
+    assert.strictEqual(unknownPlatoonResponse.statusCode, 400, 'Applicants cannot create or assign an unconfigured platoon.');
+
     duplicateMode = true;
     const duplicateResponse = createResponse();
     await register(createRequest() as any, duplicateResponse as any);
@@ -124,6 +134,7 @@ async function run() {
     (prisma.user as any).findFirst = originals.userFindFirst;
     (prisma.user as any).create = originals.userCreate;
     (prisma as any).$transaction = originals.transaction;
+    (prisma.platoon as any).findUnique = originals.platoonFindUnique;
   }
 }
 

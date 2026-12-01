@@ -50,3 +50,16 @@ export function nccCalendarDayBounds(value: Date | string): { start: Date; end: 
   const start = normalizeNccDateOnly(value);
   return { start, end: new Date(start.getTime() + 24 * 60 * 60 * 1000 - 1) };
 }
+
+/**
+ * Bounds for legacy session timestamps stored as UTC wall-clock values in the
+ * Prisma DateTime column. The partial unique index interprets those values as
+ * UTC before mapping to Asia/Kolkata, so its calendar day begins at 18:30Z on
+ * the previous UTC date.
+ */
+export function nccCalendarTimestampBounds(value: Date | string): { start: Date; end: Date } {
+  const calendarDate = normalizeNccDateOnly(value);
+  const istOffsetMs = 330 * 60 * 1000;
+  const start = new Date(calendarDate.getTime() - istOffsetMs);
+  return { start, end: new Date(start.getTime() + 24 * 60 * 60 * 1000 - 1) };
+}

@@ -1,6 +1,16 @@
 import { Request, Response } from 'express';
 import { prisma } from '../db';
 
+export const getPublicPlatoons = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const platoons = await prisma.platoon.findMany({ orderBy: { name: 'asc' }, select: { name: true } });
+    res.json({ success: true, platoons: platoons.map(({ name }) => name) });
+  } catch (error) {
+    console.error('getPublicPlatoons error:', error);
+    res.status(500).json({ success: false, message: 'Unable to load current platoon options.' });
+  }
+};
+
 export const getPublicStats = async (_req: Request, res: Response): Promise<void> => {
   try {
     // Strictly real database queries - no fake production hardcoded strength
