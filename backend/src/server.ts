@@ -1,5 +1,4 @@
 import express, { Request, Response, NextFunction } from 'express';
-import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import publicRoutes from './routes/public.routes';
@@ -37,6 +36,7 @@ import {
   stopAttendanceNotificationWorker,
 } from './services/attendanceNotification.service';
 import { validateBiometricProviderStartup } from './biometrics/providerStartupPolicy';
+import { createCorsMiddleware } from './corsPolicy';
 
 // Run before app.listen: invalid provider settings must stop startup. An absent
 // provider configuration preserves the existing disabled biometric behavior.
@@ -56,27 +56,7 @@ console.info(`[OTP DELIVERY] SMS providers configured: ${[
 // Security & Middleware
 app.use(helmet());
 
-const configuredOrigins = process.env.CORS_ORIGIN
-  ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim())
-  : [
-      'http://localhost:3000',
-      'http://127.0.0.1:3000',
-      'https://ncc-aitpune.netlify.app',
-    ];
-
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. mobile apps, curl, server-to-server)
-      if (!origin) return callback(null, true);
-      if (configuredOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-      return callback(new Error(`CORS blocked for origin: ${origin}`));
-    },
-    credentials: true,
-  })
-);
+app.use(createCorsMiddleware(process.env.CORS_ORIGIN));
 app.use(cookieParser());
 app.use(express.json());
 
