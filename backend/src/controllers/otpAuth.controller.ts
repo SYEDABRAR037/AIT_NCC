@@ -263,12 +263,27 @@ export const verifyLoginOtp = async (req: Request, res: Response): Promise<void>
       res.status(400).json({ success: false, message: 'This login code has expired. Sign in again.' });
       return;
     }
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) { res.status(503).json({ success: false, message: 'Login is temporarily unavailable.' }); return; }
     if (challenge.attemptCount >= 5) { res.status(429).json({ success: false, message: 'Too many incorrect attempts. Sign in again to request a new code.' }); return; }
     const valid = verifyChallengeCode(challenge, String(req.body.otp || ''));
     if (!valid) { await prisma.otpChallenge.updateMany({ where: { id, attemptCount: { lt: 5 }, consumedAt: null }, data: { attemptCount: { increment: 1 } } }); res.status(400).json({ success: false, message: 'The code is incorrect.' }); return; }
     const user = challenge.user;
+    if (user.role === 'CADET' && user.status !== 'ACTIVE') {
+      await prisma.$transaction(async (tx) => {
+        const consumed = await tx.otpChallenge.updateMany({ where: { id, attemptCount: { lt: 5 }, consumedAt: null, otpHash: challenge.otpHash, expiresAt: { gt: new Date() } }, data: { otpHash: null, consumedAt: new Date() } });
+        if (consumed.count !== 1) throw new Error('LOGIN_OTP_ALREADY_CONSUMED');
+        await tx.auditLog.create({ data: { actorId: user.id, actorName: user.fullName, action: 'AUTH_APPLICATION_STATUS_VIEWED', targetType: 'CADET_APPLICATION', targetId: user.id } });
+      });
+      res.json({
+        success: true,
+        applicationStatusOnly: true,
+        message: 'Identity verified. This view is limited to your NCC application status; full portal access starts after final approval.',
+        applicationStatus: { status: user.status },
+        user: { role: user.role, status: user.status },
+      });
+      return;
+    }
+    const jwtSecret = process.env.JWT_SECRET;
+    if (!jwtSecret) { res.status(503).json({ success: false, message: 'Login is temporarily unavailable.' }); return; }
     const sessionDurationMs = challenge.rememberMe ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
     const expiresAt = new Date(Date.now() + sessionDurationMs);
     const session = await prisma.$transaction(async (tx) => {

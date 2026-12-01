@@ -2,11 +2,10 @@ import { prisma } from '../db';
 
 export const resolvePlatoonSeniorScope = async (
   userId: string,
-  homePlatoon?: string | null,
+  _homePlatoon?: string | null,
   db: Pick<typeof prisma, 'platoonSeniorAssignment'> = prisma,
 ): Promise<string[]> => {
   const platoons = new Set<string>();
-  if (homePlatoon) platoons.add(homePlatoon);
 
   const assignments = await db.platoonSeniorAssignment.findMany({
     where: { platoonSeniorId: userId },
@@ -15,8 +14,6 @@ export const resolvePlatoonSeniorScope = async (
   for (const assignment of assignments) {
     if (assignment.platoon.name) platoons.add(assignment.platoon.name);
   }
-
-  if (platoons.size === 0) platoons.add('Senior Division');
   return [...platoons];
 };
 

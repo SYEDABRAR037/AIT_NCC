@@ -41,6 +41,7 @@ model User {
   year               String
   branch             String
   platoonName        String        @default("Alpha")
+  requestedPlatoonName String?
   battalion          String        @default("2 Maharashtra Battalion NCC, Pune")
   company            String        @default("Bravo Company")
   group              String        @default("Pune Group HQ")

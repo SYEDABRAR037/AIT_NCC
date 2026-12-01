@@ -14,7 +14,9 @@ export const reviewerCanAccessCadet = ({
   authorizedPlatoons,
 }: ReviewerScopeTarget): boolean => {
   if (role === 'ADMIN_ANO') return true;
-  if (role === 'SENIOR') return seniorAssignments.includes(cadetId);
+  if (role === 'SENIOR') {
+    return seniorAssignments.includes(cadetId) || Boolean(cadetPlatoon && authorizedPlatoons.includes(cadetPlatoon));
+  }
   if (role === 'PLATOON_SENIOR') return Boolean(cadetPlatoon && authorizedPlatoons.includes(cadetPlatoon));
   return false;
 };

@@ -140,20 +140,34 @@ async function run(): Promise<void> {
       user: { id: 'drill-alpha', role: 'DRILL_INSTRUCTOR', platoonName: 'Alpha' },
     } as any, drillAssignedSession as any);
     assert.strictEqual(drillAssignedSession.statusCode, 200, 'Drill Instructor may access a session targeting the currently assigned platoon');
-    assert.deepStrictEqual(lastSessionQuery, { id: 'session-alpha', targetPlatoon: { in: ['Alpha'] } });
+    assert.deepStrictEqual(lastSessionQuery, {
+      id: 'session-alpha',
+      OR: [
+        { targetPlatoon: { in: ['Alpha'] } },
+        { targetPlatoon: { in: ['All Cadets', 'Unit Contingent', 'Senior Division', 'Senior Wing'] } },
+      ],
+    });
     assert.deepStrictEqual(drillAssignedSession.body.notifications.map((item: any) => item.cadetId), ['cadet-alpha']);
 
     lastLedgerQuery = undefined;
-    for (const id of ['session-unit-history', 'session-owner-outside']) {
+    for (const id of ['session-unit-history', 'session-unit-empty']) {
       const drillDenied = response();
       await getSessionNotificationsLedger({
         params: { sessionId: id },
         user: { id: 'drill-alpha', role: 'DRILL_INSTRUCTOR', platoonName: 'Alpha' },
       } as any, drillDenied as any);
-      assert.strictEqual(drillDenied.statusCode, 404, 'Drill Instructor access requires the current assigned target platoon');
-      assert.strictEqual(lastLedgerQuery, undefined, 'denied Drill Instructor request must not fetch notification rows');
+      assert.strictEqual(drillDenied.statusCode, 200, 'assigned Drill Instructor can access the shared unit session in their roster scope');
+      assert.deepStrictEqual(drillDenied.body.notifications.map((item: any) => item.cadetId), id === 'session-unit-history' ? ['cadet-alpha'] : []);
+      assert(!JSON.stringify(drillDenied.body).includes('private-unit-bravo-provider'));
       lastLedgerQuery = undefined;
     }
+    const drillDenied = response();
+    await getSessionNotificationsLedger({
+      params: { sessionId: 'session-owner-outside' },
+      user: { id: 'drill-alpha', role: 'DRILL_INSTRUCTOR', platoonName: 'Alpha' },
+    } as any, drillDenied as any);
+    assert.strictEqual(drillDenied.statusCode, 404, 'assignment does not reveal a session outside the assigned target or shared unit scope');
+    assert.strictEqual(lastLedgerQuery, undefined, 'denied Drill Instructor request must not fetch notification rows');
     lastLedgerQuery = undefined;
     drillAssignmentActive = false;
     const drillRevoked = response();
@@ -165,16 +179,22 @@ async function run(): Promise<void> {
     assert.strictEqual(lastLedgerQuery, undefined);
     console.log('[PASS] Drill Instructor detail access matches assigned-target session-list scope and revocation is immediate.');
 
-    for (const id of ['session-unit-empty', 'session-owner-outside']) {
-      const denied = response();
+    const emptySharedSession = response();
+    await getSessionNotificationsLedger({
+      params: { sessionId: 'session-unit-empty' },
+      user: { id: 'senior-alpha', role: 'SENIOR', platoonName: 'Alpha' },
+    } as any, emptySharedSession as any);
+    assert.strictEqual(emptySharedSession.statusCode, 200, 'authorized second operator can see a shared unit session before attendance exists');
+    assert.deepStrictEqual(emptySharedSession.body.notifications, []);
+
+    lastLedgerQuery = undefined;
+    const ownerOutside = response();
       await getSessionNotificationsLedger({
-        params: { sessionId: id },
+        params: { sessionId: 'session-owner-outside' },
         user: { id: 'senior-alpha', role: 'SENIOR', platoonName: 'Alpha' },
-      } as any, denied as any);
-      assert.strictEqual(denied.statusCode, 404, `${id} must not be visible through ownership or Unit Contingent target alone`);
-      assert.strictEqual(lastLedgerQuery, undefined, 'denied session must not trigger ledger retrieval');
-      lastLedgerQuery = undefined;
-    }
+      } as any, ownerOutside as any);
+    assert.strictEqual(ownerOutside.statusCode, 404, 'session ownership does not bypass current assignment scope');
+    assert.strictEqual(lastLedgerQuery, undefined, 'denied session must not trigger ledger retrieval');
     console.log('[PASS] Session ownership and Unit Contingent target alone do not bypass current assignment scope.');
 
     const adminResponse = response();

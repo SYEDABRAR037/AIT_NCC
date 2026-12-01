@@ -20,7 +20,7 @@ interface AuthContextType {
   token: string | null;
   isLoading: boolean;
   login: (identifier: string, password: string, rememberMe?: boolean) => Promise<{ success: boolean; otpRequired?: boolean; challengeId?: string; destination?: string; expiresAt?: string; serverNow?: string; message?: string; status?: string; user?: UserProfile }>;
-  verifyLoginOtp: (challengeId: string, otp: string, rememberMe?: boolean) => Promise<{ success: boolean; message?: string; user?: UserProfile }>;
+  verifyLoginOtp: (challengeId: string, otp: string, rememberMe?: boolean) => Promise<{ success: boolean; message?: string; user?: UserProfile; applicationStatusOnly?: boolean; applicationStatus?: { status: string } }>;
   requestRegistrationOtp: (channel: 'email' | 'mobile', destination: string, name: string) => Promise<any>;
   verifyRegistrationOtp: (channel: 'email' | 'mobile', challengeId: string, otp: string) => Promise<any>;
   resendAuthOtp: (challengeId: string, name?: string) => Promise<any>;
@@ -139,6 +139,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await fetch(`${getApiBaseUrl()}/api/auth/login/verify-otp`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challengeId, otp }) });
       const data = await res.json();
       if (!res.ok || !data.success) return { success: false, message: data.message || 'Code verification failed.' };
+      if (data.applicationStatusOnly) {
+        return { success: true, message: data.message, applicationStatusOnly: true, applicationStatus: data.applicationStatus, user: data.user };
+      }
       storeCredentials(data, rememberMe);
       return { success: true, message: data.message, user: data.user };
     } catch { return { success: false, message: 'Authentication service is unavailable.' }; }

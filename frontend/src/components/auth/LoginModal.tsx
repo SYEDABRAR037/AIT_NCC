@@ -19,6 +19,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
   const [rememberMe, setRememberMe] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [accountStatus, setAccountStatus] = useState<string | null>(null);
+  const [applicationStatus, setApplicationStatus] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
   const [loginOtp, setLoginOtp] = useState<{ id: string; destination: string; expiresAt: string; serverNow: string } | null>(null);
@@ -30,6 +31,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
     if (isOpen) {
       setErrorMsg(null);
       setAccountStatus(null);
+      setApplicationStatus(null);
       setLoginOtp(null);
     }
   }, [isOpen, onClose]);
@@ -77,6 +79,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
     try {
       const result = await verifyLoginOtp(loginOtp.id, otp, rememberMe);
       if (!result.success || !result.user) { setErrorMsg(result.message || 'Code verification failed.'); return; }
+      if (result.applicationStatusOnly) {
+        setApplicationStatus(result.applicationStatus?.status || result.user.status);
+        setLoginOtp(null);
+        return;
+      }
       onLoginSuccess(result.user.role); onClose();
     } finally { setSubmitting(false); }
   };
@@ -182,7 +189,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
             </div>
           )}
 
-          {loginOtp ? (
+          {applicationStatus ? (
+            <div role="status" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+              <h4 style={{ margin: 0, color: 'var(--navy-primary)' }}>NCC application status</h4>
+              <p style={{ margin: 0 }}>Your application is <strong>{applicationStatus.replace(/_/g, ' ')}</strong>.</p>
+              <p style={{ margin: 0, color: 'var(--navy-text-muted)', fontSize: '0.88rem' }}>This identity-verified view does not create a portal session. Full account access is available only after ANO/Admin final approval.</p>
+              <button type="button" className="btn-secondary" onClick={onClose}>Close</button>
+            </div>
+          ) : loginOtp ? (
             <div>
               <OTPVerification key={`${loginOtp.id}-${loginOtp.expiresAt}`} destination={loginOtp.destination} heading="Verify your identity" instruction={`Enter the 6-digit code sent to ${loginOtp.destination}.`} expiresInSeconds={otpSeconds} verifyDisabled={otpSeconds <= 0} onVerify={handleLoginOtp} onResend={resendLoginOtp} loading={submitting} error={errorMsg} cooldown={otpCooldown} />
             </div>

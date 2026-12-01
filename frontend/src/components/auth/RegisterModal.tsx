@@ -3,6 +3,7 @@ import { X, UserPlus, Shield, Camera, AlertCircle, CheckCircle2 } from 'lucide-r
 import { useAuth } from '../../context/AuthContext';
 import { useAccessibleDialog } from '../../hooks/useAccessibleDialog';
 import { OTPVerification } from '../common/OTPVerification';
+import { getApiBaseUrl } from '../../utils/api';
 import {
   compressRegistrationPhoto,
   createRegistrationPayload,
@@ -24,6 +25,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     phone: '',
     year: 'FE (1st Year)',
     branch: 'Computer Engineering',
+    requestedPlatoonName: '',
     enrollmentDetails: '',
     dateOfJoining: new Date().toISOString().split('T')[0],
     password: '',
@@ -41,6 +43,9 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
   const [submitting, setSubmitting] = useState(false);
   const [emailProofId, setEmailProofId] = useState('');
   const [verifiedEmail, setVerifiedEmail] = useState(false);
+  const [availablePlatoons, setAvailablePlatoons] = useState<string[]>([]);
+  const [platoonsLoading, setPlatoonsLoading] = useState(false);
+  const [platoonsError, setPlatoonsError] = useState('');
   const [activeOtp, setActiveOtp] = useState<{ channel: 'email'; id: string; destination: string; expiresAt: string; serverNow: string } | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpLoading, setOtpLoading] = useState(false);
@@ -56,6 +61,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
       phone: '',
       year: 'FE (1st Year)',
       branch: 'Computer Engineering',
+      requestedPlatoonName: '',
       enrollmentDetails: '',
       dateOfJoining: new Date().toISOString().split('T')[0],
       password: '',
@@ -96,6 +102,28 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     const cooldownTimer = window.setInterval(() => setOtpCooldown((seconds) => Math.max(0, seconds - 1)), 1000);
     return () => { window.clearInterval(timer); window.clearInterval(cooldownTimer); };
   }, [activeOtp?.expiresAt, activeOtp?.serverNow]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setPlatoonsLoading(true);
+    setPlatoonsError('');
+    fetch(`${getApiBaseUrl()}/api/public/platoons`, { headers: { Accept: 'application/json' } })
+      .then(async (response) => {
+        const contentType = response.headers.get('content-type') || '';
+        if (!response.ok || !contentType.includes('application/json')) throw new Error('Unable to load current platoon options.');
+        return response.json();
+      })
+      .then((data) => {
+        if (!active) return;
+        const platoons = Array.isArray(data?.platoons) ? data.platoons.filter((name: unknown) => typeof name === 'string' && name.trim()) : [];
+        setAvailablePlatoons(platoons);
+        if (!platoons.length) setPlatoonsError('No platoons are configured. NCC administration must configure a platoon before registration can be routed.');
+      })
+      .catch(() => { if (active) setPlatoonsError('Unable to load configured platoons. Try again later or contact NCC administration.'); })
+      .finally(() => { if (active) setPlatoonsLoading(false); });
+    return () => { active = false; };
+  }, [isOpen]);
 
   // All hooks above — early return safe here (Rules of Hooks satisfied)
   if (!isOpen) return null;
@@ -180,6 +208,10 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
 
     if (!verifiedEmail || !emailProofId) {
       setErrorMsg('Verify your email before submitting.');
+      return;
+    }
+    if (!formData.requestedPlatoonName) {
+      setErrorMsg('Choose a requested platoon so the application can be routed to its authorized initial review panel.');
       return;
     }
     if (photoError) {
@@ -298,7 +330,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 </strong>
                 <span>{successMsg}</span>
                 <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: 'var(--color-success)' }}>
-                  Your account status is currently <strong>UNDER_REVIEW</strong>. After approval by either your Senior or Platoon Senior, Admin/ANO will complete the final review.
+                  Your account status is currently <strong>UNDER_REVIEW</strong>. A Senior Cadet or Platoon Senior may recommend a decision; ANO/Admin makes the final enrollment decision.
                 </div>
               </div>
             </div>
@@ -468,6 +500,25 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
 
             {/* Academic & Branch Allocation */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-platoon-request">
+                  REQUESTED PLATOON *
+                </label>
+                <select
+                  id="register-platoon-request"
+                  name="requestedPlatoonName"
+                  required
+                  value={formData.requestedPlatoonName}
+                  onChange={handleChange}
+                  disabled={platoonsLoading || availablePlatoons.length === 0}
+                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                >
+                  <option value="">{platoonsLoading ? 'Loading configured platoons…' : 'Select a requested platoon'}</option>
+                  {availablePlatoons.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+                <small style={{ color: 'var(--navy-text-muted)' }}>This is a routing preference only. ANO/Admin assigns the official platoon at final approval.</small>
+                {platoonsError && <p role="alert" style={{ color: 'var(--color-error)', fontSize: '0.78rem' }}>{platoonsError}</p>}
+              </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-7">
                   ACADEMIC YEAR *

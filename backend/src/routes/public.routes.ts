@@ -5,6 +5,7 @@ import {
   getPublicEvents,
   getPublicAchievements,
   getPublicCamps,
+  getPublicPlatoons,
 } from '../controllers/public.controller';
 import {
   listPublicGallery,
@@ -14,6 +15,8 @@ import {
 } from '../controllers/media.controller';
 
 const router = Router();
+
+router.get('/platoons', getPublicPlatoons);
 
 router.get('/stats', getPublicStats);
 router.get('/notices', getPublicNotices);

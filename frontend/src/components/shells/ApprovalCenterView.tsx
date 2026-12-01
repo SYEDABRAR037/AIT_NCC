@@ -48,19 +48,24 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
   } | null>(null);
   const [remarks, setRemarks] = useState('');
   const [designatedSeniorId, setDesignatedSeniorId] = useState('');
+  const [assignedPlatoonName, setAssignedPlatoonName] = useState('');
   const [availableSeniors, setAvailableSeniors] = useState<any[]>([]);
+  const [availablePlatoons, setAvailablePlatoons] = useState<string[]>([]);
   const [processing, setProcessing] = useState(false);
 
   const fetchAllData = async () => {
     setLoading(true);
     try {
-      const [regRes, leaveRes, reqRes, usersRes] = await Promise.all([
+      const [regRes, leaveRes, reqRes, usersRes, platoonsRes] = await Promise.all([
         safeApiFetch('/api/reviews/pending').then((r) => r.data).catch(() => ({ applications: [] })),
         safeApiFetch('/api/leave/pending').then((r) => r.data).catch(() => ({ leaves: [] })),
         safeApiFetch('/api/requests/officer').then((r) => r.data).catch(() => ({ requests: [] })),
         role === 'ADMIN_ANO'
           ? safeApiFetch('/api/admin/users').then((r) => r.data).catch(() => ({ users: [] }))
           : Promise.resolve({ users: [] }),
+        role === 'ADMIN_ANO'
+          ? safeApiFetch('/api/admin/platoons').then((r) => r.data).catch(() => ({ platoons: [] }))
+          : Promise.resolve({ platoons: [] }),
       ]);
 
       const pendingRegs = regRes?.applications || regRes?.users || [];
@@ -69,9 +74,12 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
       setRequests(reqRes?.requests || []);
       if (usersRes?.users) {
         setAvailableSeniors(
-          usersRes.users.filter((u: any) => u.role === 'SENIOR' || u.role === 'PLATOON_SENIOR')
+          usersRes.users.filter((u: any) => u.role === 'SENIOR')
         );
       }
+      setAvailablePlatoons(Array.isArray(platoonsRes?.platoons)
+        ? platoonsRes.platoons.map((platoon: any) => typeof platoon === 'string' ? platoon : platoon?.name).filter(Boolean)
+        : []);
     } catch (err) {
       console.error('Error fetching approval desk data:', err);
     } finally {
@@ -96,6 +104,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
             action: actionModal.action,
             remarks,
             seniorId: designatedSeniorId || undefined,
+            ...(role === 'ADMIN_ANO' && actionModal.action === 'APPROVE' ? { platoonName: assignedPlatoonName } : {}),
           }),
         });
 
@@ -134,6 +143,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
       setActionModal(null);
       setRemarks('');
       setDesignatedSeniorId('');
+      setAssignedPlatoonName('');
       if (viewCadetDossier && viewCadetDossier.id === actionModal.item.id) {
         setViewCadetDossier(null);
       }
@@ -292,7 +302,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                         <span className="badge-institutional" style={{ background: 'var(--color-warning-soft)', color: 'var(--color-primary)' }}>
                           {hasPlatoonReviewed ? 'PLATOON SENIOR REVIEWED' : hasSeniorReviewed ? 'SENIOR REVIEWED' : (cadet.status || 'UNDER_REVIEW')}
                         </span>
-                        <span className="badge-institutional">{cadet.platoon || cadet.platoonName || 'Platoon'}</span>
+                        <span className="badge-institutional">Requested: {cadet.requestedPlatoonName || cadet.platoonName || 'Unassigned'}</span>
                         {cadet.biometricTemplate ? (
                           <span className="badge-institutional" style={{ background: 'var(--color-success-soft)', color: 'var(--color-success)' }}>
                             ✓ Biometrics Ready
@@ -321,13 +331,14 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                       {isAnoOfficer ? (
                         <>
                           <button
-                            onClick={() =>
+                            onClick={() => {
+                              setAssignedPlatoonName(cadet.requestedPlatoonName || '');
                               setActionModal({
                                 type: 'registration',
                                 item: cadet,
                                 action: 'APPROVE',
-                              })
-                            }
+                              });
+                            }}
                             className="btn-primary btn-sm"
                           >
                             Sanction &amp; Commission (ACTIVE)
@@ -388,7 +399,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                               className="btn-secondary btn-sm"
                               style={{ color: 'var(--color-error)', borderColor: 'var(--color-error-border)' }}
                             >
-                              Reject
+                              Recommend rejection to ANO/Admin
                             </button>
                           </>
                         )
@@ -419,7 +430,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                               }
                               className="btn-primary btn-sm"
                             >
-                              Approve &amp; send to Admin/ANO
+                              Recommend acceptance to ANO/Admin
                             </button>
                             <button
                               onClick={() => setActionModal({ type: 'registration', item: cadet, action: 'RETURN' })}
@@ -433,7 +444,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                               className="btn-secondary btn-sm"
                               style={{ color: 'var(--color-error)', borderColor: 'var(--color-error-border)' }}
                             >
-                              Reject
+                              Recommend rejection to ANO/Admin
                             </button>
                           </>
                         )
@@ -591,7 +602,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                           className="btn-secondary btn-sm"
                           style={{ color: 'var(--color-error)', borderColor: 'var(--color-error-border)' }}
                         >
-                          Reject
+                              Recommend rejection to ANO/Admin
                         </button>
                       </div>
                     )}
@@ -791,29 +802,36 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
               </div>
 
               {actionModal.type === 'registration' && actionModal.action === 'APPROVE' && role === 'ADMIN_ANO' && (
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>
-                    ASSIGN SENIOR CADET MENTOR (OPTIONAL)
-                  </label>
-                  <select
-                    value={designatedSeniorId}
-                    onChange={(e) => setDesignatedSeniorId(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '0.6rem',
-                      borderRadius: '4px',
-                      border: '1px solid var(--navy-border)',
-                      fontSize: '0.85rem',
-                      fontFamily: 'inherit',
-                    }}
-                  >
-                    <option value="">Auto-Assign (from Senior Endorsement, or leave pending)</option>
-                    {availableSeniors.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.fullName} ({s.regimentalNumber}) — {s.role}
-                      </option>
-                    ))}
-                  </select>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                  <div>
+                    <label htmlFor="ano-final-platoon" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>
+                      OFFICIAL PLATOON ASSIGNMENT *
+                    </label>
+                    <select
+                      id="ano-final-platoon"
+                      required
+                      value={assignedPlatoonName}
+                      onChange={(e) => setAssignedPlatoonName(e.target.value)}
+                      style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--navy-border)', fontSize: '0.85rem', fontFamily: 'inherit' }}
+                    >
+                      <option value="">Select official platoon assignment</option>
+                      {availablePlatoons.map((name) => <option key={name} value={name}>{name}{name === actionModal.item.requestedPlatoonName ? ' (requested)' : ''}</option>)}
+                    </select>
+                    <small>The applicant’s choice is only a preference. This assignment activates their official cadet profile.</small>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>
+                      ASSIGN SENIOR CADET MENTOR (OPTIONAL)
+                    </label>
+                    <select
+                      value={designatedSeniorId}
+                      onChange={(e) => setDesignatedSeniorId(e.target.value)}
+                      style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--navy-border)', fontSize: '0.85rem', fontFamily: 'inherit' }}
+                    >
+                      <option value="">Auto-Assign from Senior recommendation, or leave unassigned</option>
+                      {availableSeniors.map((s) => <option key={s.id} value={s.id}>{s.fullName} ({s.regimentalNumber})</option>)}
+                    </select>
+                  </div>
                 </div>
               )}
 
@@ -827,7 +845,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={processing}
+                  disabled={processing || (actionModal.type === 'registration' && actionModal.action === 'APPROVE' && role === 'ADMIN_ANO' && !assignedPlatoonName)}
                   className="btn-primary btn-sm"
                 >
                   {processing ? 'Processing...' : 'Confirm & Sanction'}
@@ -948,7 +966,9 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                       {viewCadetDossier.status}
                     </span>
                     <span className="badge-institutional">
-                      {viewCadetDossier.platoonName || viewCadetDossier.platoon || 'Platoon'}
+                      {viewCadetDossier.requestedPlatoonName
+                        ? `Requested ${viewCadetDossier.requestedPlatoonName} · Official assignment pending`
+                        : viewCadetDossier.platoonName || viewCadetDossier.platoon || 'Official assignment pending'}
                     </span>
                   </div>
                   <div style={{ fontSize: '0.85rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>

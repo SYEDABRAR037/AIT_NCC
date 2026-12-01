@@ -7,6 +7,7 @@ import {
   getPublicEvents,
   getPublicAchievements,
   getPublicCamps,
+  getPublicPlatoons,
 } from '../controllers/public.controller';
 import {
   listPublicGallery,
@@ -72,6 +73,7 @@ async function runPublicRoutesTestSuite() {
   const origUserCount = prisma.user.count;
   const origUserFindMany = prisma.user.findMany;
   const origPlatoonCount = prisma.platoon.count;
+  const origPlatoonFindMany = prisma.platoon.findMany;
   const origEventCount = prisma.event.count;
   const origEventFindMany = prisma.event.findMany;
   const origCampCount = prisma.camp.count;
@@ -83,6 +85,17 @@ async function runPublicRoutesTestSuite() {
   const origRankHolderFindMany = prisma.rankHolder.findMany;
 
   try {
+    try {
+      (prisma.platoon as any).findMany = async () => [{ name: 'Alpha' }, { name: 'Bravo' }];
+      const { req, res } = createMockContext();
+      await getPublicPlatoons(req, res);
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(res.body?.platoons, ['Alpha', 'Bravo']);
+      record('Public Test: registration receives only configured platoon names', true);
+    } catch (err: any) {
+      record('Public Test: configured platoon options', false, err.message);
+    }
+
     // ------------------------------------------------------------------------
     // Test 1: getPublicStats calculates real DB stats including battalions & companies
     // ------------------------------------------------------------------------
@@ -255,6 +268,7 @@ async function runPublicRoutesTestSuite() {
     (prisma.user as any).count = origUserCount;
     (prisma.user as any).findMany = origUserFindMany;
     (prisma.platoon as any).count = origPlatoonCount;
+    (prisma.platoon as any).findMany = origPlatoonFindMany;
     (prisma.event as any).count = origEventCount;
     (prisma.event as any).findMany = origEventFindMany;
     (prisma.camp as any).count = origCampCount;

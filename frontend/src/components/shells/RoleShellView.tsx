@@ -169,7 +169,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     timing: '0600 - 0730 hrs',
     location: 'AIT Central Parade Grounds',
     focus: 'Squad drill, cadence alignment, and rifle drill',
-    targetPlatoon: 'All Cadets',
+    targetPlatoon: 'Unit Contingent',
     notes: '',
     date: nccDateInputValue(),
   });
@@ -618,7 +618,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
           timing: '0600 - 0730 hrs',
           location: 'AIT Central Parade Grounds',
           focus: 'Squad drill, cadence alignment, and rifle drill',
-          targetPlatoon: 'All Cadets',
+          targetPlatoon: 'Unit Contingent',
           notes: '',
           date: nccDateInputValue(),
         });
@@ -5195,19 +5195,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                 </div>
               </div>
 
-              <div className="grid-2">
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>TARGET MUSTER</label>
-                  <select
-                    value={attendanceForm.targetPlatoon}
-                    onChange={(e) => setAttendanceForm((current) => ({ ...current, targetPlatoon: e.target.value }))}
-                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
-                  >
-                    <option value="All Cadets">Entire Unit Muster (All Cadets)</option>
-                    <option value="Senior Division">Senior Division (SD)</option>
-                    <option value="Senior Wing">Senior Wing (SW)</option>
-                  </select>
-                </div>
+              <div>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>LOCATION *</label>
                   <input
@@ -5218,6 +5206,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
                   />
                 </div>
+                <small>One unit session is shared by authorized Senior Cadet and Platoon Senior operators. Each operator sees only cadets in their current assignment scope.</small>
               </div>
 
               <div>
