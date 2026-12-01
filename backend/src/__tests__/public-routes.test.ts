@@ -1,5 +1,6 @@
 import './test-isolation-guard';
 import assert from 'assert';
+import express from 'express';
 import { prisma } from '../db';
 import {
   getPublicStats,
@@ -7,7 +8,9 @@ import {
   getPublicEvents,
   getPublicAchievements,
   getPublicCamps,
+  getPublicPlatoons,
 } from '../controllers/public.controller';
+import publicRoutes from '../routes/public.routes';
 import {
   listPublicGallery,
   listPublicRankHolders,
@@ -72,6 +75,7 @@ async function runPublicRoutesTestSuite() {
   const origUserCount = prisma.user.count;
   const origUserFindMany = prisma.user.findMany;
   const origPlatoonCount = prisma.platoon.count;
+  const origPlatoonFindMany = prisma.platoon.findMany;
   const origEventCount = prisma.event.count;
   const origEventFindMany = prisma.event.findMany;
   const origCampCount = prisma.camp.count;
@@ -83,6 +87,66 @@ async function runPublicRoutesTestSuite() {
   const origRankHolderFindMany = prisma.rankHolder.findMany;
 
   try {
+    // Public registration contract: only configured names, sorted and unauthenticated.
+    try {
+      const expectedNames = ['Alpha', 'Bravo', 'Senior Division'];
+      (prisma.platoon as any).findMany = async (args: any) => {
+        assert.deepStrictEqual(args, { orderBy: { name: 'asc' }, select: { name: true } });
+        return [{ name: 'Senior Division' }, { name: 'Alpha' }, { name: 'Bravo' }];
+      };
+
+      const route = (publicRoutes as any).stack.find((layer: any) => layer.route?.path === '/platoons');
+      assert(route, 'Public router must define /platoons');
+      assert(route.route.methods.get, 'Platoons route must accept GET');
+      assert.strictEqual(route.route.stack.length, 1, 'Public platoons route must not require authentication middleware');
+
+      const { req, res } = createMockContext();
+      await getPublicPlatoons(req, res);
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(res.body, { success: true, platoons: expectedNames });
+
+      const app = express();
+      app.use('/api/public', publicRoutes);
+      const server: any = await new Promise((resolve) => {
+        const listeningServer = app.listen(0, '127.0.0.1', () => resolve(listeningServer));
+      });
+      try {
+        const address = server.address();
+        const response = await fetch(`http://127.0.0.1:${address.port}/api/public/platoons`);
+        assert.strictEqual(response.status, 200);
+        assert.match(response.headers.get('content-type') || '', /application\/json/i);
+        assert.deepStrictEqual(await response.json(), { success: true, platoons: expectedNames });
+      } finally {
+        await new Promise<void>((resolve, reject) => server.close((error: Error | undefined) => error ? reject(error) : resolve()));
+      }
+      record('Public platoons: unauthenticated route returns sorted names and exact response', true);
+    } catch (err: any) {
+      record('Public platoons: unauthenticated sorted response', false, err.message);
+    }
+
+    try {
+      (prisma.platoon as any).findMany = async () => [];
+      const { req, res } = createMockContext();
+      await getPublicPlatoons(req, res);
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(res.body, { success: true, platoons: [] });
+      record('Public platoons: empty configured list is valid', true);
+    } catch (err: any) {
+      record('Public platoons: empty list', false, err.message);
+    }
+
+    try {
+      (prisma.platoon as any).findMany = async () => { throw new Error('simulated database failure'); };
+      const { req, res } = createMockContext();
+      await getPublicPlatoons(req, res);
+      assert.strictEqual(res.statusCode, 500);
+      assert.deepStrictEqual(res.body, { success: false, message: 'Unable to load current platoon options.' });
+      assert(!JSON.stringify(res.body).includes('simulated database failure'));
+      record('Public platoons: database failure returns generic JSON', true);
+    } catch (err: any) {
+      record('Public platoons: database failure', false, err.message);
+    }
+
     // ------------------------------------------------------------------------
     // Test 1: getPublicStats calculates real DB stats including battalions & companies
     // ------------------------------------------------------------------------
@@ -255,6 +319,7 @@ async function runPublicRoutesTestSuite() {
     (prisma.user as any).count = origUserCount;
     (prisma.user as any).findMany = origUserFindMany;
     (prisma.platoon as any).count = origPlatoonCount;
+    (prisma.platoon as any).findMany = origPlatoonFindMany;
     (prisma.event as any).count = origEventCount;
     (prisma.event as any).findMany = origEventFindMany;
     (prisma.camp as any).count = origCampCount;

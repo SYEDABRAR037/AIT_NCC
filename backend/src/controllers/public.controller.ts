@@ -1,6 +1,22 @@
 import { Request, Response } from 'express';
 import { prisma } from '../db';
 
+/** Public registration needs only configured platoon names, never staff or cadet records. */
+export const getPublicPlatoons = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const platoons = await prisma.platoon.findMany({
+      orderBy: { name: 'asc' },
+      select: { name: true },
+    });
+    const names = platoons.map(({ name }) => name).sort((left, right) => left.localeCompare(right));
+    res.json({ success: true, platoons: names });
+  } catch {
+    // Do not return database/provider details from a public endpoint.
+    console.error('[PUBLIC_PLATOONS] Unable to load configured platoons.');
+    res.status(500).json({ success: false, message: 'Unable to load current platoon options.' });
+  }
+};
+
 export const getPublicStats = async (_req: Request, res: Response): Promise<void> => {
   try {
     // Strictly real database queries - no fake production hardcoded strength
