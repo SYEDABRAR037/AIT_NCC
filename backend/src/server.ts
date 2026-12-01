@@ -9,6 +9,7 @@ import hierarchyRoutes from './routes/hierarchy.routes';
 import reviewRoutes from './routes/review.routes';
 import leaveRoutes from './routes/leave.routes';
 import attendanceRoutes from './routes/attendance.routes';
+import biometricRoutes from './routes/biometric.routes';
 import certificateRoutes from './routes/certificate.routes';
 import notificationRoutes from './routes/notification.routes';
 import assistantRoutes from './routes/assistant.routes';
@@ -30,7 +31,11 @@ import { prisma } from './db';
 import { validateRuntimeConfig } from './runtimeConfig';
 import { checkReadiness } from './health';
 import { getEmailProviderReadiness } from './services/mail.service';
-import { getOtpSmsProviderReadiness } from './services/attendanceNotification.service';
+import {
+  getOtpSmsProviderReadiness,
+  startAttendanceNotificationWorker,
+  stopAttendanceNotificationWorker,
+} from './services/attendanceNotification.service';
 import { validateBiometricProviderStartup } from './biometrics/providerStartupPolicy';
 
 // Run before app.listen: invalid provider settings must stop startup. An absent
@@ -108,6 +113,7 @@ app.use('/api/hierarchy', hierarchyRoutes);
 app.use('/api/reviews', reviewRoutes);
 app.use('/api/leave', leaveRoutes);
 app.use('/api/attendance', attendanceRoutes);
+app.use('/api/biometric', biometricRoutes);
 app.use('/api/certificates', certificateRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/assistant', assistantRoutes);
@@ -145,6 +151,7 @@ const server = app.listen(PORT, () => {
   void processNotificationDeliveries();
   const notificationTimer = setInterval(() => { void processNotificationDeliveries(); }, 15_000);
   notificationTimer.unref();
+  startAttendanceNotificationWorker();
 });
 
 // Graceful shutdown handling for container and process managers (Render, Koyeb, Docker)
@@ -153,6 +160,7 @@ const handleShutdown = (signal: string) => {
   server.close(async () => {
     console.log('[NCC COMMAND SERVER] HTTP server closed.');
     try {
+      await stopAttendanceNotificationWorker();
       await prisma.$disconnect();
       console.log('[NCC COMMAND SERVER] Database connections closed.');
       process.exit(0);

@@ -19,7 +19,20 @@ import {
   getEligibleBiometrics,
   getSessionEligibleCadets,
   getSessionLiveStats,
+  setAttendanceSessionPaused,
 } from '../controllers/attendance.controller';
+import {
+  correctAttendanceRecord,
+  getAttendanceDashboardOverview,
+  getAttendanceHistory,
+  getSessionAttendanceRecords,
+  getSessionFullReport,
+  heartbeatAttendanceScanner,
+  pauseAttendanceScanner,
+  recoverSessionNotifications,
+  resumeAttendanceScanner,
+  startAttendanceScanner,
+} from '../controllers/attendanceLifecycle.controller';
 import { authenticateToken, requireRole } from '../middleware/auth.middleware';
 import { denyUnclearedBiometricProvider } from '../middleware/biometricProviderClearance';
 
@@ -48,6 +61,73 @@ router.post(
   '/sessions',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
   createAttendanceSession
+);
+
+router.patch(
+  '/sessions/:sessionId/state',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  setAttendanceSessionPaused
+);
+
+router.get(
+  '/dashboard-stats',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  getAttendanceDashboardOverview
+);
+
+router.get(
+  '/history',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  getAttendanceHistory
+);
+
+router.post(
+  '/sessions/:sessionId/start',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  startAttendanceScanner
+);
+
+router.post(
+  '/sessions/:sessionId/heartbeat',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  heartbeatAttendanceScanner
+);
+
+router.post(
+  '/sessions/:sessionId/pause',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  pauseAttendanceScanner
+);
+
+router.post(
+  '/sessions/:sessionId/resume',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  resumeAttendanceScanner
+);
+
+router.post(
+  '/sessions/:sessionId/verify',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  denyUnclearedBiometricProvider,
+  verifyFaceAttendance
+);
+
+router.get(
+  '/sessions/:sessionId/report',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  getSessionFullReport
+);
+
+router.get(
+  '/sessions/:sessionId/records',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  getSessionAttendanceRecords
+);
+
+router.post(
+  '/sessions/:sessionId/correct',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  correctAttendanceRecord
 );
 
 router.get(
@@ -119,6 +199,12 @@ router.get(
   '/sessions/:sessionId/notifications',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
   getSessionNotificationsLedger
+);
+
+router.post(
+  '/sessions/:sessionId/notifications/recover',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  recoverSessionNotifications
 );
 
 // Biometric Enrollment (Store 128-d face descriptors)

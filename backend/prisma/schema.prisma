@@ -55,6 +55,7 @@ model User {
   mobileVerified     Boolean       @default(false)
   rank               String        @default("CDT")
   digitalIdToken     String?       @unique @default(uuid())
+  wingCategory       String?       // HIS_SWS | HER_SWS (derived fallback from platoonName / regimentalNumber if null)
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
@@ -97,6 +98,14 @@ model User {
   performanceAssessmentsGiven PerformanceAssessment[] @relation("PerformanceEvaluator")
   performanceAssessmentsReceived PerformanceAssessment[] @relation("PerformanceCadet")
   performanceSnapshots PerformanceScoreSnapshot[]
+  biometricConsents           BiometricConsent[]              @relation("BiometricConsentSubject")
+  biometricConsentRevocations BiometricConsent[]              @relation("BiometricConsentRevoker")
+  biometricEnrollment         BiometricEnrollment?            @relation("BiometricEnrollmentCadet")
+  biometricEnrollmentsGranted BiometricEnrollment[]           @relation("BiometricEnrolledBy")
+  biometricAttemptsMatched    BiometricVerificationAttempt[]  @relation("BiometricAttemptCadet")
+  biometricAttemptsOperated   BiometricVerificationAttempt[]  @relation("BiometricAttemptOperator")
+  attendanceCorrections       AttendanceCorrectionLog[]       @relation("AttendanceCorrectionActor")
+  attendanceCorrectionRecords AttendanceCorrectionLog[]       @relation("AttendanceCorrectionCadet")
 
   @@index([role])
   @@index([status])
@@ -676,7 +685,13 @@ model TrainingSession {
   conductedBy   String
   creatorRole   String   @default("PLATOON_SENIOR")
   targetPlatoon String?
-  status        String   @default("ACTIVE") // ACTIVE | CLOSED
+  notes         String?
+  status        String   @default("ACTIVE") // ACTIVE | PAUSED | CLOSED
+  pausedAt      DateTime?
+  activeOperatorId     String?
+  operatorLeaseToken   String?
+  operatorLockedAt     DateTime?
+  operatorLockExpiresAt DateTime?
   expectedCount Int      @default(0)
   presentCount  Int      @default(0)
   absentCount   Int      @default(0)
@@ -690,23 +705,29 @@ model TrainingSession {
   inspections TurnoutInspection[]
   attendanceNotifications AttendanceNotification[]
   biometricChallenges BiometricVerificationChallenge[]
+  verificationAttempts BiometricVerificationAttempt[]
+  correctionLogs AttendanceCorrectionLog[]
+  @@index([activeOperatorId])
   @@schema("public")
 }
 
 model TrainingAttendance {
-  id                 String   @id @default(uuid())
-  sessionId          String
-  cadetId            String
-  status             String   @default("PRESENT") // PRESENT | ABSENT | EXCUSED
-  verificationMethod String   @default("LIVE_FACE_VERIFIED") // LIVE_FACE_VERIFIED | MANUAL_OVERRIDE | APPROVED_LEAVE
-  verificationStatus String   @default("VERIFIED") // VERIFIED | FAILED
-  confidenceScore    Float?
-  verifiedBy         String
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @default(now()) @updatedAt
+  id                    String   @id @default(uuid())
+  sessionId             String
+  cadetId               String
+  status                String   @default("PRESENT") // PRESENT | MANUAL_PRESENT | ABSENT | EXCUSED | PENDING_REVIEW
+  verificationMethod    String   @default("LIVE_FACE_VERIFIED") // LIVE_FACE_VERIFIED | MANUAL_OVERRIDE | APPROVED_LEAVE | NO_ATTENDANCE | BIOMETRIC_PROVIDER
+  verificationStatus    String   @default("VERIFIED") // VERIFIED | FAILED | PENDING_REVIEW
+  confidenceScore       Float?
+  verifiedBy            String
+  correctionReason      String?
+  verificationAttemptId String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @default(now()) @updatedAt
 
   session TrainingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   cadet   User            @relation(fields: [cadetId], references: [id], onDelete: Cascade)
+  correctionLogs AttendanceCorrectionLog[]
 
   @@unique([sessionId, cadetId])
   @@schema("public")
@@ -724,6 +745,100 @@ model BiometricTemplate {
 
   cadet User @relation(fields: [cadetId], references: [id], onDelete: Cascade)
 
+  @@index([cadetId])
+  @@schema("public")
+}
+
+model BiometricConsent {
+  id                   String    @id @default(uuid())
+  subjectCadetId       String
+  purpose              String    @default("ATTENDANCE_1_TO_1")
+  providerType         String    @default("SUBJECT") // SUBJECT | GUARDIAN
+  guardianName         String?
+  guardianRelationship String?
+  guardianEvidenceRef  String?
+  policyVersion        String
+  policyTextHash       String
+  consentedAt          DateTime  @default(now())
+  revokedAt            DateTime?
+  revokedByUserId      String?
+  revocationReason     String?
+  createdAt            DateTime  @default(now())
+
+  subject     User                  @relation("BiometricConsentSubject", fields: [subjectCadetId], references: [id], onDelete: Cascade)
+  revoker     User?                 @relation("BiometricConsentRevoker", fields: [revokedByUserId], references: [id], onDelete: SetNull)
+  enrollments BiometricEnrollment[]
+
+  @@index([subjectCadetId, purpose, revokedAt])
+  @@schema("public")
+}
+
+model BiometricEnrollment {
+  id                String    @id @default(uuid())
+  cadetId           String    @unique
+  consentGrantId    String?
+  status            String    @default("NOT_ENROLLED") // NOT_ENROLLED | PENDING | ENROLLED | REVOKED | FAILED
+  encryptedTemplate String?
+  providerId        String?
+  qualityScore      Float?
+  enrolledByUserId  String?
+  enrolledAt        DateTime?
+  revokedAt         DateTime?
+  failureReason     String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  cadet      User              @relation("BiometricEnrollmentCadet", fields: [cadetId], references: [id], onDelete: Cascade)
+  consent    BiometricConsent? @relation(fields: [consentGrantId], references: [id], onDelete: SetNull)
+  enrolledBy User?             @relation("BiometricEnrolledBy", fields: [enrolledByUserId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([consentGrantId])
+  @@schema("public")
+}
+
+model BiometricVerificationAttempt {
+  id              String   @id @default(uuid())
+  sessionId       String
+  operatorId      String
+  matchedCadetId  String?
+  challengeId     String?
+  outcome         String   // VERIFIED_PRESENT | ALREADY_MARKED | UNKNOWN_FACE | LIVENESS_FAILED | LOW_QUALITY | PROVIDER_UNAVAILABLE
+  livenessOutcome String?
+  confidenceScore Float?
+  durationMs      Int?
+  providerId      String?
+  createdAt       DateTime @default(now())
+
+  session      TrainingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  operator     User            @relation("BiometricAttemptOperator", fields: [operatorId], references: [id], onDelete: Cascade)
+  matchedCadet User?           @relation("BiometricAttemptCadet", fields: [matchedCadetId], references: [id], onDelete: SetNull)
+
+  @@index([sessionId, createdAt])
+  @@index([matchedCadetId])
+  @@schema("public")
+}
+
+model AttendanceCorrectionLog {
+  id              String   @id @default(uuid())
+  attendanceId    String
+  sessionId       String
+  cadetId         String
+  previousStatus  String
+  newStatus       String
+  previousMethod  String?
+  newMethod       String?
+  reason          String
+  correctedById   String
+  correctedByName String
+  createdAt       DateTime @default(now())
+
+  attendance  TrainingAttendance @relation(fields: [attendanceId], references: [id], onDelete: Cascade)
+  session     TrainingSession    @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  cadet       User               @relation("AttendanceCorrectionCadet", fields: [cadetId], references: [id], onDelete: Cascade)
+  correctedBy User               @relation("AttendanceCorrectionActor", fields: [correctedById], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
   @@index([cadetId])
   @@schema("public")
 }
@@ -794,6 +909,10 @@ model AttendanceNotification {
   sentAt             DateTime?
   deliveredAt        DateTime?
   failedAt           DateTime?
+  nextAttemptAt      DateTime  @default(now())
+  leaseToken         String?   @db.Uuid
+  leaseExpiresAt     DateTime?
+  lastAttemptAt      DateTime?
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
@@ -804,6 +923,8 @@ model AttendanceNotification {
   @@index([cadetId])
   @@index([status])
   @@index([eventType])
+  @@index([status, nextAttemptAt, queuedAt], map: "AttendanceNotification_due_jobs_idx")
+  @@index([status, leaseExpiresAt], map: "AttendanceNotification_expired_leases_idx")
   @@schema("public")
 }
 

@@ -17,7 +17,6 @@ import {
   XCircle,
   AlertTriangle,
   User,
-  Camera,
   Check,
   X,
   Eye,
@@ -30,6 +29,7 @@ import {
   Menu,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { nccDateInputValue } from '../../utils/nccAttendanceUtils.mjs';
 import { CadetProfileView } from './CadetProfileView';
 import { CadetLifecycleDialog, CadetLifecycleSubmission, CadetLifecycleAction } from './CadetLifecycleDialog';
 import { RequestCenterView } from './RequestCenterView';
@@ -47,6 +47,8 @@ import { AccountSecurityView } from './AccountSecurityView';
 
 const FaceAttendanceModal = React.lazy(() => import('../attendance/FaceAttendanceModal').then((module) => ({ default: module.FaceAttendanceModal })));
 const FaceEnrollmentModal = React.lazy(() => import('../attendance/FaceEnrollmentModal').then((module) => ({ default: module.FaceEnrollmentModal })));
+const CircularFaceScanner = React.lazy(() => import('../attendance/CircularFaceScanner').then((module) => ({ default: module.CircularFaceScanner })));
+const SessionReportModal = React.lazy(() => import('../attendance/SessionReportModal').then((module) => ({ default: module.SessionReportModal })));
 
 
 interface RoleShellViewProps {
@@ -158,6 +160,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     records: [],
   });
   const [attendanceSummaryList, setAttendanceSummaryList] = useState<any[]>([]);
+  const [attendanceDashboardStats, setAttendanceDashboardStats] = useState<any | null>(null);
+  const [attendanceHistoryList, setAttendanceHistoryList] = useState<any[]>([]);
   const [newAttendanceSessionModal, setNewAttendanceSessionModal] = useState(false);
   const [attendanceForm, setAttendanceForm] = useState({
     title: '',
@@ -166,12 +170,15 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     location: 'AIT Central Parade Grounds',
     focus: 'Squad drill, cadence alignment, and rifle drill',
     targetPlatoon: 'All Cadets',
-    date: new Date().toISOString().split('T')[0],
+    notes: '',
+    date: nccDateInputValue(),
   });
   const [eligibleCadetCount, setEligibleCadetCount] = useState<number | null>(null);
   const [eligibilityLoading, setEligibilityLoading] = useState(false);
   const [eligibilityError, setEligibilityError] = useState(false);
   const [biometricCameraActive, setBiometricCameraActive] = useState(false);
+  const [circularScannerActive, setCircularScannerActive] = useState(false);
+  const [reportSessionId, setReportSessionId] = useState<string | null>(null);
   const [enrollCadetTarget, setEnrollCadetTarget] = useState<any | null>(null);
 
   useEffect(() => {
@@ -353,7 +360,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       if (filterRank) params.append('rank', filterRank);
       if (filterTeam) params.append('team', filterTeam);
       if (filterStatus) params.append('status', filterStatus);
-      if (filterFaceEnrollment) params.append('faceEnrolled', filterFaceEnrollment);
+      if (role === 'ADMIN_ANO' && filterFaceEnrollment) params.append('faceEnrolled', filterFaceEnrollment);
       params.append('page', String(directoryPage));
       params.append('pageSize', '50');
 
@@ -381,7 +388,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     if (filterRank) params.set('rank', filterRank);
     if (filterTeam) params.set('team', filterTeam);
     if (filterStatus) params.set('status', filterStatus);
-    if (filterFaceEnrollment) params.set('faceEnrolled', filterFaceEnrollment);
+    if (role === 'ADMIN_ANO' && filterFaceEnrollment) params.set('faceEnrolled', filterFaceEnrollment);
     const { ok, data } = await safeApiFetch(`/api/admin/users?${params.toString()}`);
     if (!ok || !data?.success) { alert(data?.message || 'Could not export cadet list'); return; }
     const columns = ['Name', 'Regimental Number', 'College Roll Number', 'Email', 'Year', 'Branch', 'Wing/Platoon', 'Team', 'Rank', 'Status'];
@@ -542,15 +549,47 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     }
   };
 
+  const fetchAttendanceDashboardStats = async () => {
+    try {
+      const { ok, data } = await safeApiFetch('/api/attendance/dashboard-stats');
+      if (ok && data?.success) {
+        setAttendanceDashboardStats(data.stats);
+      }
+    } catch (err) {
+      console.error('Fetch attendance dashboard stats error:', err);
+    }
+  };
+
+  const fetchAttendanceHistory = async () => {
+    try {
+      const { ok, data } = await safeApiFetch('/api/attendance/history');
+      if (ok && data?.success) {
+        setAttendanceHistoryList(data.history || []);
+      }
+    } catch (err) {
+      console.error('Fetch attendance history error:', err);
+    }
+  };
+
   const handleMarkCadetAttendance = async (sessionId: string, cadetId: string, status: string) => {
     try {
+      const existingStatus = selectedAttendanceSession?.attendance?.find((record: any) => record.cadetId === cadetId)?.status;
+      const correctionReason = existingStatus && existingStatus !== status
+        ? window.prompt('Enter the reason for correcting this attendance record (at least 8 characters):')?.trim()
+        : undefined;
+      if (existingStatus && existingStatus !== status && (!correctionReason || correctionReason.length < 8)) {
+        alert('A correction reason of at least 8 characters is required.');
+        return;
+      }
       const { ok, data } = await safeApiFetch(`/api/attendance/sessions/${sessionId}/mark`, {
         method: 'PATCH',
-        body: JSON.stringify({ cadetId, status }),
+        body: JSON.stringify({ cadetId, status, correctionReason }),
       });
       if (ok && data?.success) {
         fetchSessionDetails(sessionId);
         fetchAttendanceSessions();
+        fetchAttendanceDashboardStats();
+        fetchAttendanceHistory();
       } else {
         alert(data?.message || 'Failed to mark attendance');
       }
@@ -580,9 +619,12 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
           location: 'AIT Central Parade Grounds',
           focus: 'Squad drill, cadence alignment, and rifle drill',
           targetPlatoon: 'All Cadets',
-          date: new Date().toISOString().split('T')[0],
+          notes: '',
+          date: nccDateInputValue(),
         });
         fetchAttendanceSessions();
+        fetchAttendanceDashboardStats();
+        fetchAttendanceHistory();
         if (data.session) {
           setSelectedAttendanceSession(data.session);
           setBiometricCameraActive(true);
@@ -907,6 +949,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       fetchAdminAuditLogs();
       fetchLeaveApplications();
       fetchAttendanceSessions();
+      fetchAttendanceDashboardStats();
+      fetchAttendanceHistory();
       fetchAllCertificates();
     } else if (role === 'SENIOR') {
       fetchSeniorCadets();
@@ -914,6 +958,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       fetchLeaveApplications();
       fetchAttendanceSessions();
       fetchAttendanceSummary();
+      fetchAttendanceDashboardStats();
+      fetchAttendanceHistory();
       fetchCadetCertificates();
     } else if (role === 'PLATOON_SENIOR') {
       fetchPlatoonCadets();
@@ -921,10 +967,14 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       fetchLeaveApplications();
       fetchAttendanceSessions();
       fetchAttendanceSummary();
+      fetchAttendanceDashboardStats();
+      fetchAttendanceHistory();
       fetchCadetCertificates();
     } else if (role === 'DRILL_INSTRUCTOR') {
       fetchAttendanceSessions();
       fetchAttendanceSummary();
+      fetchAttendanceDashboardStats();
+      fetchAttendanceHistory();
     } else if (role === 'CADET') {
       fetchMyLeaves();
       fetchCadetNotices();
@@ -1537,11 +1587,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             flex: 1,
             padding: isMobile ? '1rem 0.75rem' : '2rem',
             backgroundColor: 'var(--white-surface)',
-            overflowX: 'auto',
+            overflowX: activeTab === 'cadets' ? 'hidden' : 'auto',
             minWidth: 0,
           }}
         >
-          <div style={{ maxWidth: '1100px', margin: '0 auto' }}>
+          <div style={{ width: '100%', maxWidth: activeTab === 'cadets' ? 'none' : '1100px', margin: '0 auto' }}>
             {activeTab === 'security' && <AccountSecurityView />}
             {activeTab === 'overview' && <PendingActionsView onOpen={setActiveTab} />}
             {activeTab === 'digital-id' && role === 'CADET' && <DigitalIdView token={token} />}
@@ -1707,11 +1757,12 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   <div>
                     <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)', marginBottom: '0.25rem' }}>CADET DIRECTORY &amp; ROLES</h2>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.25rem' }}>
-                      <span className="badge-institutional" style={{ background: 'var(--color-info-soft)', color: 'var(--navy-primary)', fontWeight: 700, fontSize: '0.9rem' }}>
-                        Total Active Cadets: {totalActiveCadets !== null ? totalActiveCadets : usersList.filter(u => u.status === 'ACTIVE' && u.role === 'CADET').length}
+                      <span className="cadet-active-count" title="Counts cadet accounts whose status is ACTIVE; approved and review states are listed separately.">
+                        <strong>Active cadets</strong>
+                        <span>{totalActiveCadets !== null ? totalActiveCadets : '—'}</span>
                       </span>
-                      <span style={{ fontSize: '0.85rem', color: 'var(--navy-text-muted)' }}>
-                        Institutional Command Scope &bull; Personnel Directory &bull; Mentor Assignments
+                      <span className="cadet-directory-context">
+                        Count includes only CADET accounts with ACTIVE status. The directory can also show approved and review states.
                       </span>
                     </div>
                   </div>
@@ -1776,9 +1827,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   <select value={filterStatus} onChange={(e) => { setDirectoryPage(1); setFilterStatus(e.target.value); }} aria-label="Filter cadets by status" style={{ padding: '0.5rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}>
                     <option value="">All Statuses</option><option value="ACTIVE">Active</option><option value="INACTIVE">Inactive</option><option value="PASSED_OUT">Passed Out</option><option value="UNDER_REVIEW">Under Review</option><option value="HOLD">On Hold</option>
                   </select>
-                  <select value={filterFaceEnrollment} onChange={(e) => { setDirectoryPage(1); setFilterFaceEnrollment(e.target.value); }} aria-label="Filter by face enrollment" style={{ padding: '0.5rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}>
-                    <option value="">All Face Enrollment</option><option value="true">Enrolled</option><option value="false">Not Enrolled</option>
-                  </select>
+                  {role === 'ADMIN_ANO' && (
+                    <select value={filterFaceEnrollment} onChange={(e) => { setDirectoryPage(1); setFilterFaceEnrollment(e.target.value); }} aria-label="Filter by face enrollment" style={{ padding: '0.5rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}>
+                      <option value="">All Face Enrollment</option><option value="true">Enrolled</option><option value="false">Not Enrolled</option>
+                    </select>
+                  )}
                   <button type="button" className="btn-secondary btn-sm" onClick={exportCadetDirectoryCsv} style={{ padding: '0.5rem 0.75rem' }}>Export All Filtered CSV</button>
                 </div>
 
@@ -1787,14 +1840,14 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   <table className="cadet-directory-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
                     <thead>
                       <tr className="table-header-navy" style={{ backgroundColor: 'var(--navy-primary)', color: 'var(--white-pure)' }}>
-                        <th style={{ padding: '0.75rem 1rem' }}>Cadet / Officer</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Regimental No</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Wing / Platoon</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Senior Mentor</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>NCC Rank</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Role</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Status</th>
-                        <th style={{ padding: '0.75rem 1rem' }}>Admin Actions</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Cadet / Officer</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Regimental No</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Wing / Platoon</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Senior Mentor</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>NCC Rank</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Role</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Status</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>Admin Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1813,7 +1866,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                       ) : (
                         usersList.map((u) => (
                         <tr key={u.id} style={{ borderBottom: '1px solid var(--white-border)', verticalAlign: 'middle' }}>
-                          <td style={{ padding: '0.75rem 1rem', fontWeight: 600 }}>
+                          <td data-label="Cadet / Officer" style={{ padding: '0.45rem 0.35rem', fontWeight: 600 }}>
                             <div
                               style={{ cursor: 'pointer', color: 'var(--navy-primary)' }}
                               onClick={() => setSelectedCadetForProfile(u)}
@@ -1822,8 +1875,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                             </div>
                             <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', fontWeight: 400 }}>{u.email}</div>
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>{u.regimentalNumber}</td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Regimental No" style={{ padding: '0.45rem 0.35rem' }}>{u.regimentalNumber}</td>
+                          <td data-label="Wing / Platoon" style={{ padding: '0.45rem 0.35rem' }}>
                             <select
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'platoon' ? pendingAction.value : (u.platoonName || 'Senior Division')}
                               onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'platoon', value: e.target.value })}
@@ -1833,7 +1886,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               <option value="Senior Wing">Senior Wing</option>
                             </select>
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Senior Mentor" style={{ padding: '0.45rem 0.35rem' }}>
                             {u.role === 'CADET' ? (
                               <select
                                 value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'senior' ? pendingAction.value : (u.mentorAssignment?.senior?.id || '')}
@@ -1853,10 +1906,10 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               <span style={{ fontSize: '0.78rem', color: 'var(--navy-text-muted)' }}>Commander</span>
                             )}
                           </td>
-                          <td style={{ padding: '0.75rem 1rem', fontWeight: 700, color: 'var(--navy-primary)', whiteSpace: 'nowrap' }}>
+                          <td data-label="NCC Rank" style={{ padding: '0.45rem 0.35rem', fontWeight: 700, color: 'var(--navy-primary)', whiteSpace: 'nowrap' }}>
                             {u.role === 'CADET' ? (u.rank || 'CDT') : '—'}
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Role" style={{ padding: '0.45rem 0.35rem' }}>
                             <select
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'role' ? pendingAction.value : u.role}
                               disabled={u.id === user?.id}
@@ -1869,7 +1922,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               <option value="ADMIN_ANO">ADMIN_ANO</option>
                             </select>
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Status" style={{ padding: '0.45rem 0.35rem' }}>
                             <select
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'status' ? pendingAction.value : u.status}
                               onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'status', value: e.target.value })}
@@ -1913,7 +1966,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               </div>
                             )}
                           </td>
-                          <td style={{ padding: '0.75rem 1rem' }}>
+                          <td data-label="Admin Actions" style={{ padding: '0.45rem 0.35rem' }}>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', alignItems: 'flex-start' }}>
                               <button
                                 className="btn-secondary btn-sm"
@@ -1984,23 +2037,21 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                   Update Rank
                                 </button>
                               )}
-                              {/* Enroll Face — Cadets only */}
+                              {/* Enrollment is unavailable; offer status details without an active enrollment action. */}
                               {u.role === 'CADET' && (
-                                <button
-                                  className="btn-secondary btn-sm"
-                                  style={{
-                                    padding: '0.25rem 0.6rem',
-                                    fontSize: '0.75rem',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '0.25rem',
-                                  }}
-                                  onClick={() => setEnrollCadetTarget(u)}
-                                  title="Enroll or Re-enroll Biometric Face"
-                                >
-                                  <Camera size={11} />
-                                  <span>Enroll Face</span>
-                                </button>
+                                <div className="directory-biometric-status">
+                                  <span className="biometric-unavailable-label" aria-label="Biometric enrollment unavailable">
+                                    Enrollment unavailable
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="directory-details-button"
+                                    onClick={() => setEnrollCadetTarget(u)}
+                                    aria-label="View why biometric enrollment is unavailable"
+                                  >
+                                    Why unavailable?
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </td>
@@ -2877,9 +2928,9 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
                   <div>
-                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Squad Attendance &amp; Biometrics</h2>
+                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Squad Attendance</h2>
                     <p style={{ fontSize: '0.9rem', color: 'var(--navy-text-muted)' }}>
-                      Conduct morning muster, schedule physical parades, verify facial biometrics, and track certification eligibility.
+                      Conduct manual muster, schedule physical parades, and track attendance and certification eligibility.
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -2891,13 +2942,29 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                       <Plus size={14} /> <span>START ATTENDANCE</span>
                     </button>
                     {selectedAttendanceSession && (
-                      <button
-                        onClick={() => setBiometricCameraActive(true)}
-                        className="btn-secondary btn-sm"
-                        style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
-                      >
-                        <Camera size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'LIVE FACE SCANNER (CAMERA)'}</span>
-                      </button>
+                      <>
+                        <button
+                          onClick={() => setBiometricCameraActive(true)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
+                        >
+                          <CheckCircle size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW SESSION ROSTER' : 'OPEN MANUAL ATTENDANCE'}</span>
+                        </button>
+                        <button
+                          onClick={() => setCircularScannerActive(true)}
+                          className="btn-primary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <Shield size={14} /> <span>ATTENDANCE STATION</span>
+                        </button>
+                        <button
+                          onClick={() => setReportSessionId(selectedAttendanceSession.id)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <FileText size={14} /> <span>VIEW REPORT</span>
+                        </button>
+                      </>
                     )}
                     <button
                       onClick={() => setAttendanceImportModal(true)}
@@ -2962,6 +3029,16 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   </div>
                 </div>
 
+                {attendanceDashboardStats && (
+                  <div className="institutional-card" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.82rem', background: 'var(--white-surface)' }}>
+                    <span>Registered Cadets: <strong>{attendanceDashboardStats.totalRegisteredCadets}</strong></span>
+                    <span>Biometric Enrolled: <strong>{attendanceDashboardStats.totalEnrolledCadets}</strong></span>
+                    <span>Sessions: <strong>{attendanceDashboardStats.totalSessions}</strong> ({attendanceDashboardStats.pendingSessions} active/paused)</span>
+                    <span>Total Present: <strong style={{ color: 'var(--color-success)' }}>{attendanceDashboardStats.totalPresent}</strong> · Absent: <strong style={{ color: 'var(--color-error)' }}>{attendanceDashboardStats.totalAbsent}</strong></span>
+                    <span>History Loaded: <strong>{attendanceHistoryList.length}</strong></span>
+                  </div>
+                )}
+
                 {/* Session Selector Strip */}
                 <div style={{ marginBottom: '1.5rem' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
@@ -3017,13 +3094,29 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                           Location: <strong>{selectedAttendanceSession.location}</strong> · Activity: <strong>{selectedAttendanceSession.activity}</strong> · Target: <strong>{selectedAttendanceSession.targetPlatoon || 'All Platoons'}</strong>
                         </div>
                       </div>
-                      <button
-                        onClick={() => setBiometricCameraActive(true)}
-                        className="btn-secondary btn-sm"
-                        style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
-                      >
-                        <Camera size={14} /> <span>OPEN FACIAL SCANNER</span>
-                      </button>
+                      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <button
+                          onClick={() => setCircularScannerActive(true)}
+                          className="btn-primary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <Shield size={14} /> <span>ATTENDANCE STATION</span>
+                        </button>
+                        <button
+                          onClick={() => setReportSessionId(selectedAttendanceSession.id)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <FileText size={14} /> <span>REPORT &amp; SWS</span>
+                        </button>
+                        <button
+                          onClick={() => setBiometricCameraActive(true)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
+                        >
+                          <CheckCircle size={14} /> <span>OPEN MANUAL ATTENDANCE</span>
+                        </button>
+                      </div>
                     </div>
 
                     <div style={{ overflowX: 'auto' }}>
@@ -3509,9 +3602,9 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
                   <div>
-                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Platoon Attendance & Biometrics</h2>
+                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Platoon Attendance</h2>
                     <p style={{ fontSize: '0.9rem', color: 'var(--navy-text-muted)' }}>
-                      Conduct morning muster, schedule physical parades, verify facial biometrics, and track certification eligibility.
+                      Conduct manual muster, schedule physical parades, and track attendance and certification eligibility.
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -3523,13 +3616,29 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                       <Plus size={14} /> <span>START ATTENDANCE</span>
                     </button>
                     {selectedAttendanceSession && (
-                      <button
-                        onClick={() => setBiometricCameraActive(true)}
-                        className="btn-secondary btn-sm"
-                        style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
-                      >
-                        <Camera size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'LIVE FACE SCANNER (CAMERA)'}</span>
-                      </button>
+                      <>
+                        <button
+                          onClick={() => setBiometricCameraActive(true)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
+                        >
+                          <CheckCircle size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW SESSION ROSTER' : 'OPEN MANUAL ATTENDANCE'}</span>
+                        </button>
+                        <button
+                          onClick={() => setCircularScannerActive(true)}
+                          className="btn-primary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <Shield size={14} /> <span>ATTENDANCE STATION</span>
+                        </button>
+                        <button
+                          onClick={() => setReportSessionId(selectedAttendanceSession.id)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <FileText size={14} /> <span>VIEW REPORT</span>
+                        </button>
+                      </>
                     )}
                     <button
                       onClick={() => setAttendanceImportModal(true)}
@@ -3594,6 +3703,16 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   </div>
                 </div>
 
+                {attendanceDashboardStats && (
+                  <div className="institutional-card" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.82rem', background: 'var(--white-surface)' }}>
+                    <span>Registered Cadets: <strong>{attendanceDashboardStats.totalRegisteredCadets}</strong></span>
+                    <span>Biometric Enrolled: <strong>{attendanceDashboardStats.totalEnrolledCadets}</strong></span>
+                    <span>Sessions: <strong>{attendanceDashboardStats.totalSessions}</strong> ({attendanceDashboardStats.pendingSessions} active/paused)</span>
+                    <span>Total Present: <strong style={{ color: 'var(--color-success)' }}>{attendanceDashboardStats.totalPresent}</strong> · Absent: <strong style={{ color: 'var(--color-error)' }}>{attendanceDashboardStats.totalAbsent}</strong></span>
+                    <span>History Loaded: <strong>{attendanceHistoryList.length}</strong></span>
+                  </div>
+                )}
+
                 {/* Session Selector Strip */}
                 <div style={{ marginBottom: '1.5rem' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
@@ -3649,13 +3768,29 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                           Location: <strong>{selectedAttendanceSession.location}</strong> · Activity: <strong>{selectedAttendanceSession.activity}</strong> · Target: <strong>{selectedAttendanceSession.targetPlatoon || 'All Platoons'}</strong>
                         </div>
                       </div>
-                      <button
-                        onClick={() => setBiometricCameraActive(true)}
-                        className="btn-secondary btn-sm"
-                        style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
-                      >
-                        <Camera size={14} /> <span>OPEN FACIAL SCANNER</span>
-                      </button>
+                      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <button
+                          onClick={() => setCircularScannerActive(true)}
+                          className="btn-primary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <Shield size={14} /> <span>ATTENDANCE STATION</span>
+                        </button>
+                        <button
+                          onClick={() => setReportSessionId(selectedAttendanceSession.id)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <FileText size={14} /> <span>REPORT &amp; SWS</span>
+                        </button>
+                        <button
+                          onClick={() => setBiometricCameraActive(true)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
+                        >
+                          <CheckCircle size={14} /> <span>OPEN MANUAL ATTENDANCE</span>
+                        </button>
+                      </div>
                     </div>
 
                     <div style={{ overflowX: 'auto' }}>
@@ -5015,7 +5150,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               <div>
                 <h3 style={{ fontSize: '1.1rem', color: 'var(--white-pure)', margin: 0 }}>Start Live Attendance Session</h3>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.74rem', color: 'var(--color-disabled)' }}>
-                  Senior device opens camera. Cadets step forward for automatic facial recognition.
+                  Attendance opens in manual mode while biometric verification is unavailable.
                 </p>
               </div>
               <button onClick={() => setNewAttendanceSessionModal(false)} style={{ background: 'none', border: 'none', color: 'var(--white-pure)', cursor: 'pointer', fontSize: '1.2rem' }}>&times;</button>
@@ -5085,6 +5220,17 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                 </div>
               </div>
 
+              <div>
+                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>NOTES (OPTIONAL)</label>
+                <input
+                  type="text"
+                  placeholder="Optional parade or equipment instructions..."
+                  value={attendanceForm.notes}
+                  onChange={(e) => setAttendanceForm({ ...attendanceForm, notes: e.target.value })}
+                  style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
+                />
+              </div>
+
               <div
                 style={{
                   backgroundColor: 'var(--navy-badge-bg)',
@@ -5119,8 +5265,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   disabled={eligibilityLoading || eligibilityError || eligibleCadetCount === null}
                   style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
                 >
-                  <Camera size={14} />
-                  <span>START LIVE ATTENDANCE</span>
+                  <CheckCircle size={14} />
+                  <span>START ATTENDANCE SESSION</span>
                 </button>
               </div>
             </form>
@@ -5128,7 +5274,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
         </div>
       )}
 
-      {/* PHASE 11: LIVE FACE ATTENDANCE & BIOMETRIC SCANNER MODAL */}
+      {/* PHASE 11: MANUAL ATTENDANCE ROSTER MODAL */}
       {biometricCameraActive && selectedAttendanceSession && (
         <Suspense fallback={<div role="status" aria-live="polite">Loading attendance scanner…</div>}>
           <FaceAttendanceModal
@@ -5145,17 +5291,44 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
         </Suspense>
       )}
 
-      {/* BIOMETRIC ENROLLMENT MODAL */}
-      {enrollCadetTarget && (
-        <Suspense fallback={<div role="status" aria-live="polite">Loading enrollment form…</div>}>
-          <FaceEnrollmentModal
-            cadet={enrollCadetTarget}
-            token={token || ''}
-            onClose={() => setEnrollCadetTarget(null)}
-            onEnrolled={() => {
-              fetchAdminUsers();
-              fetchPlatoonCadets();
+      {/* CIRCULAR ATTENDANCE STATION */}
+      {circularScannerActive && selectedAttendanceSession && (
+        <Suspense fallback={<div role="status" aria-live="polite">Loading attendance station…</div>}>
+          <CircularFaceScanner
+            session={selectedAttendanceSession}
+            onClose={() => setCircularScannerActive(false)}
+            onOpenReport={(sid) => setReportSessionId(sid)}
+            onSessionUpdated={() => {
+              fetchAttendanceSessions();
+              if (selectedAttendanceSession?.id) {
+                fetchSessionDetails(selectedAttendanceSession.id);
+              }
             }}
+          />
+        </Suspense>
+      )}
+
+      {/* FINAL ATTENDANCE REPORT, HIS-SWS / HER-SWS & CORRECTIONS MODAL */}
+      {reportSessionId && (
+        <Suspense fallback={<div role="status" aria-live="polite">Loading attendance report…</div>}>
+          <SessionReportModal
+            sessionId={reportSessionId}
+            onClose={() => setReportSessionId(null)}
+            onCorrected={() => {
+              fetchAttendanceSessions();
+              if (selectedAttendanceSession?.id) {
+                fetchSessionDetails(selectedAttendanceSession.id);
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* BIOMETRIC ENROLLMENT AVAILABILITY INFORMATION */}
+      {enrollCadetTarget && (
+        <Suspense fallback={null}>
+          <FaceEnrollmentModal
+            onClose={() => setEnrollCadetTarget(null)}
           />
         </Suspense>
       )}

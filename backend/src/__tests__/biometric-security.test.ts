@@ -157,8 +157,16 @@ async function runTestSuite() {
         cadet: sampleActiveCadet,
       }),
       count: async () => 1,
+      findUnique: async (args: any) => (prisma.trainingAttendance as any).findUnique(args),
     },
-    trainingSession: { update: async () => ({ id: 'mock-session' }) },
+    trainingSession: {
+      findFirst: async ({ where }: any) => (prisma.trainingSession as any).findUnique({ where: { id: where.id } }),
+      findUnique: async ({ where }: any) => (prisma.trainingSession as any).findUnique({ where }),
+      update: async () => ({ id: 'mock-session' }),
+      updateMany: async () => ({ count: 1 }),
+    },
+    user: { findFirst: async (args: any) => (prisma.user as any).findFirst(args) },
+    leave: { findFirst: async (args: any) => (prisma.leave as any).findFirst(args) },
     auditLog: { create: async () => ({ id: 'mock-audit' }) },
   });
 
@@ -230,7 +238,7 @@ async function runTestSuite() {
     const req: any = {
       params: { sessionId: 'session-man-closed' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT', correctionReason: 'Verified against signed attendance register.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -260,10 +268,12 @@ async function runTestSuite() {
       reason: 'Sanctioned Medical Leave',
     });
 
+    (prisma.trainingAttendance as any).findUnique = async () => null;
+
     const req: any = {
       params: { sessionId: 'session-man-active' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT', correctionReason: 'Verified against signed attendance register.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -292,6 +302,8 @@ async function runTestSuite() {
       status: 'APPROVED',
       reason: 'Sanctioned Medical Leave',
     });
+
+    (prisma.trainingAttendance as any).findUnique = async () => null;
 
     (prisma.trainingAttendance as any).findUnique = async () => null;
 
@@ -333,7 +345,7 @@ async function runTestSuite() {
     const req: any = {
       params: { sessionId: 'session-man-active' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT', correctionReason: 'Verified against signed attendance register.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -368,7 +380,7 @@ async function runTestSuite() {
     const req: any = {
       params: { sessionId: 'session-man-active' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT', correctionReason: 'Verified against signed attendance register.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -403,7 +415,7 @@ async function runTestSuite() {
     const req: any = {
       params: { sessionId: 'session-man-active' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'ABSENT' },
+      body: { cadetId: 'cadet-man-1', status: 'ABSENT', correctionReason: 'Instructor corrected the mistaken mark.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -413,6 +425,48 @@ async function runTestSuite() {
     recordResult('Manual Test 24: Status correction from PRESENT to ABSENT permitted (200)', true);
   } catch (err: any) {
     recordResult('Manual Test 24: Status correction PRESENT to ABSENT', false, err.message);
+  }
+
+  // --------------------------------------------------------------------------
+  // Manual Test 24b: Corrections without a reason are rejected before writes
+  // --------------------------------------------------------------------------
+  try {
+    (prisma.trainingSession as any).findUnique = async () => ({ id: 'session-man-active', status: 'ACTIVE', date: new Date() });
+    (prisma.leave as any).findFirst = async () => null;
+    (prisma.trainingAttendance as any).findUnique = async () => ({ status: 'ABSENT', createdAt: new Date() });
+    let writes = 0;
+    const req: any = {
+      params: { sessionId: 'session-man-active' },
+      user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+    };
+    const res = createMockRes();
+    const previousTransaction = prisma.$transaction;
+    (prisma as any).$transaction = async (callback: any) => callback({
+      trainingSession: {
+        updateMany: async () => ({ count: 1 }),
+        findFirst: async () => ({ id: 'session-man-active', status: 'ACTIVE', date: new Date() }),
+        updateManyCounter: async () => ({ count: 1 }),
+      },
+      user: { findFirst: async () => sampleActiveCadet },
+      leave: { findFirst: async () => null },
+      trainingAttendance: {
+        findUnique: async () => ({ status: 'ABSENT' }),
+        upsert: async () => { writes += 1; throw new Error('unexpected write'); },
+      },
+      auditLog: { create: async () => { writes += 1; } },
+    });
+    try {
+      await markAttendance(req, res as any);
+    } finally {
+      (prisma as any).$transaction = previousTransaction;
+    }
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(res.body.code, 'CORRECTION_REASON_REQUIRED');
+    assert.strictEqual(writes, 0);
+    recordResult('Manual Test 24b: Status correction without a reason is rejected before writes (400)', true);
+  } catch (err: any) {
+    recordResult('Manual Test 24b: Reason required for corrections', false, err.message);
   }
 
   // --------------------------------------------------------------------------
@@ -458,8 +512,10 @@ async function runTestSuite() {
     });
     (prisma.leave as any).findFirst = async () => null;
 
-    // Simulate database unique constraint / transaction serialization
+    // Simulate the session-row claim used by the database transaction. One
+    // request acquires the ACTIVE row; the concurrent request loses the claim.
     let markedPresent = false;
+    let sessionClaimed = false;
     (prisma.trainingAttendance as any).findUnique = async () => {
       if (markedPresent) {
         return {
@@ -473,13 +529,11 @@ async function runTestSuite() {
     };
 
     (prisma.$transaction as any) = async (cb: any) => {
-      if (markedPresent) {
-        throw new Error('Unique constraint failed on sessionId_cadetId');
-      }
-      markedPresent = true;
       const txMock = {
         trainingAttendance: {
-          upsert: async () => ({
+          upsert: async () => {
+            markedPresent = true;
+            return ({
             id: 'attendance-rec-concurrent',
             sessionId: 'session-concurrent-man',
             cadetId: 'cadet-man-1',
@@ -488,12 +542,24 @@ async function runTestSuite() {
             verificationStatus: 'VERIFIED',
             cadet: sampleActiveCadet,
             createdAt: new Date(),
-          }),
+            });
+          },
           count: async () => 1,
+          findUnique: async () => markedPresent ? { status: 'PRESENT' } : null,
         },
         trainingSession: {
+          findFirst: async () => ({ id: 'session-concurrent-man', status: 'ACTIVE', date: new Date(), targetPlatoon: 'Alpha' }),
           update: async () => ({ id: 'session-concurrent-man', presentCount: 1 }),
+          updateMany: async ({ data }: any) => {
+            if (data.status === 'ACTIVE') {
+              if (sessionClaimed) return { count: 0 };
+              sessionClaimed = true;
+            }
+            return { count: 1 };
+          },
         },
+        user: { findFirst: async () => sampleActiveCadet },
+        leave: { findFirst: async () => null },
         auditLog: { create: async () => ({ id: 'mock-audit-concurrent' }) },
       };
       return cb(txMock);
@@ -582,8 +648,15 @@ async function runTestSuite() {
         trainingAttendance: {
           upsert: async () => { stagedAttendance = true; return { id: 'attendance-audit-failure', cadet: sampleActiveCadet }; },
           count: async () => 1,
+          findUnique: async () => null,
         },
-        trainingSession: { update: async () => ({ id: 'session-audit-failure', presentCount: 1 }) },
+        trainingSession: {
+          findFirst: async () => ({ id: 'session-audit-failure', status: 'ACTIVE', date: new Date(), targetPlatoon: 'Alpha' }),
+          update: async () => ({ id: 'session-audit-failure', presentCount: 1 }),
+          updateMany: async () => ({ count: 1 }),
+        },
+        user: { findFirst: async () => sampleActiveCadet },
+        leave: { findFirst: async () => null },
         auditLog: { create: async () => { throw new Error('Synthetic audit sink failure'); } },
       };
       try {

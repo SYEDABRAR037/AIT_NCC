@@ -3,6 +3,7 @@ import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { notifyLeaveDecision } from '../services/notification.service';
 import { canReviewLeaveAtStage } from '../services/workflowPolicy';
+import { normalizeNccDateOnly } from '../services/nccCalendarDate.service';
 
 // 1. Cadet submits a leave application
 export const submitLeave = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -19,8 +20,15 @@ export const submitLeave = async (req: AuthRequest, res: Response): Promise<void
       return;
     }
 
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    let start: Date;
+    let end: Date;
+    try {
+      start = normalizeNccDateOnly(String(startDate));
+      end = normalizeNccDateOnly(String(endDate));
+    } catch {
+      res.status(400).json({ success: false, message: 'Enter valid leave dates.' });
+      return;
+    }
     if (end < start) {
       res.status(400).json({ success: false, message: 'End date cannot be prior to start date' });
       return;

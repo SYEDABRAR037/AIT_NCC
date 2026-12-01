@@ -1,0 +1,210 @@
+.circular-scanner-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: rgba(7, 11, 18, 0.94);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+.circular-scanner-shell {
+  width: 100%;
+  max-width: 1120px;
+  background: #0d1117;
+  color: #e6edf3;
+  border: 1px solid #243041;
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.circular-scanner-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 1rem 1.35rem;
+  background: #111822;
+  border-bottom: 1px solid #222d3d;
+}
+
+.circular-scanner-body {
+  display: grid;
+  grid-template-columns: minmax(320px, 1.35fr) minmax(280px, 0.95fr);
+  gap: 1.5rem;
+  padding: 1.5rem;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .circular-scanner-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.circular-viewport-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.1rem;
+  padding: 1rem;
+  background: radial-gradient(circle at center, #141c27 0%, #0d1117 75%);
+  border: 1px solid #1f2a38;
+  border-radius: 14px;
+}
+
+.circular-ring-wrapper {
+  position: relative;
+  width: clamp(240px, 34vw, 330px);
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.circular-ring-border {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 3px dashed #3f4b5e;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  pointer-events: none;
+}
+
+.circular-ring-border.state-initializing,
+.circular-ring-border.state-verifying {
+  border-color: #f59e0b;
+  box-shadow: 0 0 28px rgba(245, 158, 11, 0.25);
+  animation: scanner-spin 5s linear infinite;
+}
+
+.circular-ring-border.state-ready {
+  border-color: #64748b;
+}
+
+.circular-ring-border.state-detected {
+  border-color: #22c55e;
+  box-shadow: 0 0 26px rgba(34, 197, 94, 0.25);
+}
+
+.circular-ring-border.state-success {
+  border-style: solid;
+  border-color: #22c55e;
+  box-shadow: 0 0 36px rgba(34, 197, 94, 0.45);
+}
+
+.circular-ring-border.state-warning {
+  border-style: solid;
+  border-color: #f59e0b;
+  box-shadow: 0 0 28px rgba(245, 158, 11, 0.35);
+}
+
+.circular-ring-border.state-error {
+  border-style: solid;
+  border-color: #ef4444;
+  box-shadow: 0 0 28px rgba(239, 68, 68, 0.35);
+}
+
+.circular-camera-mask {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #070a0f;
+  border: 2px solid #263344;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.circular-camera-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.circular-scan-beam {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #22c55e, transparent);
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.7);
+  animation: scan-beam-sweep 2.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.circular-quality-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.circular-quality-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.24rem 0.6rem;
+  border-radius: 999px;
+  background: #161f2c;
+  border: 1px solid #2a374a;
+  color: #9fb0c7;
+}
+
+.circular-quality-pill.ok {
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+}
+
+.circular-quality-pill.warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+.circular-side-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.circular-panel-card {
+  background: #111822;
+  border: 1px solid #222d3d;
+  border-radius: 12px;
+  padding: 1rem;
+}
+
+.circular-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.6rem;
+}
+
+.circular-stat-box {
+  background: #0c1118;
+  border: 1px solid #202a38;
+  border-radius: 8px;
+  padding: 0.65rem;
+  text-align: center;
+}
+
+@keyframes scanner-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes scan-beam-sweep {
+  0%, 100% { top: 20%; opacity: 0.35; }
+  50% { top: 78%; opacity: 0.95; }
+}

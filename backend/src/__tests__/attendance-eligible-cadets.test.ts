@@ -14,6 +14,8 @@ const originals = {
   trainingSessionCreate: prisma.trainingSession.create,
   trainingSessionUpdate: prisma.trainingSession.update,
   trainingAttendanceCount: prisma.trainingAttendance.count,
+  trainingAttendanceFindMany: prisma.trainingAttendance.findMany,
+  leaveFindMany: prisma.leave.findMany,
   attendanceNotificationFindMany: prisma.attendanceNotification.findMany,
   userCount: prisma.user.count,
   drillAssignmentsFindMany: prisma.drillInstructorAssignment.findMany,
@@ -33,6 +35,7 @@ let seniorAssignedCadetIds = ['synthetic-cadet-alpha'];
 let authSessionExists = true;
 let lastCadetQuery: any;
 let createdSessionData: any;
+let trainingSessionUpdateCalls = 0;
 const attendanceDate = new Date();
 const sessions = [
   { id: 'synthetic-session-alpha', title: 'Synthetic Alpha Session', targetPlatoon: 'Alpha', conductedBy: 'another-officer', date: attendanceDate, status: 'ACTIVE', expectedCount: 1, presentCount: 1, attendanceCadetIds: ['synthetic-cadet-alpha'] },
@@ -72,7 +75,10 @@ async function run() {
   }) : null;
   (prisma.user.findUnique as any) = async ({ where, select }: any) => {
     if (where.id === staffId) return { ...staff, role: staffRole };
-    if (select?.platoonName) return cadets.find((cadet) => cadet.id === where.id) || null;
+    if (select?.platoonName && !select?.fullName) {
+      const requestedIds = Array.isArray(where.id?.in) ? where.id.in : (typeof where.id === 'string' ? [where.id] : []);
+      return cadets.filter((cadet) => requestedIds.includes(cadet.id)).map(({ platoonName }) => ({ platoonName }));
+    }
     return null;
   };
   (prisma.user.findMany as any) = async (args: any) => {
@@ -114,10 +120,18 @@ async function run() {
     createdSessionData = data;
     return { id: 'synthetic-created-session', ...data };
   };
-  (prisma.trainingSession.update as any) = async ({ where, data }: any) => ({ id: where.id, ...data });
+  (prisma.trainingSession.update as any) = async ({ where, data }: any) => {
+    trainingSessionUpdateCalls++;
+    return { id: where.id, ...data };
+  };
   (prisma.trainingAttendance.count as any) = async ({ where }: any) => sessions
     .find((session) => session.id === where.sessionId)?.attendanceCadetIds
     .filter((cadetId) => (!where.cadetId?.in || where.cadetId.in.includes(cadetId)) && where.status === 'PRESENT').length || 0;
+  (prisma.trainingAttendance.findMany as any) = async ({ where }: any) => sessions
+    .find((candidate) => candidate.id === where.sessionId)?.attendanceCadetIds
+    .filter((cadetId) => !where.cadetId?.in || where.cadetId.in.includes(cadetId))
+    .map((cadetId) => ({ cadetId, status: 'PRESENT' })) || [];
+  (prisma.leave.findMany as any) = async () => [];
   (prisma.attendanceNotification.findMany as any) = async ({ where }: any) => notificationFixture.filter((item) => item.sessionId === where.sessionId);
   (prisma.user.count as any) = async () => cadets.length;
   (prisma.drillInstructorAssignment.findMany as any) = async () => assignedPlatoons.map((name) => ({ platoon: { name } }));
@@ -289,10 +303,21 @@ async function run() {
     const missingSeniorNotificationsBody = await missingSeniorNotifications.json();
     assert.deepEqual(await unrelatedSeniorNotifications.json(), missingSeniorNotificationsBody);
 
+    // Scoped reads must not persist a platoon-only present count into the
+    // session-wide counter.
+    const alphaSession = sessions[0];
+    const priorExpectedCount = alphaSession.expectedCount;
+    const priorPresentCount = alphaSession.presentCount;
+    alphaSession.expectedCount = 0;
+    alphaSession.presentCount = 0;
+    const updatesBeforeStats = trainingSessionUpdateCalls;
     const visibleSeniorStats = await liveStatsRequest('synthetic-session-alpha', 'SENIOR');
     assert.equal(visibleSeniorStats.status, 200);
     const visibleSeniorStatsBody = await visibleSeniorStats.json() as any;
     assert.equal(visibleSeniorStatsBody.sessionStatus, 'ACTIVE');
+    assert.equal(trainingSessionUpdateCalls, updatesBeforeStats, 'live statistics are read-only');
+    alphaSession.expectedCount = priorExpectedCount;
+    alphaSession.presentCount = priorPresentCount;
     const unrelatedSeniorStats = await liveStatsRequest('synthetic-session-bravo', 'SENIOR');
     const missingSeniorStats = await liveStatsRequest('synthetic-session-does-not-exist', 'SENIOR');
     assert.equal(unrelatedSeniorStats.status, 404);
@@ -361,6 +386,8 @@ async function run() {
     (prisma.trainingSession.create as any) = originals.trainingSessionCreate;
     (prisma.trainingSession.update as any) = originals.trainingSessionUpdate;
     (prisma.trainingAttendance.count as any) = originals.trainingAttendanceCount;
+    (prisma.trainingAttendance.findMany as any) = originals.trainingAttendanceFindMany;
+    (prisma.leave.findMany as any) = originals.leaveFindMany;
     (prisma.attendanceNotification.findMany as any) = originals.attendanceNotificationFindMany;
     (prisma.user.count as any) = originals.userCount;
     (prisma.drillInstructorAssignment.findMany as any) = originals.drillAssignmentsFindMany;

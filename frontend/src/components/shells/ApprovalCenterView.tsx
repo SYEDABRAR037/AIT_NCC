@@ -1018,10 +1018,10 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                     <CheckCircle2 size={22} style={{ color: 'var(--color-success)', flexShrink: 0 }} />
                     <div>
                       <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-success)' }}>
-                        BIOMETRIC TEMPLATE READY
+                        BIOMETRIC ENROLLMENT METADATA RECORDED
                       </div>
                       <div style={{ fontSize: '0.78rem', color: 'var(--color-success)', marginTop: '0.15rem' }}>
-                        128-dimensional facial embedding enrolled. Quality Score: {(viewCadetDossier.biometricTemplate.qualityScore * 100).toFixed(0)}%. Registered: {new Date(viewCadetDossier.biometricTemplate.registeredAt).toLocaleDateString()}.
+                        Enrollment metadata is on record. Quality Score: {(viewCadetDossier.biometricTemplate.qualityScore * 100).toFixed(0)}%. Recorded: {new Date(viewCadetDossier.biometricTemplate.registeredAt).toLocaleDateString()}. Automated attendance remains unavailable.
                       </div>
                     </div>
                   </div>
@@ -1040,10 +1040,10 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                     <X size={22} style={{ color: 'var(--color-error)', flexShrink: 0 }} />
                     <div>
                       <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-error)' }}>
-                        FACE NOT REGISTERED
+                        NO ENROLLMENT METADATA
                       </div>
                       <div style={{ fontSize: '0.78rem', color: 'var(--color-error)', marginTop: '0.15rem' }}>
-                        Cadet has not yet completed hardware facial scan. Must capture face before participating in live biometric parade muster.
+                        Face enrollment is unavailable and is not required. Manual attendance remains the supported muster workflow.
                       </div>
                     </div>
                   </div>
