@@ -3,6 +3,7 @@ import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
 import { attendanceCadetInScope } from '../services/attendanceScope';
+import { aggregateAttendanceStatuses } from '../services/attendanceSessionControl.service';
 import { assignedDrillPlatoonNames, drillInstructorCanAccessTarget } from '../services/drillInstructorScope';
 import { nccCalendarDayBounds, nccCalendarTimestampBounds, normalizeNccDateOnly } from '../services/nccCalendarDate.service';
 import {
@@ -827,8 +828,16 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       return;
     }
     if (['SESSION_NOT_ACTIVE', 'SESSION_NOT_VISIBLE', 'CADET_NOT_ELIGIBLE', 'NOT_ELIGIBLE', 'APPROVED_LEAVE', 'ALREADY_MARKED'].includes(error?.code)) {
-      const statusCode = error.code === 'SESSION_NOT_VISIBLE' ? 404 : error.code === 'SESSION_NOT_ACTIVE' ? 409 : error.code === 'ALREADY_MARKED' ? 409 : error.code === 'APPROVED_LEAVE' ? 400 : 403;
-      res.status(statusCode).json({ success: false, code: error.code, message: error.code === 'SESSION_NOT_VISIBLE' ? 'Attendance session not found.' : 'Attendance could not be recorded because eligibility or session state changed.' });
+      const messages: Record<string, string> = {
+        SESSION_NOT_VISIBLE: 'Attendance session not found or no longer in your authorized scope.',
+        SESSION_NOT_ACTIVE: 'This session is paused or closed. Resume it explicitly before marking attendance.',
+        CADET_NOT_ELIGIBLE: 'This cadet is no longer active or eligible for the session.',
+        NOT_ELIGIBLE: 'This cadet is outside your current assigned attendance scope.',
+        APPROVED_LEAVE: 'This cadet has approved leave for the session date and cannot be marked present.',
+        ALREADY_MARKED: 'This cadet is already marked present for the session.',
+      };
+      const statusCode = error.code === 'SESSION_NOT_VISIBLE' ? 404 : error.code === 'SESSION_NOT_ACTIVE' || error.code === 'ALREADY_MARKED' ? 409 : error.code === 'APPROVED_LEAVE' ? 400 : 403;
+      res.status(statusCode).json({ success: false, code: error.code, duplicate: error.code === 'ALREADY_MARKED', message: messages[error.code] });
       return;
     }
     if (error?.code === 'P2034') {
@@ -875,15 +884,11 @@ export const getMyAttendanceHistory = async (req: AuthRequest, res: Response): P
       orderBy: { session: { date: 'desc' } },
     });
 
-    const total = records.length;
-    const present = records.filter((r) => r.status === 'PRESENT').length;
-    const absent = records.filter((r) => r.status === 'ABSENT').length;
-    const excused = records.filter((r) => r.status === 'EXCUSED').length;
-    const percentage = total > 0 ? Math.round((present / total) * 100) : 0;
+    const stats = aggregateAttendanceStatuses(records.map((record) => record.status));
 
     res.json({
       success: true,
-      stats: { total, present, absent, excused, percentage },
+      stats,
       records,
     });
   } catch (error) {
@@ -925,11 +930,7 @@ export const getAttendanceSummary = async (req: AuthRequest, res: Response): Pro
     });
 
     const summary = cadets.map((c) => {
-      const total = c.trainingAttendances.length;
-      const present = c.trainingAttendances.filter((a) => a.status === 'PRESENT').length;
-      const absent = c.trainingAttendances.filter((a) => a.status === 'ABSENT').length;
-      const excused = c.trainingAttendances.filter((a) => a.status === 'EXCUSED').length;
-      const percentage = total > 0 ? Math.round((present / total) * 100) : 0;
+      const stats = aggregateAttendanceStatuses(c.trainingAttendances.map((attendance) => attendance.status));
 
       return {
         id: c.id,
@@ -938,7 +939,7 @@ export const getAttendanceSummary = async (req: AuthRequest, res: Response): Pro
         platoonName: c.platoonName,
         year: c.year,
         branch: c.branch,
-        stats: { total, present, absent, excused, percentage },
+        stats,
       };
     });
 
@@ -1305,11 +1306,6 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
       return;
     }
 
-    if (req.user.role !== 'ADMIN_ANO' && session.conductedBy !== req.user.id) {
-      res.status(403).json({ success: false, message: 'Only the session creator or an administrator may close this session.' });
-      return;
-    }
-
     const endTime = new Date().toLocaleTimeString('en-US', {
       hour: '2-digit',
       minute: '2-digit',
@@ -1342,13 +1338,10 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
 
       const lockedSession = await tx.trainingSession.findUnique({
         where: { id: session.id },
-        select: { id: true, title: true, activity: true, date: true, status: true, conductedBy: true, creatorRole: true, targetPlatoon: true },
+        select: { id: true, title: true, activity: true, date: true, status: true, targetPlatoon: true },
       });
       if (!lockedSession || lockedSession.status !== 'CLOSING') {
         throw Object.assign(new Error('Attendance session is no longer active.'), { code: 'SESSION_NOT_ACTIVE' });
-      }
-      if (req.user!.role !== 'ADMIN_ANO' && lockedSession.conductedBy !== req.user!.id) {
-        throw Object.assign(new Error('Attendance session is not visible.'), { code: 'SESSION_NOT_VISIBLE' });
       }
       if (!(await mayAccessAttendanceSession(req.user!.role, req.user!.id, lockedSession, tx))) {
         throw Object.assign(new Error('Attendance session is not visible.'), { code: 'SESSION_NOT_VISIBLE' });
@@ -1541,17 +1534,20 @@ export const setAttendanceSessionPaused = async (req: AuthRequest, res: Response
     const result = await prisma.$transaction(async (tx) => {
       const session = await tx.trainingSession.findUnique({
         where: { id: sessionId },
-        select: { id: true, status: true, conductedBy: true, targetPlatoon: true },
+        select: { id: true, status: true, targetPlatoon: true },
       });
       if (!session || !(await mayAccessAttendanceSession(req.user!.role, req.user!.id, session, tx))) {
         throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
       }
-      if (req.user!.role !== 'ADMIN_ANO' && session.conductedBy !== req.user!.id) {
-        throw Object.assign(new Error('SESSION_OWNER_REQUIRED'), { code: 'SESSION_OWNER_REQUIRED' });
-      }
       const changed = await tx.trainingSession.updateMany({
         where: { id: session.id, status: expectedStatus },
-        data: { status: desiredStatus },
+        data: {
+          status: desiredStatus,
+          ...(desiredStatus === 'PAUSED' ? {
+            pausedAt: new Date(), activeOperatorId: null, operatorLeaseToken: null,
+            operatorLockedAt: null, operatorLockExpiresAt: null,
+          } : { pausedAt: null }),
+        },
       });
       if (changed.count !== 1) throw Object.assign(new Error('SESSION_STATE_CHANGED'), { code: 'SESSION_STATE_CHANGED' });
       const updated = await tx.trainingSession.findUnique({ where: { id: session.id } });
@@ -1568,7 +1564,6 @@ export const setAttendanceSessionPaused = async (req: AuthRequest, res: Response
     res.json({ success: true, session: result, message: desiredStatus === 'PAUSED' ? 'Attendance session paused.' : 'Attendance session resumed.' });
   } catch (error: any) {
     if (error?.code === 'SESSION_NOT_VISIBLE') { res.status(404).json({ success: false, message: 'Attendance session not found.' }); return; }
-    if (error?.code === 'SESSION_OWNER_REQUIRED') { res.status(403).json({ success: false, message: 'Only the session creator or an administrator may control this session.' }); return; }
     if (error?.code === 'SESSION_STATE_CHANGED' || error?.code === 'P2034') { res.status(409).json({ success: false, code: 'SESSION_STATE_CHANGED', message: 'The session state changed. Refresh and try again.' }); return; }
     console.error('setAttendanceSessionPaused error:', error);
     res.status(500).json({ success: false, message: 'Attendance session could not be updated.' });

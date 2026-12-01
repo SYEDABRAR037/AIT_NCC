@@ -29,7 +29,7 @@ import {
   Menu,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { nccDateInputValue } from '../../utils/nccAttendanceUtils.mjs';
+import { attendanceMarkFeedback, nccDateInputValue } from '../../utils/nccAttendanceUtils.mjs';
 import { CadetProfileView } from './CadetProfileView';
 import { CadetLifecycleDialog, CadetLifecycleSubmission, CadetLifecycleAction } from './CadetLifecycleDialog';
 import { RequestCenterView } from './RequestCenterView';
@@ -581,20 +581,22 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
         alert('A correction reason of at least 8 characters is required.');
         return;
       }
-      const { ok, data } = await safeApiFetch(`/api/attendance/sessions/${sessionId}/mark`, {
+      const { ok, status: responseStatus, data } = await safeApiFetch(`/api/attendance/sessions/${sessionId}/mark`, {
         method: 'PATCH',
         body: JSON.stringify({ cadetId, status, correctionReason }),
       });
       if (ok && data?.success) {
+        alert(data.message || `Attendance updated to ${status}.`);
         fetchSessionDetails(sessionId);
         fetchAttendanceSessions();
         fetchAttendanceDashboardStats();
         fetchAttendanceHistory();
       } else {
-        alert(data?.message || 'Failed to mark attendance');
+        alert(attendanceMarkFeedback({ status: responseStatus, data }));
       }
     } catch (err) {
       console.error('Mark attendance error:', err);
+      alert(attendanceMarkFeedback({ data: { message: err instanceof Error ? err.message : undefined } }));
     }
   };
 
@@ -3146,8 +3148,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                 <span
                                   className="badge-institutional"
                                   style={{
-                                    backgroundColor: record.status === 'PRESENT' ? 'var(--color-success-soft)' : record.status === 'ABSENT' ? 'var(--color-error-soft)' : 'var(--color-warning-soft)',
-                                    color: record.status === 'PRESENT' ? 'var(--color-success)' : record.status === 'ABSENT' ? 'var(--color-error)' : 'var(--color-primary)',
+                                    backgroundColor: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--color-success-soft)' : record.status === 'ABSENT' ? 'var(--color-error-soft)' : 'var(--color-warning-soft)',
+                                    color: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--color-success)' : record.status === 'ABSENT' ? 'var(--color-error)' : 'var(--color-primary)',
                                   }}
                                 >
                                   {record.status}
@@ -3161,8 +3163,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                     style={{
                                       padding: '0.25rem 0.5rem',
                                       fontSize: '0.75rem',
-                                      backgroundColor: record.status === 'PRESENT' ? 'var(--navy-primary)' : 'var(--white-pure)',
-                                      color: record.status === 'PRESENT' ? 'var(--white-pure)' : 'var(--navy-primary)',
+                                      backgroundColor: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--navy-primary)' : 'var(--white-pure)',
+                                      color: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--white-pure)' : 'var(--navy-primary)',
                                       border: '1px solid var(--navy-primary)',
                                     }}
                                   >
@@ -3820,8 +3822,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                 <span
                                   className="badge-institutional"
                                   style={{
-                                    backgroundColor: record.status === 'PRESENT' ? 'var(--color-success-soft)' : record.status === 'ABSENT' ? 'var(--color-error-soft)' : 'var(--color-warning-soft)',
-                                    color: record.status === 'PRESENT' ? 'var(--color-success)' : record.status === 'ABSENT' ? 'var(--color-error)' : 'var(--color-primary)',
+                                    backgroundColor: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--color-success-soft)' : record.status === 'ABSENT' ? 'var(--color-error-soft)' : 'var(--color-warning-soft)',
+                                    color: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--color-success)' : record.status === 'ABSENT' ? 'var(--color-error)' : 'var(--color-primary)',
                                   }}
                                 >
                                   {record.status}
@@ -3835,8 +3837,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                     style={{
                                       padding: '0.25rem 0.5rem',
                                       fontSize: '0.75rem',
-                                      backgroundColor: record.status === 'PRESENT' ? 'var(--navy-primary)' : 'var(--white-pure)',
-                                      color: record.status === 'PRESENT' ? 'var(--white-pure)' : 'var(--navy-primary)',
+                                      backgroundColor: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--navy-primary)' : 'var(--white-pure)',
+                                      color: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--white-pure)' : 'var(--navy-primary)',
                                       border: '1px solid var(--navy-primary)',
                                     }}
                                   >
@@ -4340,12 +4342,12 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                 <span
                                   className="badge-institutional"
                                   style={{
-                                    backgroundColor: record.status === 'PRESENT' ? 'var(--color-success-soft)' : record.status === 'ABSENT' ? 'var(--color-error-soft)' : 'var(--color-warning-soft)',
-                                    color: record.status === 'PRESENT' ? 'var(--color-success)' : record.status === 'ABSENT' ? 'var(--color-error)' : 'var(--color-primary)',
+                                    backgroundColor: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--color-success-soft)' : record.status === 'ABSENT' ? 'var(--color-error-soft)' : 'var(--color-warning-soft)',
+                                    color: ['PRESENT', 'MANUAL_PRESENT'].includes(record.status) ? 'var(--color-success)' : record.status === 'ABSENT' ? 'var(--color-error)' : 'var(--color-primary)',
                                     fontWeight: 700,
                                   }}
                                 >
-                                  {record.status === 'PRESENT' && <Check size={11} style={{ display: 'inline', marginRight: '4px' }} />}
+                                  {['PRESENT', 'MANUAL_PRESENT'].includes(record.status) && <Check size={11} style={{ display: 'inline', marginRight: '4px' }} />}
                                   {record.status === 'ABSENT' && <X size={11} style={{ display: 'inline', marginRight: '4px' }} />}
                                   {record.status}
                                 </span>
@@ -5876,8 +5878,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               <span
                                 className="badge-institutional"
                                 style={{
-                                  backgroundColor: r.status === 'PRESENT' ? 'var(--color-success-soft)' : r.status === 'EXCUSED' ? 'var(--color-info-soft)' : 'var(--color-error-soft)',
-                                  color: r.status === 'PRESENT' ? 'var(--color-success)' : r.status === 'EXCUSED' ? 'var(--color-accent)' : 'var(--color-error)',
+                                  backgroundColor: ['PRESENT', 'MANUAL_PRESENT'].includes(r.status) ? 'var(--color-success-soft)' : r.status === 'EXCUSED' ? 'var(--color-info-soft)' : r.status === 'PENDING' || r.status === 'PENDING_REVIEW' ? 'var(--color-warning-soft)' : 'var(--color-error-soft)',
+                                  color: ['PRESENT', 'MANUAL_PRESENT'].includes(r.status) ? 'var(--color-success)' : r.status === 'EXCUSED' ? 'var(--color-accent)' : r.status === 'PENDING' || r.status === 'PENDING_REVIEW' ? 'var(--color-primary)' : 'var(--color-error)',
                                   fontSize: '0.7rem',
                                   padding: '0.15rem 0.4rem',
                                 }}

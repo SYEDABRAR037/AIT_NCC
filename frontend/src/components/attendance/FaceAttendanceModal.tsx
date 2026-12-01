@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle, Clock, ScanFace, X } from 'lucide-react';
 import { safeApiFetch } from '../../utils/api';
-import { normalizeClosedAttendanceSummary } from '../../utils/nccAttendanceUtils.mjs';
+import { attendanceMarkFeedback, normalizeClosedAttendanceSummary } from '../../utils/nccAttendanceUtils.mjs';
 
 interface FaceAttendanceModalProps {
   session: {
@@ -25,7 +25,7 @@ interface ManualRosterCadet {
   regimentalNumber: string;
   collegeRollNumber?: string | null;
   platoonName?: string | null;
-  attendanceStatus: 'PRESENT' | 'ABSENT' | 'EXCUSED' | null;
+  attendanceStatus: 'PRESENT' | 'MANUAL_PRESENT' | 'ABSENT' | 'EXCUSED' | 'PENDING' | 'PENDING_REVIEW' | null;
 }
 
 /**
@@ -85,13 +85,20 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   }, [cadets, search]);
 
   const markPresent = async (cadet: ManualRosterCadet) => {
-    if (sessionClosed || cadet.attendanceStatus === 'PRESENT' || markingCadetId) return;
+    if (sessionClosed || cadet.attendanceStatus === 'PRESENT' || cadet.attendanceStatus === 'MANUAL_PRESENT' || markingCadetId) return;
     setMarkingCadetId(cadet.id);
     setFeedback('');
     try {
+      const correctionReason = cadet.attendanceStatus
+        ? window.prompt('Enter the reason for correcting this attendance record (at least 8 characters):')?.trim()
+        : undefined;
+      if (cadet.attendanceStatus && (!correctionReason || correctionReason.length < 8)) {
+        setFeedback('A correction reason of at least 8 characters is required. No change was saved.');
+        return;
+      }
       const { ok, status, data } = await safeApiFetch(`/api/attendance/sessions/${session.id}/mark`, {
         method: 'PATCH',
-        body: JSON.stringify({ cadetId: cadet.id, status: 'PRESENT' }),
+        body: JSON.stringify({ cadetId: cadet.id, status: 'PRESENT', correctionReason }),
       });
       if (ok && data?.success) {
         setCadets((current) => current.map((row) => row.id === cadet.id
@@ -99,17 +106,23 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
           : row));
         setPresentCount((current) => current + 1);
         setFeedback(`${cadet.fullName} marked present manually.`);
+        const [statsResult, rosterResult] = await Promise.all([
+          safeApiFetch(`/api/attendance/sessions/${session.id}/live-stats`),
+          safeApiFetch(`/api/attendance/sessions/${session.id}/eligible-cadets`),
+        ]);
+        if (statsResult.ok && statsResult.data?.stats) setPresentCount(Number(statsResult.data.stats.present) || 0);
+        if (rosterResult.ok && Array.isArray(rosterResult.data?.cadets)) setCadets(rosterResult.data.cadets as ManualRosterCadet[]);
         onSessionUpdated();
-      } else if (status === 409 || data?.duplicate) {
+      } else if (data?.code === 'ALREADY_MARKED' || data?.duplicate) {
         setCadets((current) => current.map((row) => row.id === cadet.id
           ? { ...row, attendanceStatus: 'PRESENT' }
           : row));
         setFeedback('This cadet is already recorded as present for the session.');
       } else {
-        setFeedback(data?.message || 'Attendance could not be recorded.');
+        setFeedback(attendanceMarkFeedback({ status, data }));
       }
-    } catch {
-      setFeedback('Attendance could not be recorded. Check the connection and try again.');
+    } catch (error) {
+      setFeedback(attendanceMarkFeedback({ data: { message: error instanceof Error ? error.message : undefined } }));
     } finally {
       setMarkingCadetId(null);
     }
@@ -187,7 +200,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
         {!loadingRoster && !rosterError && (
           <div style={{ display: 'grid', gap: '0.45rem', maxHeight: '34vh', overflowY: 'auto' }}>
             {filteredCadets.map((cadet) => {
-              const present = cadet.attendanceStatus === 'PRESENT';
+              const present = cadet.attendanceStatus === 'PRESENT' || cadet.attendanceStatus === 'MANUAL_PRESENT';
               const marking = markingCadetId === cadet.id;
               return (
                 <div key={cadet.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', padding: '0.7rem', border: '1px solid var(--navy-border)', borderRadius: 7 }}>

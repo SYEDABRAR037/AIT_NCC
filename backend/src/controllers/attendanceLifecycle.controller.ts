@@ -58,6 +58,9 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
       if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, visible.targetPlatoon, tx))) {
         return { status: 403 as const, message: 'Attendance session is outside your assigned platoon scope.' };
       }
+      if (visible.status === 'PAUSED') {
+        return { status: 409 as const, code: 'SESSION_PAUSED', message: 'This session is paused. Use the explicit Resume action before opening the scanner.' };
+      }
       if (visible.status === 'CLOSED' || visible.status === 'CLOSING') {
         return { status: 400 as const, code: 'SESSION_CLOSED', message: 'Cannot start scanner on a closed or closing session.' };
       }
@@ -76,12 +79,11 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
       const claimed = await tx.trainingSession.updateMany({
         where: {
           id: sessionId,
-          status: { in: ['ACTIVE', 'PAUSED'] },
+          status: 'ACTIVE',
           ...lockCondition,
         },
         data: {
           status: 'ACTIVE',
-          pausedAt: null,
           activeOperatorId: req.user!.id,
           operatorLeaseToken: leaseToken,
           operatorLockedAt: now,
@@ -220,7 +222,9 @@ export const pauseAttendanceScanner = async (req: AuthRequest, res: Response): P
         return { status: 400 as const, code: 'SESSION_CLOSED', message: 'Session is already CLOSED.' };
       }
 
-      const lockGuard = req.user!.role === 'ADMIN_ANO'
+      // A currently assigned Senior or Platoon Senior can pause the shared
+      // fall-in. Drill Instructors retain the existing scanner-lease restriction.
+      const lockGuard = ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(req.user!.role)
         ? {}
         : {
             OR: [
@@ -242,7 +246,7 @@ export const pauseAttendanceScanner = async (req: AuthRequest, res: Response): P
         },
       });
       if (changed.count !== 1) {
-        return { status: 409 as const, code: 'OPERATOR_LOCK_CONFLICT', message: 'Only the active scanner operator or ANO may pause an active session.' };
+        return { status: 409 as const, code: 'OPERATOR_LOCK_CONFLICT', message: 'The scanner is controlled by another operator. The session was not paused.' };
       }
 
       const updated = await tx.trainingSession.findUnique({ where: { id: sessionId } });
@@ -437,25 +441,58 @@ export const getAttendanceHistory = async (req: AuthRequest, res: Response): Pro
 
     const sessions = await prisma.trainingSession.findMany({
       where,
-      include: { attendance: { select: { status: true, cadetId: true } } },
+      include: {
+        attendance: {
+          where: sessionScope.authorizedCadetIds === null ? {} : { cadetId: { in: sessionScope.authorizedCadetIds } },
+          select: {
+            cadetId: true, status: true, verificationMethod: true, verificationStatus: true,
+            createdAt: true, updatedAt: true, correctionReason: true,
+            cadet: { select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, wingCategory: true } },
+          },
+        },
+      },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       take: 100,
     });
 
-    const authorizedIds = sessionScope.authorizedCadetIds;
-    res.json({
-      success: true,
-      count: sessions.length,
-      history: sessions.map((s) => {
-        const rows = authorizedIds === null
-          ? s.attendance
-          : s.attendance.filter((a) => authorizedIds.includes(a.cadetId));
-        const present = rows.filter((a) => isPresentAttendanceStatus(a.status)).length;
-        const excused = rows.filter((a) => a.status === 'EXCUSED').length;
-        const absent = rows.filter((a) => a.status === 'ABSENT').length;
-        const pendingReview = rows.filter((a) => a.status === 'PENDING_REVIEW').length;
-        const expected = s.expectedCount > 0 ? s.expectedCount : present + absent + pendingReview;
-        const percentage = expected > 0 ? Math.round((present / expected) * 10000) / 100 : 0;
+    const authorizedCadetFilter = sessionScope.authorizedCadetIds === null ? {} : { id: { in: sessionScope.authorizedCadetIds } };
+    const activeCadets = await prisma.user.findMany({
+      where: { role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] }, ...authorizedCadetFilter },
+      select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, wingCategory: true },
+    });
+    const dateBounds = sessions.map((session) => nccCalendarDayBounds(session.date));
+    const earliestDate = dateBounds.length ? new Date(Math.min(...dateBounds.map((bounds) => bounds.start.getTime()))) : null;
+    const latestDate = dateBounds.length ? new Date(Math.max(...dateBounds.map((bounds) => bounds.end.getTime()))) : null;
+    const leaveRows = activeCadets.length && earliestDate && latestDate
+      ? await prisma.leave.findMany({
+        where: {
+          cadetId: { in: activeCadets.map((cadet) => cadet.id) }, status: 'APPROVED',
+          startDate: { lte: latestDate }, endDate: { gte: earliestDate },
+        },
+        select: { cadetId: true, startDate: true, endDate: true },
+      })
+      : [];
+
+    const history = sessions.map((s) => {
+        const sessionTarget = s.targetPlatoon || 'Unit Contingent';
+        const scopedAttendance = s.attendance.filter((record: any) =>
+          !sessionTarget || ['All Cadets', 'Unit Contingent'].includes(sessionTarget) || record.cadet.platoonName === sessionTarget,
+        );
+        const roster = s.status === 'CLOSED'
+          ? scopedAttendance.map((record: any) => record.cadet)
+          : activeCadets.filter((cadet) => !sessionTarget || ['All Cadets', 'Unit Contingent'].includes(sessionTarget) || cadet.platoonName === sessionTarget);
+        const rosterIds = new Set(roster.map((cadet) => cadet.id));
+        const rows = scopedAttendance.filter((record: any) => rosterIds.has(record.cadetId));
+        const bounds = nccCalendarDayBounds(s.date);
+        const leaveIds = s.status === 'CLOSED'
+          ? new Set<string>()
+          : new Set(leaveRows.filter((leave) => leave.startDate <= bounds.end && leave.endDate >= bounds.start && rosterIds.has(leave.cadetId)).map((leave) => leave.cadetId));
+        const report = computeSessionAttendanceReport({
+          reportingRoster: roster,
+          attendanceRecords: rows,
+          approvedLeaveCadetIds: leaveIds,
+          isClosed: s.status === 'CLOSED',
+        });
         return {
           id: s.id,
           title: s.title,
@@ -468,15 +505,17 @@ export const getAttendanceHistory = async (req: AuthRequest, res: Response): Pro
           notes: s.notes,
           date: s.date,
           status: s.status,
-          expectedCount: expected,
-          presentCount: present,
-          absentCount: absent,
-          excusedCount: excused,
-          pendingReviewCount: pendingReview,
-          attendancePercentage: percentage,
+          expectedCount: report.totals.expected,
+          totalRosterCount: report.totals.totalRoster,
+          presentCount: report.totals.present,
+          absentCount: report.totals.absent,
+          excusedCount: report.totals.excused,
+          pendingCount: report.totals.pending,
+          pendingReviewCount: report.totals.pendingReviewCount,
+          attendancePercentage: report.totals.attendancePercentage,
         };
-      }),
-    });
+      });
+    res.json({ success: true, count: history.length, history });
   } catch (error) {
     console.error('getAttendanceHistory error:', error);
     res.status(500).json({ success: false, message: 'Failed to retrieve attendance history.' });

@@ -2,6 +2,8 @@ import { Request, Response } from 'express';
 import { createHash } from 'crypto';
 import { prisma } from '../db';
 import { calculatePerformance } from '../services/performance.service';
+import { isPresentAttendanceStatus } from '../services/attendanceSessionControl.service';
+import { normalizeNccDateOnly } from '../services/nccCalendarDate.service';
 
 const assessorCategories: Record<string, string[]> = {
   ADMIN_ANO: ['DRILL', 'FITNESS', 'TRAINING', 'CAMP_EVENT', 'CERT_ACHIEVEMENT', 'DISCIPLINE_LEADERSHIP'],
@@ -27,11 +29,13 @@ async function canView(req: Request, cadetId: string) {
   return false;
 }
 
-function range(period: string, dateInput?: string) {
-  const date = dateInput && !Number.isNaN(Date.parse(dateInput)) ? new Date(dateInput) : new Date();
-  if (period === 'MONTHLY') return { start: new Date(date.getFullYear(), date.getMonth(), 1), end: new Date(date.getFullYear(), date.getMonth() + 1, 1) };
-  if (period === 'QUARTERLY') { const month = Math.floor(date.getMonth() / 3) * 3; return { start: new Date(date.getFullYear(), month, 1), end: new Date(date.getFullYear(), month + 3, 1) }; }
-  if (period === 'ANNUAL') return { start: new Date(date.getFullYear(), 0, 1), end: new Date(date.getFullYear() + 1, 0, 1) };
+export function getPerformanceDateRange(period: string, dateInput?: string, now = new Date()) {
+  const date = normalizeNccDateOnly(dateInput && !Number.isNaN(Date.parse(dateInput)) ? dateInput : now);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  if (period === 'MONTHLY') return { start: new Date(Date.UTC(year, month, 1)), end: new Date(Date.UTC(year, month + 1, 1)) };
+  if (period === 'QUARTERLY') { const quarterStartMonth = Math.floor(month / 3) * 3; return { start: new Date(Date.UTC(year, quarterStartMonth, 1)), end: new Date(Date.UTC(year, quarterStartMonth + 3, 1)) }; }
+  if (period === 'ANNUAL') return { start: new Date(Date.UTC(year, 0, 1)), end: new Date(Date.UTC(year + 1, 0, 1)) };
   return { start: new Date(0), end: new Date(8640000000000000) };
 }
 
@@ -41,11 +45,11 @@ export async function getPerformance(req: Request, res: Response) {
   if (!cadetId || !(await canView(req, cadetId))) return res.status(403).json({ success: false, message: 'You are not authorized to view this cadet performance record.' });
   const period = String(req.query.period || 'SERVICE').toUpperCase();
   if (!['MONTHLY', 'QUARTERLY', 'ANNUAL', 'SERVICE'].includes(period)) return res.status(400).json({ success: false, message: 'Invalid reporting period.' });
-  const { start, end } = range(period, typeof req.query.date === 'string' ? req.query.date : undefined);
+  const { start, end } = getPerformanceDateRange(period, typeof req.query.date === 'string' ? req.query.date : undefined);
   const cadet = await prisma.user.findUnique({ where: { id: cadetId }, select: { id: true, fullName: true, regimentalNumber: true, rank: true, platoonName: true, year: true, company: true } });
   if (!cadet) return res.status(404).json({ success: false, message: 'Cadet not found.' });
   const [attendances, assessments, camps, certificates, snapshots] = await Promise.all([
-    prisma.trainingAttendance.findMany({ where: { cadetId, verificationStatus: 'VERIFIED', session: { date: { gte: start, lt: end } }, status: { in: ['PRESENT', 'ABSENT', 'EXCUSED'] } }, select: { status: true, session: { select: { date: true } } }, orderBy: { session: { date: 'asc' } } }),
+    prisma.trainingAttendance.findMany({ where: { cadetId, session: { date: { gte: start, lt: end } }, status: { in: ['PRESENT', 'MANUAL_PRESENT', 'ABSENT', 'EXCUSED', 'PENDING', 'PENDING_REVIEW'] } }, select: { status: true, session: { select: { date: true } } }, orderBy: { session: { date: 'asc' } } }),
     prisma.performanceAssessment.findMany({ where: { cadetId, assessmentDate: { gte: start, lt: end } }, orderBy: { assessmentDate: 'asc' }, select: { id: true, category: true, score: true, title: true, feedback: true, assessmentDate: true, evaluator: { select: { fullName: true, role: true } } } }),
     prisma.campParticipant.findMany({ where: { cadetId }, select: { status: true, camp: { select: { name: true, campType: true, startDate: true } } } }),
     prisma.certificate.findMany({ where: { cadetId, status: 'VALID' }, select: { certificateType: true, title: true, grade: true, issueDate: true } }),
@@ -53,7 +57,7 @@ export async function getPerformance(req: Request, res: Response) {
   ]);
   const eligible = attendances.filter((item) => item.status !== 'EXCUSED');
   const categories: Record<string, number | null> = {
-    ATTENDANCE: eligible.length ? (eligible.filter((item) => item.status === 'PRESENT').length / eligible.length) * 100 : null,
+    ATTENDANCE: eligible.length ? (eligible.filter((item) => isPresentAttendanceStatus(item.status)).length / eligible.length) * 100 : null,
     DRILL: null, FITNESS: null, TRAINING: null, CAMP_EVENT: null, CERT_ACHIEVEMENT: null, DISCIPLINE_LEADERSHIP: null,
   };
   for (const category of ['DRILL', 'FITNESS', 'TRAINING', 'CAMP_EVENT', 'CERT_ACHIEVEMENT', 'DISCIPLINE_LEADERSHIP']) {
@@ -67,7 +71,7 @@ export async function getPerformance(req: Request, res: Response) {
     create: { cadetId, period, periodStart: start, periodEnd: end, overallScore: scorecard.score, grade: scorecard.grade, completeness: scorecard.completeness, categories: scorecard.categories as any, sourceDigest: digest },
     update: {},
   });
-  return res.json({ success: true, cadet, period: { type: period, start, end }, scorecard, attendance: { present: attendances.filter((item) => item.status === 'PRESENT').length, absent: attendances.filter((item) => item.status === 'ABSENT').length, excused: attendances.filter((item) => item.status === 'EXCUSED').length, trend: attendances.map((item) => ({ date: item.session.date, present: item.status === 'PRESENT' })) }, assessments, participation: { camps, certificates }, history: [snapshot, ...snapshots.filter((item) => item.id !== snapshot.id)] });
+  return res.json({ success: true, cadet, period: { type: period, start, end }, scorecard, attendance: { present: attendances.filter((item) => isPresentAttendanceStatus(item.status)).length, absent: attendances.filter((item) => item.status === 'ABSENT').length, excused: attendances.filter((item) => item.status === 'EXCUSED').length, pending: attendances.filter((item) => item.status === 'PENDING' || item.status === 'PENDING_REVIEW').length, trend: attendances.map((item) => ({ date: item.session.date, present: isPresentAttendanceStatus(item.status) })) }, assessments, participation: { camps, certificates }, history: [snapshot, ...snapshots.filter((item) => item.id !== snapshot.id)] });
 }
 
 export async function createPerformanceAssessment(req: Request, res: Response) {
