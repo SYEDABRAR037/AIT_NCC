@@ -1,5 +1,5 @@
 // Static asset caching only. Pages and every API/auth request remain network-only.
-const CACHE_NAME = 'ncc-static-v2';
+const CACHE_NAME = 'ncc-static-v3';
 const PRECACHE_ASSETS = [
   '/manifest.json',
   '/assets/logos/ncc_logo.png',
@@ -48,7 +48,21 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     fetch(event.request).then(async (networkResponse) => {
-      if (networkResponse.ok && networkResponse.type === 'basic') {
+      const contentType = networkResponse.headers.get('content-type') || '';
+      const expectedMimeTypes = {
+        js: /(?:application|text)\/(?:java|ecma)script/i,
+        css: /text\/css/i,
+        json: /application\/(?:json|manifest\+json)/i,
+        bin: /application\/(?:octet-stream|x-protobuf)/i,
+        woff2: /font\/woff2|application\/font-woff/i,
+      };
+      const extension = requestUrl.pathname.split('.').pop()?.toLowerCase() || '';
+      const expectedMime = expectedMimeTypes[extension];
+      const isExpectedMime = expectedMime
+        ? expectedMime.test(contentType)
+        : !contentType.includes('text/html');
+
+      if (networkResponse.ok && networkResponse.type === 'basic' && isExpectedMime) {
         const cache = await caches.open(CACHE_NAME);
         await cache.put(event.request, networkResponse.clone());
       }
