@@ -2,6 +2,13 @@
 
 **Status:** No cloud database, service, deployment, email or migration was created or run. No commit or push was made. Configure services one at a time and stop at each owner approval gate.
 
+## Frontend API routing policy
+
+- Production `main` builds must use `VITE_API_BASE_URL=https://ait-ncc-backend.onrender.com` with both public-preview flags set to `false`. The build fails if this explicit production configuration is missing.
+- The `ncc-staging` branch uses only `https://ait-ncc-backend-staging.onrender.com` with public-preview flags set to `false`.
+- Deploy previews and other branch previews remain static-only. They do not inherit a production or staging API URL; `/api/*` returns a JSON 404 explaining that the backend is disabled instead of falling through to the SPA document.
+- `VITE_API_BASE_URL` is public build-time configuration, never a credential. Production/staging backend actions remain subject to existing authentication and authorization.
+
 ## Current preserved state
 
 - Local branch: `deployment-preparation`. Existing edits and untracked files are preserved; none were staged or discarded.

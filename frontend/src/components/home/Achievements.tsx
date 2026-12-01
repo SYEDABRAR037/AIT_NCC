@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Award, Trophy, Medal, Calendar, User } from 'lucide-react';
-import { getApiBaseUrl } from '../../utils/api';
+import { fetchJsonApi } from '../../utils/api';
 
 interface AchievementItem {
   id: string;
@@ -19,10 +19,9 @@ export const Achievements: React.FC = () => {
   useEffect(() => {
     const controller = new AbortController();
 
-    fetch(`${getApiBaseUrl()}/api/public/achievements`, { signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.success && Array.isArray(data.achievements)) {
+    fetchJsonApi('/api/public/achievements', { signal: controller.signal })
+      .then(({ ok, data }) => {
+        if (ok && data?.success && Array.isArray(data.achievements)) {
           setAchievements(data.achievements);
         } else {
           setAchievements([]);

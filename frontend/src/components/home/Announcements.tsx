@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { fetchJsonApi } from '../../utils/api';
 import { Bell, AlertCircle, FileText } from 'lucide-react';
 
 interface NoticeItem {
@@ -15,11 +16,10 @@ export const Announcements: React.FC = () => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch('/api/public/notices')
-      .then((res) => res.json())
+    fetchJsonApi('/api/public/notices')
       .then((data) => {
-        if (data.success && data.notices) {
-          setNotices(data.notices);
+        if (data.ok && data.data.success && data.data.notices) {
+          setNotices(data.data.notices);
         }
       })
       .catch((err) => console.error('Notices fetch error:', err))

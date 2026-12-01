@@ -3,7 +3,7 @@
  * Handles base URL resolution (VITE_API_BASE_URL / Netlify proxy / Localhost Vite dev)
  * and guards against HTML doctype error pages (e.g. Netlify 404 / 500 HTML responses).
  */
-import { resolveApiBaseUrl } from './apiBaseUrl.mjs';
+import { parseJsonApiResponse, resolveApiBaseUrl, resolveApiRequestUrl } from './apiBaseUrl.mjs';
 
 export const isPublicPreviewMode = (): boolean => import.meta.env.VITE_PUBLIC_PREVIEW_MODE === 'true';
 
@@ -28,10 +28,16 @@ export const resolveApiUrl = (endpoint: string): string => {
   if (endpoint.startsWith('http://') || endpoint.startsWith('https://')) {
     return endpoint;
   }
-  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return resolveApiRequestUrl(endpoint, {
+    apiBaseUrl: getApiBaseUrl(),
+    hostname: typeof window !== 'undefined' ? window.location.hostname : 'localhost',
+  });
+};
 
-  const base = getApiBaseUrl();
-  return `${base}${cleanEndpoint}`;
+export const fetchJsonApi = async <T = any>(endpoint: string, options: RequestInit = {}) => {
+  const response = await fetch(resolveApiUrl(endpoint), options);
+  const data = await parseJsonApiResponse(response, endpoint) as T;
+  return { ok: response.ok, status: response.status, data };
 };
 
 export const getAuthToken = (): string | null => {
@@ -89,26 +95,8 @@ export const safeApiFetch = async <T = any>(
     clearTimeout(timer);
   }
 
-  const contentType = res.headers.get('content-type') || '';
-
-  // Check if server returned HTML (e.g. <!DOCTYPE html> Netlify catch-all or error page)
-  if (contentType.includes('text/html')) {
-    const text = await res.text();
-    if (text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
-      throw new Error(
-        `Institutional Server Notice: Backend endpoint (${endpoint}) returned HTML instead of JSON. Ensure the command server is running.`
-      );
-    }
-    try {
-      const parsed = JSON.parse(text);
-      return { ok: res.ok, status: res.status, data: parsed };
-    } catch {
-      throw new Error(`Invalid response format from API endpoint (HTTP ${res.status}).`);
-    }
-  }
-
   try {
-    const data = await res.json();
+    const data = await parseJsonApiResponse(res, endpoint);
     if (res.status === 401) {
       // Server rejected token as invalid or expired; clear stale credentials
       try {

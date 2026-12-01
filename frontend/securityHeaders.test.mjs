@@ -33,8 +33,10 @@ try {
     production = generateNetlifyFiles({
       CONTEXT: 'production',
       BRANCH: 'main',
-      VITE_PUBLIC_PREVIEW_MODE: 'true',
-      NCC_PUBLIC_PREVIEW_MODE: 'true',
+      NCC_PRODUCTION_API_MODE: 'true',
+      VITE_PUBLIC_PREVIEW_MODE: 'false',
+      NCC_PUBLIC_PREVIEW_MODE: 'false',
+      VITE_API_BASE_URL: 'https://ait-ncc-backend.onrender.com',
     }, path.join(temporaryRoot, 'production'));
     staging = generateNetlifyFiles({
       CONTEXT: 'branch-deploy',
@@ -51,9 +53,13 @@ try {
   const productionHeaders = readFileSync(production.headersFile, 'utf8');
   const productionRedirects = readFileSync(production.redirectsFile, 'utf8');
   assertCommonHeaders(productionHeaders);
-  assert.match(productionHeaders, /connect-src 'self' /);
+  assert.match(productionHeaders, /connect-src[^;]*https:\/\/ait-ncc-backend\.onrender\.com/);
   assert.doesNotMatch(productionHeaders, /ait-ncc-backend-staging\.onrender\.com/);
-  assert.doesNotMatch(productionRedirects, /\/api\/\*/);
+  const productionProxyPosition = productionRedirects.indexOf('/api/*');
+  const productionSpaPosition = productionRedirects.indexOf('/*    /index.html   200');
+  assert.ok(productionProxyPosition >= 0, 'Production API proxy rule is missing');
+  assert.ok(productionSpaPosition > productionProxyPosition, 'Production API proxy must precede the SPA fallback');
+  assert.match(productionRedirects, /\/api\/\*\s+https:\/\/ait-ncc-backend\.onrender\.com\/api\/:splat\s+200!/);
   assert.match(productionRedirects, /\/\*\s+\/index\.html\s+200/);
 
   const stagingHeaders = readFileSync(staging.headersFile, 'utf8');

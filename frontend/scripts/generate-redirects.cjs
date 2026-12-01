@@ -3,6 +3,8 @@ const path = require('path');
 
 const STAGING_BRANCH = 'ncc-staging';
 const STAGING_BACKEND_URL = 'https://ait-ncc-backend-staging.onrender.com';
+const PRODUCTION_BRANCH = 'main';
+const PRODUCTION_BACKEND_URL = 'https://ait-ncc-backend.onrender.com';
 const previewContexts = new Set(['deploy-preview', 'branch-deploy']);
 const previewBranches = new Set(['codex/ncc-release-candidate-20261028']);
 
@@ -10,6 +12,7 @@ function resolveBuildConfiguration(env = process.env) {
   const deployContext = (env.CONTEXT || '').trim().toLowerCase();
   const deployBranch = (env.BRANCH || '').trim();
   const isNccStagingBranchDeploy = deployContext === 'branch-deploy' && deployBranch === STAGING_BRANCH;
+  const isMainProductionDeploy = deployContext === 'production' && deployBranch === PRODUCTION_BRANCH;
   const hasStagingApiConfiguration = env.NCC_STAGING_API_MODE === 'true'
     && env.VITE_PUBLIC_PREVIEW_MODE === 'false'
     && env.NCC_PUBLIC_PREVIEW_MODE === 'false'
@@ -22,9 +25,18 @@ function resolveBuildConfiguration(env = process.env) {
     throw new Error('The ncc-staging branch deploy is missing its explicit staging API build configuration.');
   }
 
+  const hasProductionApiConfiguration = env.NCC_PRODUCTION_API_MODE === 'true'
+    && env.VITE_PUBLIC_PREVIEW_MODE === 'false'
+    && env.NCC_PUBLIC_PREVIEW_MODE === 'false'
+    && env.VITE_API_BASE_URL === PRODUCTION_BACKEND_URL;
+  if (isMainProductionDeploy && !hasProductionApiConfiguration) {
+    throw new Error('The main production deploy is missing its explicit production API build configuration.');
+  }
+
   const isStagingApiBuild = isNccStagingBranchDeploy && hasStagingApiConfiguration;
+  const isProductionApiBuild = isMainProductionDeploy && hasProductionApiConfiguration;
   const isNetlifyBuild = Boolean(deployContext);
-  const isPublicPreview = !isStagingApiBuild && (
+  const isPublicPreview = !isStagingApiBuild && !isProductionApiBuild && (
     isNetlifyBuild
     || env.VITE_PUBLIC_PREVIEW_MODE === 'true'
     || env.NCC_PUBLIC_PREVIEW_MODE === 'true'
@@ -33,19 +45,21 @@ function resolveBuildConfiguration(env = process.env) {
     || (deployContext === 'production' && deployBranch === 'main')
   );
 
-  // Netlify builds may use an API target only for the explicitly approved
-  // staging branch. Local builds retain their existing development config.
-  const targetUrl = isStagingApiBuild
+  // Netlify API targets are explicit per environment: main gets production,
+  // ncc-staging gets staging, and every other Netlify context stays static-only.
+  const targetUrl = isProductionApiBuild
+    ? PRODUCTION_BACKEND_URL
+    : isStagingApiBuild
     ? STAGING_BACKEND_URL
     : isNetlifyBuild || isPublicPreview
       ? ''
       : env.VITE_API_BASE_URL || env.BACKEND_URL || '';
 
-  return { deployContext, deployBranch, isStagingApiBuild, isPublicPreview, targetUrl };
+  return { deployContext, deployBranch, isStagingApiBuild, isProductionApiBuild, isPublicPreview, targetUrl };
 }
 
 function generateNetlifyFiles(env = process.env, outputDirectory) {
-  const { isStagingApiBuild, isPublicPreview, targetUrl } = resolveBuildConfiguration(env);
+  const { isStagingApiBuild, isProductionApiBuild, isPublicPreview, targetUrl } = resolveBuildConfiguration(env);
   const distDirectory = outputDirectory || path.resolve(__dirname, '../dist');
   const redirectsFile = path.join(distDirectory, '_redirects');
   const headersFile = path.join(distDirectory, '_headers');
@@ -55,7 +69,16 @@ function generateNetlifyFiles(env = process.env, outputDirectory) {
 
   if (targetUrl && targetUrl.trim().startsWith('http')) {
     const cleanTarget = targetUrl.trim().replace(/\/$/, '');
-    content += `# ${isStagingApiBuild ? 'Staging' : 'Development'} API proxy\n/api/*  ${cleanTarget}/api/:splat  200!\n\n`;
+    const targetLabel = isProductionApiBuild ? 'Production' : isStagingApiBuild ? 'Staging' : 'Development';
+    content += `# ${targetLabel} API proxy\n/api/*  ${cleanTarget}/api/:splat  200!\n\n`;
+  }
+
+  if (isPublicPreview) {
+    content += '# API is intentionally unavailable in static public previews. Do not fall through to the SPA.\n/api/*  /api-unavailable.json  404!\n\n';
+    fs.writeFileSync(path.join(distDirectory, 'api-unavailable.json'), JSON.stringify({
+      success: false,
+      message: 'Backend API is disabled for this public preview.',
+    }), 'utf8');
   }
 
   // Single Page Application fallback for React routing
@@ -120,7 +143,7 @@ function generateNetlifyFiles(env = process.env, outputDirectory) {
   const previewHeaders = isPublicPreview ? '  X-Robots-Tag: noindex, nofollow\n' : '';
   fs.writeFileSync(headersFile, `${headerContent}  Permissions-Policy: ${permissionsPolicy}\n${previewHeaders}`, 'utf8');
 
-  console.log(`[Netlify Build] Generated ${isPublicPreview ? 'preview-only' : isStagingApiBuild ? 'staging API' : 'production'} _redirects and _headers.`);
+  console.log(`[Netlify Build] Generated ${isPublicPreview ? 'preview-only' : isStagingApiBuild ? 'staging API' : isProductionApiBuild ? 'production API' : 'development'} _redirects and _headers.`);
   return { redirectsFile, headersFile, isPublicPreview, targetUrl };
 }
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Users, Shield, Calendar, Tent, Activity, RefreshCw } from 'lucide-react';
+import { fetchJsonApi } from '../../utils/api';
 
 interface StatsData {
   totalApprovedCadets: number;
@@ -18,9 +19,8 @@ export const PublicStats: React.FC = () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch('/api/public/stats');
-      if (!res.ok) throw new Error('Failed to query database statistics');
-      const data = await res.json();
+      const { ok, data } = await fetchJsonApi('/api/public/stats');
+      if (!ok) throw new Error('Failed to query database statistics');
       if (data.success && data.stats) {
         setStats(data.stats);
       } else {
