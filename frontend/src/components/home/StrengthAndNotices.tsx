@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Users, Building, Flag, Calendar, Bell, ArrowRight, X, FileText, AlertCircle } from 'lucide-react';
 import { useAccessibleDialog } from '../../hooks/useAccessibleDialog';
+import { fetchJsonApi } from '../../utils/api';
 
 interface StatsData {
   totalApprovedCadets: number;
@@ -33,22 +34,20 @@ export const StrengthAndNotices: React.FC = () => {
 
   useEffect(() => {
     // 1. Fetch real public stats
-    fetch('/api/public/stats')
-      .then((res) => res.json())
+    fetchJsonApi('/api/public/stats')
       .then((data) => {
-        if (data.success && data.stats) {
-          setStats(data.stats);
+        if (data.ok && data.data.success && data.data.stats) {
+          setStats(data.data.stats);
         }
       })
       .catch((err) => console.error('Error fetching stats:', err))
       .finally(() => setLoadingStats(false));
 
     // 2. Fetch real public notices
-    fetch('/api/public/notices')
-      .then((res) => res.json())
+    fetchJsonApi('/api/public/notices')
       .then((data) => {
-        if (data.success && data.notices) {
-          setNotices(data.notices);
+        if (data.ok && data.data.success && data.data.notices) {
+          setNotices(data.data.notices);
         }
       })
       .catch((err) => console.error('Error fetching notices:', err))
