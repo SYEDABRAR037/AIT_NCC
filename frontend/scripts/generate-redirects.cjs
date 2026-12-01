@@ -73,9 +73,6 @@ function generateNetlifyFiles(env = process.env, outputDirectory) {
       'FaceEnrollmentModal-',
       'SessionReportModal-',
       'face-api',
-      'LoginModal-',
-      'OTPVerification-',
-      'RegisterModal-',
       'RoleShellView-',
       'DigitalIdView-',
     ];

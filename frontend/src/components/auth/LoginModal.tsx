@@ -262,6 +262,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
             </button>
           </form>}
 
+          <p style={{ margin: '1rem 0 0', textAlign: 'center', fontSize: '0.88rem' }}>
+            New cadet? <a href="/register">Register here</a>.
+          </p>
+
         </div>
       </div>
 

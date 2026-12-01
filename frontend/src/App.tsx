@@ -1,4 +1,4 @@
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CinematicIntro } from './components/cinematic/CinematicIntro';
 import { Header } from './components/home/Header';
@@ -18,11 +18,44 @@ import { Footer } from './components/home/Footer';
 import { MeetOurSeniors } from './components/home/MeetOurSeniors';
 import { HelpButton } from './components/common/HelpButton';
 import { isPublicPreviewMode } from './utils/api';
+import { getAuthPageFromPath, getPathForAuthPage, type AuthPage } from './utils/authRoute.mjs';
 
 const LoginModal = React.lazy(() => import('./components/auth/LoginModal').then((module) => ({ default: module.LoginModal })));
 const RegisterModal = React.lazy(() => import('./components/auth/RegisterModal').then((module) => ({ default: module.RegisterModal })));
 const RoleShellView = React.lazy(() => import('./components/shells/RoleShellView').then((module) => ({ default: module.RoleShellView })));
 const DigitalIdVerification = React.lazy(() => import('./components/digitalId/DigitalIdView').then((module) => ({ default: module.DigitalIdVerification })));
+
+interface AuthChunkBoundaryProps {
+  children: React.ReactNode;
+  onClose: () => void;
+}
+
+class AuthChunkBoundary extends React.Component<AuthChunkBoundaryProps, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div role="alertdialog" aria-labelledby="auth-load-error-title" style={{ position: 'fixed', zIndex: 20000, inset: 0, display: 'grid', placeContent: 'center', padding: '1.5rem', background: 'rgba(7, 24, 45, 0.82)' }}>
+          <section style={{ maxWidth: '32rem', padding: '1.5rem', borderRadius: '0.75rem', background: '#fff', color: '#10243e', boxShadow: '0 20px 60px rgba(0,0,0,.3)' }}>
+            <h2 id="auth-load-error-title">This page could not be loaded</h2>
+            <p>The login or registration files did not load. Check your connection, then reload this page.</p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+              <button type="button" onClick={() => window.location.reload()}>Reload page</button>
+              <button type="button" onClick={this.props.onClose}>Return to home</button>
+            </div>
+          </section>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
 
 const RouteLoadingFallback: React.FC = () => (
   <div role="status" aria-live="polite" className="app-route-loading">
@@ -33,16 +66,33 @@ const RouteLoadingFallback: React.FC = () => (
 const AppContent: React.FC = () => {
   const { user } = useAuth();
   const previewMode = isPublicPreviewMode();
-  const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [registerModalOpen, setRegisterModalOpen] = useState(false);
+  const [authPage, setAuthPage] = useState<AuthPage | null>(() => getAuthPageFromPath(window.location.pathname));
+  const loginModalOpen = authPage === 'login';
+  const registerModalOpen = authPage === 'register';
   const [activeShellRole, setActiveShellRole] = useState<string | null>(null);
+
+  const openAuthPage = (page: 'login' | 'register') => {
+    window.history.pushState(null, '', getPathForAuthPage(page));
+    setAuthPage(page);
+  };
+
+  const closeAuthPage = () => {
+    if (authPage) window.history.pushState(null, '', '/');
+    setAuthPage(null);
+  };
+
+  useEffect(() => {
+    const syncAuthRoute = () => setAuthPage(getAuthPageFromPath(window.location.pathname));
+    window.addEventListener('popstate', syncAuthRoute);
+    return () => window.removeEventListener('popstate', syncAuthRoute);
+  }, []);
 
   const handleSelectShell = (role: string) => {
     if (previewMode) return;
     if (user && user.role === role) setActiveShellRole(role);
     else {
       setActiveShellRole(null);
-      setLoginModalOpen(true);
+      openAuthPage('login');
     }
   };
 
@@ -80,8 +130,8 @@ const AppContent: React.FC = () => {
         /* Otherwise, display the Institutional Homepage */
         <>
           <Header
-            onOpenLogin={() => setLoginModalOpen(true)}
-            onOpenRegister={() => setRegisterModalOpen(true)}
+            onOpenLogin={() => openAuthPage('login')}
+            onOpenRegister={() => openAuthPage('register')}
             onSelectShell={handleSelectShell}
             previewMode={previewMode}
           />
@@ -89,8 +139,8 @@ const AppContent: React.FC = () => {
           <main id="main-content" tabIndex={-1}>
             {/* Cinematic Hero matching reference */}
             <HeroVideo
-              onOpenLogin={() => setLoginModalOpen(true)}
-              onOpenRegister={() => setRegisterModalOpen(true)}
+              onOpenLogin={() => openAuthPage('login')}
+              onOpenRegister={() => openAuthPage('register')}
             />
 
             {/* Two-Column Our Strength (Real DB) + Latest Notices (Real DB) matching reference */}
@@ -124,13 +174,13 @@ const AppContent: React.FC = () => {
 
             {/* Ready to Join NCC Enrollment CTA */}
             <JoinNCC
-              onOpenRegister={() => setRegisterModalOpen(true)}
-              onOpenLogin={() => setLoginModalOpen(true)}
+              onOpenRegister={() => openAuthPage('register')}
+              onOpenLogin={() => openAuthPage('login')}
               previewMode={previewMode}
             />
 
             {/* Unit Liaison & Contact */}
-            <ContactSection onOpenLogin={() => setLoginModalOpen(true)} previewMode={previewMode} />
+            <ContactSection onOpenLogin={() => openAuthPage('login')} previewMode={previewMode} />
           </main>
 
           {/* Deep Navy Institutional Footer matching reference */}
@@ -139,20 +189,24 @@ const AppContent: React.FC = () => {
       )}
 
       {/* Modals */}
-      {!previewMode && loginModalOpen && (
-        <Suspense fallback={null}>
-          <LoginModal
-            isOpen
-            onClose={() => setLoginModalOpen(false)}
-            onLoginSuccess={(role) => { setActiveShellRole(role); setLoginModalOpen(false); }}
-          />
-        </Suspense>
+      {loginModalOpen && (
+        <AuthChunkBoundary key="login" onClose={closeAuthPage}>
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <LoginModal
+              isOpen
+              onClose={closeAuthPage}
+              onLoginSuccess={(role) => { setActiveShellRole(role); closeAuthPage(); }}
+            />
+          </Suspense>
+        </AuthChunkBoundary>
       )}
 
-      {!previewMode && registerModalOpen && (
-        <Suspense fallback={null}>
-          <RegisterModal isOpen onClose={() => setRegisterModalOpen(false)} />
-        </Suspense>
+      {registerModalOpen && (
+        <AuthChunkBoundary key="register" onClose={closeAuthPage}>
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <RegisterModal isOpen onClose={closeAuthPage} />
+          </Suspense>
+        </AuthChunkBoundary>
       )}
 
       {!previewMode && <HelpButton />}

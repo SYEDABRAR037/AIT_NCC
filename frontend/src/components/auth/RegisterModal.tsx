@@ -637,6 +637,9 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 <span>{submitting ? 'VALIDATING WITH DATABASE...' : 'SUBMIT APPLICATION'}</span>
               </button>
             </div>
+            <p style={{ margin: 0, textAlign: 'center', fontSize: '0.88rem' }}>
+              Already registered? <a href="/login">Go to login</a>.
+            </p>
           </form>
         </div>
       </div>
