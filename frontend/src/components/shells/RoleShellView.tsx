@@ -2078,14 +2078,14 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               {/* Enrollment is unavailable; offer status details without an active enrollment action. */}
                               {u.role === 'CADET' && (
                                 <div className="directory-biometric-status">
-                                  <span className="biometric-unavailable-label" aria-label="Biometric enrollment unavailable">
-                                    Enrollment unavailable
+                                  <span className="biometric-unavailable-label" aria-label="Local volunteer face enrollment status">
+                                    Face enrollment status
                                   </span>
                                   <button
                                     type="button"
                                     className="directory-details-button"
                                     onClick={() => setEnrollCadetTarget(u)}
-                                    aria-label="View why biometric enrollment is unavailable"
+                                    aria-label={`Open face enrollment status for ${u.fullName}`}
                                   >
                                     Why unavailable?
                                   </button>
@@ -5355,6 +5355,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       {enrollCadetTarget && (
         <Suspense fallback={null}>
           <FaceEnrollmentModal
+            cadetId={String(enrollCadetTarget.id)}
+            cadetName={String(enrollCadetTarget.fullName || 'Cadet')}
             onClose={() => setEnrollCadetTarget(null)}
           />
         </Suspense>
