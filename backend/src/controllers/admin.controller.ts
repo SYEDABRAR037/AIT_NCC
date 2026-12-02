@@ -5,6 +5,7 @@ import { prisma } from '../db';
 import { canTransitionCampParticipantStatus } from '../services/workflowPolicy';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { Role, AccountStatus } from '@prisma/client';
+import { isCategoryEvidenceReference, parseCadetCategory } from '../services/cadetCategory.service';
 
 // 1. List Users with Search, Role, Status, and Platoon Filters
 export const listUsers = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -75,6 +76,7 @@ export const listUsers = async (req: AuthRequest, res: Response): Promise<void> 
           year: true,
           branch: true,
           platoonName: true,
+          cadetCategory: true,
           battalion: true,
           company: true,
           group: true,
@@ -247,6 +249,63 @@ export const transferCadetPlatoon = async (req: AuthRequest, res: Response): Pro
   } catch (error) {
     console.error('transferCadetPlatoon error:', error);
     res.status(500).json({ success: false, message: 'Failed to transfer cadet platoon' });
+  }
+};
+
+/** Admin-only audited assignment of an authoritative SW/SD category. */
+export const updateCadetCategory = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user || req.user.role !== 'ADMIN_ANO') {
+      res.status(403).json({ success: false, message: 'Only ANO/Admin may assign the NCC category.' });
+      return;
+    }
+    const category = parseCadetCategory(req.body?.cadetCategory);
+    if (category === undefined) {
+      res.status(400).json({ success: false, message: 'cadetCategory must be SW, SD, or null.' });
+      return;
+    }
+    const evidenceReference = req.body?.evidenceReference;
+    if (category !== null && !isCategoryEvidenceReference(evidenceReference)) {
+      res.status(400).json({ success: false, message: 'Provide an NCC record reference of 8 to 200 characters.' });
+      return;
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const current = await tx.user.findUnique({
+        where: { id: String(req.params.id) },
+        select: { id: true, fullName: true, regimentalNumber: true, role: true, status: true, cadetCategory: true },
+      });
+      if (!current) return { kind: 'NOT_FOUND' as const };
+      if (current.role !== 'CADET' || !['APPROVED', 'ACTIVE'].includes(current.status)) {
+        return { kind: 'NOT_ELIGIBLE' as const };
+      }
+      const updated = await tx.user.update({
+        where: { id: current.id },
+        data: { cadetCategory: category },
+        select: { id: true, fullName: true, regimentalNumber: true, cadetCategory: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId: req.user!.id,
+          actorName: req.user!.fullName,
+          action: 'CADET_CATEGORY_UPDATED',
+          targetType: 'User',
+          targetId: current.id,
+          details: JSON.stringify({
+            previousCategory: current.cadetCategory,
+            newCategory: category,
+            evidenceReference: category === null ? null : String(evidenceReference).trim(),
+          }),
+        },
+      });
+      return { kind: 'UPDATED' as const, user: updated };
+    });
+    if (result.kind === 'NOT_FOUND') { res.status(404).json({ success: false, message: 'Cadet not found.' }); return; }
+    if (result.kind === 'NOT_ELIGIBLE') { res.status(409).json({ success: false, message: 'Only approved or active cadet accounts can be classified.' }); return; }
+    res.json({ success: true, user: result.user });
+  } catch (error) {
+    console.error('updateCadetCategory error:', error);
+    res.status(500).json({ success: false, message: 'Failed to update cadet category.' });
   }
 };
 

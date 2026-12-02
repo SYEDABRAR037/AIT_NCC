@@ -68,9 +68,33 @@ services:
     networks:
       - ncc-network
 
+  # Isolated, loopback-only PostgreSQL 17 test service. Start only with the
+  # `attendance-pg17-test` profile and a separately generated /tmp env file.
+  # It never shares the application's PostgreSQL 16 volume.
+  postgres17-test:
+    image: postgres:17
+    profiles: ["attendance-pg17-test"]
+    restart: "no"
+    environment:
+      POSTGRES_USER: ${NCC_ATTENDANCE_IT_BOOTSTRAP_ROLE:-postgres}
+      POSTGRES_PASSWORD: ${NCC_ATTENDANCE_IT_BOOTSTRAP_PASSWORD:?Generate a temporary bootstrap password outside the repository}
+      POSTGRES_DB: ${NCC_ATTENDANCE_IT_BOOTSTRAP_DATABASE:-postgres}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - ncc_attendance_it_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${NCC_ATTENDANCE_IT_BOOTSTRAP_ROLE:-postgres} -d ${NCC_ATTENDANCE_IT_BOOTSTRAP_DATABASE:-postgres}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
 volumes:
   ncc_pgdata:
     driver: local
+  ncc_attendance_it_pgdata:
+    driver: local
+    name: ncc_attendance_it_${NCC_ATTENDANCE_IT_RUN_ID:?Generate a unique UUID before starting PostgreSQL 17}
 
 networks:
   ncc-network:

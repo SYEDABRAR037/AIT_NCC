@@ -687,7 +687,11 @@ async function runTestSuite() {
   try {
     let deletedCadetId = '';
     let revocationAuditAction = '';
+    let revokedConsentCadetId = '';
+    let revokedEnrollmentCadetId = '';
     (prisma.$transaction as any) = async (cb: any) => cb({
+      biometricConsent: { updateMany: async ({ where }: any) => { revokedConsentCadetId = where.subjectCadetId; return { count: 1 }; } },
+      biometricEnrollment: { updateMany: async ({ where, data }: any) => { revokedEnrollmentCadetId = where.cadetId; assert.strictEqual(data.status, 'REVOKED'); assert.strictEqual(data.encryptedTemplate, null); return { count: 1 }; } },
       biometricTemplate: { deleteMany: async ({ where }: any) => { deletedCadetId = where.cadetId; return { count: 1 }; } },
       auditLog: { create: async ({ data }: any) => { revocationAuditAction = data.action; return { id: 'audit-test' }; } },
     });
@@ -701,6 +705,8 @@ async function runTestSuite() {
     await revokeBiometricConsent({ params: { cadetId: 'cadet-self' }, user: { id: 'cadet-self', role: 'CADET', fullName: 'Cadet' } } as any, revoked as any);
     assert.strictEqual(revoked.statusCode, 200);
     assert.strictEqual(deletedCadetId, 'cadet-self');
+    assert.strictEqual(revokedConsentCadetId, 'cadet-self');
+    assert.strictEqual(revokedEnrollmentCadetId, 'cadet-self');
     assert.strictEqual(revocationAuditAction, 'BIOMETRIC_CONSENT_REVOKED');
     assert.strictEqual(revoked.body.deleted, true);
     recordResult('Security Test 29: Own consent revocation deletes template and writes audit event', true);

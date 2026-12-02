@@ -1,0 +1,257 @@
+# Local Face Attendance Run Guide (macOS)
+
+This guide runs the face pipeline only on your Mac for local development and
+consenting volunteer tests. Production and hosted biometric attendance remain
+disabled. Do not use actual NCC cadet images or records.
+
+## 1. Prepare the local Python environment
+
+From the repository root:
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+python3 --version
+python3 -m venv face-service/.venv
+source face-service/.venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r face-service/requirements.txt
+python -m pip install -r face-service/requirements-convert.txt
+```
+
+The conversion dependency set includes PyTorch and is separate from the
+runtime requirements. Keep the virtual environment local; do not commit it.
+
+## 2. Download pinned models and convert MiniFASNet
+
+Download YuNet and SFace from the pinned sources and verify their SHA-256
+hashes:
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App/face-service"
+source .venv/bin/activate
+python scripts/download_models.py
+```
+
+Fetch the pinned Silent-Face-Anti-Spoofing source revision and convert its
+MiniFASNetV2 and MiniFASNetV1SE weights to ONNX:
+
+```sh
+git clone https://github.com/minivision-ai/Silent-Face-Anti-Spoofing.git /tmp/ncc-silent-face-source
+git -C /tmp/ncc-silent-face-source checkout b6d5f04ad78778917853b25c778acef6d5626d15
+python scripts/convert_antispoof_to_onnx.py --source-dir /tmp/ncc-silent-face-source
+```
+
+The scripts verify pinned source/checkpoint hashes and write a local artifact
+manifest. Verify the manifest before opting in. Model files and manifests are
+ignored local artifacts and must not be committed.
+
+Run the real-model smoke tests and the service unit tests:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+These tests use synthetic arrays. Passing them does not establish accuracy,
+anti-spoof effectiveness, fairness, or production suitability.
+
+## 3. Prepare an isolated local PostgreSQL 17 database
+
+Install and start Docker Desktop first. The repository compose profile exposes
+only `127.0.0.1:55432` and has its own uniquely named volume. Generate a unique
+run ID and temporary local-only passwords; do not reuse any Supabase or Render
+connection settings:
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+export NCC_ATTENDANCE_IT_RUN_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+export NCC_ATTENDANCE_IT_BOOTSTRAP_ROLE=postgres
+export NCC_ATTENDANCE_IT_BOOTSTRAP_PASSWORD="$(openssl rand -hex 32)"
+export NCC_ATTENDANCE_IT_BOOTSTRAP_DATABASE=postgres
+export POSTGRES_USER=local-compose-placeholder
+export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+export POSTGRES_DB=local-compose-placeholder
+export JWT_SECRET="$(openssl rand -hex 32)"
+cat > /tmp/ncc-face-postgres17.env <<EOF
+NCC_ATTENDANCE_IT_RUN_ID=$NCC_ATTENDANCE_IT_RUN_ID
+NCC_ATTENDANCE_IT_BOOTSTRAP_ROLE=$NCC_ATTENDANCE_IT_BOOTSTRAP_ROLE
+NCC_ATTENDANCE_IT_BOOTSTRAP_PASSWORD=$NCC_ATTENDANCE_IT_BOOTSTRAP_PASSWORD
+NCC_ATTENDANCE_IT_BOOTSTRAP_DATABASE=$NCC_ATTENDANCE_IT_BOOTSTRAP_DATABASE
+POSTGRES_USER=$POSTGRES_USER
+POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+POSTGRES_DB=$POSTGRES_DB
+JWT_SECRET=$JWT_SECRET
+EOF
+docker compose --env-file /tmp/ncc-face-postgres17.env --profile attendance-pg17-test up -d postgres17-test
+```
+
+Create a unique, non-superuser test role and empty database:
+
+```sh
+run_compact="$(printf '%s' "$NCC_ATTENDANCE_IT_RUN_ID" | tr -d '-')"
+export NCC_ATTENDANCE_IT_DATABASE_NAME="ncc_attendance_test_$run_compact"
+export NCC_ATTENDANCE_IT_DATABASE_ROLE="ncc_it_$run_compact"
+export NCC_ATTENDANCE_IT_DATABASE_PASSWORD="$(openssl rand -hex 32)"
+container_id="$(docker compose --env-file /tmp/ncc-face-postgres17.env --profile attendance-pg17-test ps -q postgres17-test)"
+docker exec "$container_id" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE $NCC_ATTENDANCE_IT_DATABASE_ROLE LOGIN PASSWORD '$NCC_ATTENDANCE_IT_DATABASE_PASSWORD'"
+docker exec "$container_id" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $NCC_ATTENDANCE_IT_DATABASE_NAME OWNER $NCC_ATTENDANCE_IT_DATABASE_ROLE"
+export DATABASE_URL="postgresql://$NCC_ATTENDANCE_IT_DATABASE_ROLE:$NCC_ATTENDANCE_IT_DATABASE_PASSWORD@127.0.0.1:55432/$NCC_ATTENDANCE_IT_DATABASE_NAME?schema=public"
+export DIRECT_URL="$DATABASE_URL"
+```
+
+Verify the target before migration or tests. The connection host below must be
+loopback, the database and role must match the generated names, PostgreSQL must
+be version 17, and the runtime role must not be a superuser:
+
+```sh
+PGPASSWORD="$NCC_ATTENDANCE_IT_DATABASE_PASSWORD" psql -h 127.0.0.1 -p 55432 -U "$NCC_ATTENDANCE_IT_DATABASE_ROLE" -d "$NCC_ATTENDANCE_IT_DATABASE_NAME" -c "SELECT current_database(), current_user, version(), (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)"
+```
+
+Proceed only if the result shows the exact generated database and role,
+PostgreSQL 17, and `rolsuper = false`. The server-side address may be Docker's
+bridge address; the client command and Prisma URL must still use `127.0.0.1`.
+Then apply the repository migration chain to this new local database:
+
+```sh
+cd backend
+PRISMA_DONT_LOAD_DOTENV=1 npx prisma migrate deploy
+npx prisma validate
+```
+
+The integration test has an additional identity guard and requires explicit
+confirmation:
+
+```sh
+export ALLOW_DISPOSABLE_TEST_DB=true
+export DISPOSABLE_TEST_DATABASE_URL="$DATABASE_URL"
+export NCC_DISPOSABLE_DB_CONFIRMATION=I_CONFIRMED_THIS_IS_AN_EMPTY_DISPOSABLE_TEST_DATABASE
+export PRISMA_DONT_LOAD_DOTENV=1
+NODE_ENV=test PURE_MOCK_TEST=true npx ts-node src/__tests__/attendance-postgres.integration.test.ts
+```
+
+## 4. Configure ignored local opt-in settings
+
+From the repository root, copy the tracked example to the ignored local file:
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cp .env.local.example .env.local
+```
+
+Generate local-only secrets:
+
+```sh
+openssl rand -hex 32
+python3 -c 'import base64,secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())'
+```
+
+Edit `.env.local` with a text editor and set the generated local values for
+`FACE_SERVICE_SECRET` and the base64 key in `BIOMETRIC_ENCRYPTION_KEYS`. Add the
+local `DATABASE_URL` and `DIRECT_URL` from step 3. After confirming the model
+manifest hashes, set these local-only flags in `.env.local`:
+
+Write the keyring value as valid shell-quoted JSON, for example:
+`BIOMETRIC_ENCRYPTION_KEYS='{"local-dev-key":"<generated-base64-key>"}'`.
+Keep the quotes around the JSON value so sourcing `.env.local` preserves valid
+JSON.
+
+```text
+BIOMETRICS_ENABLED=true
+BIOMETRIC_LOCAL_VOLUNTEER_MODE=true
+VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE=true
+FACE_MODEL_ARTIFACTS_CLEARED=true
+```
+
+These settings are for local development only. The tracked example keeps all
+enable flags false. Never copy these flags to a hosted environment. The
+backend rejects hosted-runtime markers and non-loopback face-service URLs.
+
+## 5. Start the services
+
+Open three Terminal windows. Source the ignored local settings in each one.
+
+**Terminal 1 — face service**
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+set -a; source .env.local; set +a
+cd face-service
+source .venv/bin/activate
+uvicorn app.main:app --host 127.0.0.1 --port 8765
+```
+
+**Terminal 2 — backend**
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+set -a; source .env.local; set +a
+cd backend
+NODE_ENV=development PRISMA_DONT_LOAD_DOTENV=1 npm run dev
+```
+
+**Terminal 3 — frontend**
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+set -a; source .env.local; set +a
+cd frontend
+npm run dev -- --host 127.0.0.1
+```
+
+Open the local Vite URL printed in Terminal 3. Confirm the face service reports
+available only in this local opt-in configuration. If it is unavailable, use
+manual attendance; do not bypass the guard.
+
+## 6. Test in this order
+
+Use synthetic local accounts for attendance integrity. For biometric testing,
+use only a consenting volunteer who is not an NCC cadet, on a device they
+control. The volunteer must sign in to their own cadet account and grant their
+own explicit consent; a staff member cannot grant consent for them.
+
+1. **Manual attendance first.** Sign in as an authorized local test operator.
+   Create/open a local session, mark a synthetic test cadet manually, confirm
+   the persisted attendance and live counters, then verify duplicate handling.
+   Do this before using a camera so the manual fallback is independently
+   checked.
+2. **Enrollment second.** As the consenting volunteer, sign in to their own
+   cadet account, open Profile, and use the voluntary biometric consent card
+   to grant consent. In the Senior Cadet Panel open Face
+   Enrollment, select only that authorized volunteer, confirm identity, and
+   capture five samples. Verify the displayed status and that raw images were
+   not stored. Revoke consent afterward and confirm the template is removed.
+3. **Scanner third.** Open an active local test session as an authorized
+   operator and acquire the scanner lease. The volunteer may then scan. Confirm
+   the backend requires 2 matching decisions out of 3, records the result via
+   the canonical attendance writer, and displays “Cadet Name — Marked Present”.
+   Test a duplicate scan, stop the session, and confirm all camera tracks stop.
+
+Do not use the local evaluation tool with cadet data. A volunteer manifest, if
+used, must remain outside the repository and contain only consented test data:
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App/face-service"
+source .venv/bin/activate
+python scripts/evaluate.py /absolute/path/to/consented-volunteer-manifest.csv
+```
+
+## 7. Stop local services
+
+Stop each foreground service with `Control-C`. Stop the PostgreSQL test service
+without deleting its volume:
+
+```sh
+cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+docker compose --env-file /tmp/ncc-face-postgres17.env --profile attendance-pg17-test stop postgres17-test
+```
+
+Do not use `docker compose down -v`; the named local test volume contains the
+disposable test run and is deliberately preserved for inspection.
+
+## Known limits
+
+This procedure proves local setup and workflow execution only. It is not
+production approval. Recognition accuracy, false-accept/reject rates,
+presentation-attack performance, demographic fairness, independent security
+review, training-data provenance, privacy/legal approval, and institutional
+approval remain open gates. Automated tests use synthetic data and never send
+real messages.

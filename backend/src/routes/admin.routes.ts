@@ -4,6 +4,7 @@ import {
   updateUserRole,
   updateUserStatus,
   transferCadetPlatoon,
+  updateCadetCategory,
   assignCadetToSenior,
   assignPlatoonSenior,
   assignDrillInstructor,
@@ -44,6 +45,7 @@ router.post('/import-cadets', bulkImportCadets);
 router.patch('/users/:id/role', updateUserRole);
 router.patch('/users/:id/status', updateUserStatus);
 router.patch('/users/:id/platoon', transferCadetPlatoon);
+router.patch('/users/:id/category', updateCadetCategory);
 router.post('/assignments/senior', assignCadetToSenior);
 router.post('/assignments/platoon-senior', assignPlatoonSenior);
 router.post('/assignments/drill-instructor', assignDrillInstructor);

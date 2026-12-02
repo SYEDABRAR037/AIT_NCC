@@ -286,7 +286,7 @@ async function runTests(): Promise<void> {
     });
     assert.equal(padFailRes.statusCode, 403);
     assert.equal(padFailRes.outcome, 'LIVENESS_FAILED');
-    console.log('[PASS] Test 3: Server verification, concurrency uniqueness, revocation block, and PAD liveness rejection');
+    console.log('[PASS] MOCK Test 3: Server verification, concurrency uniqueness, revocation block, and PAD liveness rejection');
   }
 
   // 4. Express HTTP integration tests (consent routes, RBAC, operator lock, corrections, report, hard-deny)
@@ -579,7 +579,7 @@ async function runTests(): Promise<void> {
       assert.equal(reportBody.hisSws.present, 1);
       assert.equal(reportBody.correctionLogs.length, 1);
 
-      console.log('[PASS] Test 4: HTTP RBAC, consent lifecycle, hard-deny 503, operator lock, pause/resume, corrections & report');
+      console.log('[PASS] MOCK Test 4: HTTP RBAC, consent lifecycle, hard-deny 503, operator lock, pause/resume, corrections & report');
     } finally {
       server.close();
       (prisma.authSession.findFirst as any) = originals.authFindFirst;

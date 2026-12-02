@@ -7,7 +7,9 @@ package-lock.json.bak
 .env
 .env.*
 !.env.example
+!.env.local.example
 *.env
+face-service/models/
 
 # Build outputs
 dist/

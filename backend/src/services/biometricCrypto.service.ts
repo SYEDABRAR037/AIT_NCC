@@ -6,7 +6,9 @@ const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 
 export const BIOMETRIC_DESCRIPTOR_FORMAT = 'face-api-float32-128-v1';
-export const BIOMETRIC_CONSENT_PURPOSE = 'ATTENDANCE_IDENTIFICATION';
+export const SFACE_DESCRIPTOR_FORMAT = 'sface-float32-128-v1';
+// Keep this aligned with BiometricConsent.purpose and the consent controller.
+export const BIOMETRIC_CONSENT_PURPOSE = 'ATTENDANCE_1_TO_1';
 
 export interface BiometricKeyring {
   activeKeyId: string;
@@ -115,7 +117,7 @@ export const decryptBiometricPayload = (
   if (!payload || !isValidFaceDescriptor(payload.descriptor)
     || typeof payload.modelName !== 'string' || !payload.modelName
     || typeof payload.modelVersion !== 'string' || !payload.modelVersion
-    || payload.descriptorFormat !== BIOMETRIC_DESCRIPTOR_FORMAT
+            || ![BIOMETRIC_DESCRIPTOR_FORMAT, SFACE_DESCRIPTOR_FORMAT].includes(payload.descriptorFormat)
     || !['CLIENT_UNATTESTED', 'SERVER_VERIFIED', 'TEST_ONLY'].includes(payload.captureStatus)
     || payload.consent?.subjectId !== cadetId
     || payload.consent?.purpose !== BIOMETRIC_CONSENT_PURPOSE
@@ -132,7 +134,7 @@ export const isBiometricPayloadCompatible = (
   allowTestFixture = false,
 ): boolean => payload.modelName === expected.modelName
   && payload.modelVersion === expected.modelVersion
-  && payload.descriptorFormat === BIOMETRIC_DESCRIPTOR_FORMAT
+  && [BIOMETRIC_DESCRIPTOR_FORMAT, SFACE_DESCRIPTOR_FORMAT].includes(payload.descriptorFormat)
   && (payload.captureStatus === 'SERVER_VERIFIED' || (allowTestFixture && payload.captureStatus === 'TEST_ONLY'));
 
 export const isSyntheticBiometricTemplate = (template: { registeredBy?: string | null }): boolean =>
@@ -143,11 +145,12 @@ export const buildBiometricPayload = (
   cadetId: string,
   actor: { id: string; role: string },
   config: Pick<BiometricRuntimeConfig, 'modelName' | 'modelVersion' | 'consentPolicyVersion'>,
+  descriptorFormat: string = BIOMETRIC_DESCRIPTOR_FORMAT,
 ): BiometricPayload => ({
   descriptor,
   modelName: config.modelName,
   modelVersion: config.modelVersion,
-  descriptorFormat: BIOMETRIC_DESCRIPTOR_FORMAT,
+  descriptorFormat,
   // Browser-derived descriptors have no server-side provenance or liveness proof.
   captureStatus: 'CLIENT_UNATTESTED',
   consent: {

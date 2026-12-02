@@ -202,7 +202,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     return () => { cancelled = true; };
   }, [newAttendanceSessionModal, attendanceForm.activity, attendanceForm.date, attendanceForm.targetPlatoon]);
   // Inline confirm state for accidental-change-prone dropdowns
-  const [pendingAction, setPendingAction] = useState<{ userId: string; userName: string; type: 'role' | 'status' | 'platoon' | 'senior'; value: string } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ userId: string; userName: string; type: 'role' | 'status' | 'platoon' | 'senior' | 'category'; value: string } | null>(null);
 
   // Phase 11: Digital Certificate Vault State
   const [cadetCertificates, setCadetCertificates] = useState<any[]>([]);
@@ -1094,6 +1094,26 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     }
   };
 
+  const handleUpdateCadetCategory = async (userId: string, category: string) => {
+    const evidenceReference = category === 'UNCLASSIFIED'
+      ? ''
+      : window.prompt('Enter the reference for the verified NCC record supporting this SW/SD classification:')?.trim() || '';
+    if (category !== 'UNCLASSIFIED' && evidenceReference.length < 8) {
+      alert('A verified NCC record reference of at least 8 characters is required. No change was saved.');
+      await fetchAdminUsers();
+      return;
+    }
+    const { ok, data } = await safeApiFetch(`/api/admin/users/${encodeURIComponent(userId)}/category`, {
+      method: 'PATCH',
+      body: JSON.stringify({ cadetCategory: category === 'UNCLASSIFIED' ? null : category, evidenceReference }),
+    });
+    if (ok && data?.success) await fetchAdminUsers();
+    else {
+      alert(data?.message || 'Cadet category update failed.');
+      await fetchAdminUsers();
+    }
+  };
+
   // Execute pending inline confirm action
   const executePendingAction = async () => {
     if (!pendingAction) return;
@@ -1103,6 +1123,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     else if (type === 'status') await handleUpdateStatus(userId, value);
     else if (type === 'platoon') await handleTransferPlatoon(userId, value);
     else if (type === 'senior') await handleAssignSenior(userId, value);
+    else if (type === 'category') await handleUpdateCadetCategory(userId, value);
   };
 
 
@@ -1845,6 +1866,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                         <th style={{ padding: '0.45rem 0.35rem' }}>Cadet / Officer</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Regimental No</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Wing / Platoon</th>
+                        <th style={{ padding: '0.45rem 0.35rem' }}>NCC Division</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Senior Mentor</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>NCC Rank</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Role</th>
@@ -1855,7 +1877,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     <tbody>
                       {usersList.length === 0 ? (
                         <tr>
-                          <td colSpan={8} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--navy-text-muted)' }}>
+                          <td colSpan={9} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--navy-text-muted)' }}>
                             <Users size={36} style={{ margin: '0 auto 0.75rem', opacity: 0.35, color: 'var(--navy-primary)' }} />
                             <div style={{ fontWeight: 700, fontSize: '1.05rem', color: 'var(--navy-primary)', marginBottom: '0.25rem' }}>
                               No Cadets Found
@@ -1887,6 +1909,20 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               <option value="Senior Division">Senior Division</option>
                               <option value="Senior Wing">Senior Wing</option>
                             </select>
+                          </td>
+                          <td data-label="NCC Division" style={{ padding: '0.45rem 0.35rem' }}>
+                            {u.role === 'CADET' && ['APPROVED', 'ACTIVE'].includes(u.status) ? (
+                              <select
+                                value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'category' ? pendingAction.value : (u.cadetCategory || 'UNCLASSIFIED')}
+                                onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'category', value: e.target.value })}
+                                aria-label={`NCC division for ${u.fullName}`}
+                                style={{ padding: '0.3rem', fontSize: '0.8rem', borderRadius: '3px', border: '1px solid var(--white-border)' }}
+                              >
+                                <option value="UNCLASSIFIED">Unclassified</option>
+                                <option value="SW">Senior Wing</option>
+                                <option value="SD">Senior Division</option>
+                              </select>
+                            ) : <span>{u.cadetCategory === 'SW' ? 'Senior Wing' : u.cadetCategory === 'SD' ? 'Senior Division' : 'Unclassified'}</span>}
                           </td>
                           <td data-label="Senior Mentor" style={{ padding: '0.45rem 0.35rem' }}>
                             {u.role === 'CADET' ? (
@@ -2042,14 +2078,14 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               {/* Enrollment is unavailable; offer status details without an active enrollment action. */}
                               {u.role === 'CADET' && (
                                 <div className="directory-biometric-status">
-                                  <span className="biometric-unavailable-label" aria-label="Biometric enrollment unavailable">
-                                    Enrollment unavailable
+                                  <span className="biometric-unavailable-label" aria-label="Local volunteer face enrollment status">
+                                    Face enrollment status
                                   </span>
                                   <button
                                     type="button"
                                     className="directory-details-button"
                                     onClick={() => setEnrollCadetTarget(u)}
-                                    aria-label="View why biometric enrollment is unavailable"
+                                    aria-label={`Open face enrollment status for ${u.fullName}`}
                                   >
                                     Why unavailable?
                                   </button>
@@ -5319,6 +5355,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       {enrollCadetTarget && (
         <Suspense fallback={null}>
           <FaceEnrollmentModal
+            cadetId={String(enrollCadetTarget.id)}
+            cadetName={String(enrollCadetTarget.fullName || 'Cadet')}
             onClose={() => setEnrollCadetTarget(null)}
           />
         </Suspense>

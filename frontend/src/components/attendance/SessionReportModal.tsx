@@ -12,6 +12,8 @@ interface ReportCadetRow {
   platoonName: string;
   category: string;
   categoryLabel: string;
+  cadetCategory: 'SW' | 'SD' | null;
+  cadetCategoryLabel: string;
   status: string;
   verificationMethod: string | null;
   attendanceTime: string | null;
@@ -57,12 +59,13 @@ export const SessionReportModal: React.FC<SessionReportModalProps> = ({ sessionI
 
   const exportCsv = () => {
     if (!report?.cadetRows) return;
-    const headers = ['Cadet Name', 'Cadet ID', 'Platoon', 'Category', 'Status', 'Attendance Time', 'Verification Method', 'Correction Reason'];
+    const headers = ['Cadet Name', 'Cadet ID', 'Platoon', 'SWS Category', 'NCC Division', 'Status', 'Attendance Time', 'Verification Method', 'Correction Reason'];
     const rows = (report.cadetRows as ReportCadetRow[]).map((r) => [
       r.fullName,
       r.regimentalNumber,
       r.platoonName,
       r.categoryLabel,
+      r.cadetCategoryLabel,
       r.status,
       r.attendanceTime ? new Date(r.attendanceTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '',
       r.verificationMethod || '',
@@ -79,12 +82,13 @@ export const SessionReportModal: React.FC<SessionReportModalProps> = ({ sessionI
 
   const exportExcel = () => {
     if (!report?.cadetRows) return;
-    const headers = ['Cadet Name', 'Cadet ID', 'Platoon', 'Category', 'Status', 'Attendance Time', 'Verification Method'];
+    const headers = ['Cadet Name', 'Cadet ID', 'Platoon', 'SWS Category', 'NCC Division', 'Status', 'Attendance Time', 'Verification Method'];
     const rows = (report.cadetRows as ReportCadetRow[]).map((r) => [
       r.fullName,
       r.regimentalNumber,
       r.platoonName,
       r.categoryLabel,
+      r.cadetCategoryLabel,
       r.status,
       r.attendanceTime ? new Date(r.attendanceTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '',
       r.verificationMethod || '',
@@ -201,6 +205,24 @@ export const SessionReportModal: React.FC<SessionReportModalProps> = ({ sessionI
               </div>
             </div>
 
+            <section aria-label="Senior Wing and Senior Division totals" className="grid-4" style={{ marginBottom: '1.25rem' }}>
+              <div className="institutional-card">
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--navy-text-muted)' }}>SENIOR WING PRESENT</div>
+                <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--navy-primary)' }}>{report.swSd?.seniorWing?.present ?? 0}</div>
+              </div>
+              <div className="institutional-card">
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--navy-text-muted)' }}>SENIOR DIVISION PRESENT</div>
+                <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--navy-primary)' }}>{report.swSd?.seniorDivision?.present ?? 0}</div>
+              </div>
+              <div className="institutional-card">
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--navy-text-muted)' }}>UNCLASSIFIED CADETS</div>
+                <div style={{ fontSize: '1.4rem', fontWeight: 800, color: report.swSd?.complete ? 'var(--color-success)' : 'var(--color-error)' }}>{report.swSd?.unclassified ?? report.totals.totalRoster}</div>
+              </div>
+              <div role="status" className="institutional-card" style={{ color: report.swSd?.complete ? 'var(--color-success)' : 'var(--color-error)' }}>
+                {report.swSd?.complete ? 'SW/SD totals cover the full roster.' : 'SW/SD totals are partial until every cadet has an administrator-verified classification.'}
+              </div>
+            </section>
+
             <div className="ncc-print-hide" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
               {[
                 { key: 'ALL', label: `All Cadets (${report.cadetRows?.length || 0})` },
@@ -286,6 +308,7 @@ export const SessionReportModal: React.FC<SessionReportModalProps> = ({ sessionI
                       <th style={{ padding: '0.65rem 0.8rem' }}>Cadet ID</th>
                       <th style={{ padding: '0.65rem 0.8rem' }}>Platoon</th>
                       <th style={{ padding: '0.65rem 0.8rem' }}>Category</th>
+                      <th style={{ padding: '0.65rem 0.8rem' }}>NCC Division</th>
                       <th style={{ padding: '0.65rem 0.8rem' }}>Status</th>
                       <th style={{ padding: '0.65rem 0.8rem' }}>Time (IST)</th>
                       <th style={{ padding: '0.65rem 0.8rem' }}>Method</th>
@@ -299,6 +322,7 @@ export const SessionReportModal: React.FC<SessionReportModalProps> = ({ sessionI
                         <td style={{ padding: '0.6rem 0.8rem' }}>{row.regimentalNumber}</td>
                         <td style={{ padding: '0.6rem 0.8rem' }}>{row.platoonName}</td>
                         <td style={{ padding: '0.6rem 0.8rem' }}>{row.categoryLabel}</td>
+                        <td style={{ padding: '0.6rem 0.8rem' }}>{row.cadetCategoryLabel}</td>
                         <td style={{ padding: '0.6rem 0.8rem', fontWeight: 700 }}>{row.status}</td>
                         <td style={{ padding: '0.6rem 0.8rem' }}>{row.attendanceTime ? new Date(row.attendanceTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</td>
                         <td style={{ padding: '0.6rem 0.8rem', fontSize: '0.78rem' }}>{row.verificationMethod || '—'}</td>

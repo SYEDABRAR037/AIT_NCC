@@ -31,6 +31,14 @@ enum AccountStatus {
   @@schema("public")
 }
 
+/// Authoritative NCC division used for attendance reporting. This is distinct
+/// from `wingCategory` (HIS_SWS / HER_SWS).
+enum CadetCategory {
+  SW
+  SD
+  @@schema("public")
+}
+
 model User {
   id                 String        @id @default(uuid())
   fullName           String
@@ -57,6 +65,7 @@ model User {
   rank               String        @default("CDT")
   digitalIdToken     String?       @unique @default(uuid())
   wingCategory       String?       // HIS_SWS | HER_SWS (derived fallback from platoonName / regimentalNumber if null)
+  cadetCategory      CadetCategory?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
@@ -737,7 +746,7 @@ model TrainingAttendance {
 model BiometricTemplate {
   id            String   @id @default(uuid())
   cadetId       String   @unique
-  descriptor    String   // JSON serialized array of 128 float values
+  descriptor    String   // AES-256-GCM envelope containing a 128D descriptor; never plaintext JSON
   photoSnapshot String?  // Optional base64 or URL thumbnail
   qualityScore  Float    @default(0.95)
   registeredBy  String   @default("SYSTEM")
