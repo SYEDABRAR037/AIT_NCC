@@ -7,6 +7,7 @@ export interface ReportCadetLike {
   collegeRollNumber?: string | null;
   platoonName?: string | null;
   wingCategory?: string | null;
+  cadetCategory?: 'SW' | 'SD' | null;
 }
 
 export interface ReportAttendanceRecordLike {
@@ -30,6 +31,8 @@ export interface ReportCadetRow {
   platoonName: string;
   category: WingCategory;
   categoryLabel: string;
+  cadetCategory: 'SW' | 'SD' | null;
+  cadetCategoryLabel: string;
   status: string;
   verificationMethod: string | null;
   markedAt: string | null;
@@ -81,6 +84,10 @@ export function formatCategoryLabel(category: WingCategory): string {
   if (category === 'HIS_SWS') return 'His-SWS';
   if (category === 'HER_SWS') return 'Her-SWS';
   return 'Unassigned';
+}
+
+function formatCadetCategoryLabel(category: 'SW' | 'SD' | null | undefined): string {
+  return category === 'SW' ? 'Senior Wing' : category === 'SD' ? 'Senior Division' : 'Unclassified';
 }
 
 export function isPresentAttendanceStatus(status: string | null | undefined): boolean {
@@ -174,6 +181,12 @@ export function computeSessionAttendanceReport(params: {
   hisSws: CategoryBreakdownSummary & { cadets: ReportCadetRow[] };
   herSws: CategoryBreakdownSummary & { cadets: ReportCadetRow[] };
   unassigned: CategoryBreakdownSummary & { cadets: ReportCadetRow[] };
+  swSd: {
+    complete: boolean;
+    unclassified: number;
+    seniorWing: CategoryBreakdownSummary;
+    seniorDivision: CategoryBreakdownSummary;
+  };
   cadetRows: ReportCadetRow[];
 } {
   const recordsByCadetId = new Map<string, ReportAttendanceRecordLike>();
@@ -227,6 +240,8 @@ export function computeSessionAttendanceReport(params: {
       platoonName: cadet.platoonName || 'Unassigned',
       category,
       categoryLabel: formatCategoryLabel(category),
+      cadetCategory: cadet.cadetCategory === 'SW' || cadet.cadetCategory === 'SD' ? cadet.cadetCategory : null,
+      cadetCategoryLabel: formatCadetCategoryLabel(cadet.cadetCategory),
       status,
       verificationMethod,
       markedAt: isoTime,
@@ -257,6 +272,9 @@ export function computeSessionAttendanceReport(params: {
   const hisRows = cadetRows.filter((r) => r.category === 'HIS_SWS');
   const herRows = cadetRows.filter((r) => r.category === 'HER_SWS');
   const unassignedRows = cadetRows.filter((r) => r.category === 'UNASSIGNED');
+  const swRows = cadetRows.filter((row) => row.cadetCategory === 'SW');
+  const sdRows = cadetRows.filter((row) => row.cadetCategory === 'SD');
+  const unclassifiedRows = cadetRows.filter((row) => row.cadetCategory === null);
 
   return {
     totals: {
@@ -288,6 +306,12 @@ export function computeSessionAttendanceReport(params: {
     unassigned: {
       ...summarizeRows(unassignedRows),
       cadets: unassignedRows,
+    },
+    swSd: {
+      complete: unclassifiedRows.length === 0,
+      unclassified: unclassifiedRows.length,
+      seniorWing: summarizeRows(swRows),
+      seniorDivision: summarizeRows(sdRows),
     },
     cadetRows,
   };

@@ -51,7 +51,8 @@ assert.match(scannerSrc, /useState<MediaStream \| null>\(null\)/);
 assert.match(scannerSrc, /leaseToken/);
 assert.match(reportSrc, /UNASSIGNED/);
 assert.match(reportSrc, /minLength=\{8\}/);
-assert.doesNotMatch(reportSrc, /Senior Division|Senior Wing/i, 'Frontend report must not classify SWS from platoon strings');
+assert.match(reportSrc, /r\.cadetCategoryLabel/, 'The report displays the backend-provided authoritative SW/SD label');
+assert.doesNotMatch(reportSrc, /cadetCategory\s*:\s*[^,\n]*platoonName/i, 'Frontend must not derive SW/SD classification from platoon names');
 assert.match(reportCss, /@media print/);
 
 console.log('[PASS] Spreadsheet formula injection, HTML XSS escaping, and scanner/report UI invariants verified.');

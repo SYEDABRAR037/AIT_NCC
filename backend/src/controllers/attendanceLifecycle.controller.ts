@@ -447,7 +447,7 @@ export const getAttendanceHistory = async (req: AuthRequest, res: Response): Pro
           select: {
             cadetId: true, status: true, verificationMethod: true, verificationStatus: true,
             createdAt: true, updatedAt: true, correctionReason: true,
-            cadet: { select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, wingCategory: true } },
+            cadet: { select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, wingCategory: true, cadetCategory: true } },
           },
         },
       },
@@ -458,7 +458,7 @@ export const getAttendanceHistory = async (req: AuthRequest, res: Response): Pro
     const authorizedCadetFilter = sessionScope.authorizedCadetIds === null ? {} : { id: { in: sessionScope.authorizedCadetIds } };
     const activeCadets = await prisma.user.findMany({
       where: { role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] }, ...authorizedCadetFilter },
-      select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, wingCategory: true },
+      select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, wingCategory: true, cadetCategory: true },
     });
     const dateBounds = sessions.map((session) => nccCalendarDayBounds(session.date));
     const earliestDate = dateBounds.length ? new Date(Math.min(...dateBounds.map((bounds) => bounds.start.getTime()))) : null;
@@ -558,6 +558,7 @@ export const getSessionFullReport = async (req: AuthRequest, res: Response): Pro
               collegeRollNumber: true,
               platoonName: true,
               wingCategory: true,
+              cadetCategory: true,
             },
           },
         },
@@ -623,6 +624,7 @@ export const getSessionFullReport = async (req: AuthRequest, res: Response): Pro
         hisSws: report.hisSws,
         herSws: report.herSws,
         unassigned: report.unassigned,
+        swSd: report.swSd,
         records: report.cadetRows.map((r) => ({
           cadetId: r.cadetId,
           fullName: r.fullName,
@@ -634,7 +636,7 @@ export const getSessionFullReport = async (req: AuthRequest, res: Response): Pro
           markedAt: r.markedAt,
           method: r.verificationMethod,
         })),
-        categoryBreakdownAvailable: true,
+        categoryBreakdownAvailable: report.swSd.complete,
       },
     });
   } catch (error) {
@@ -672,6 +674,7 @@ export const getSessionAttendanceRecords = async (req: AuthRequest, res: Respons
               collegeRollNumber: true,
               platoonName: true,
               wingCategory: true,
+              cadetCategory: true,
             },
           },
         },

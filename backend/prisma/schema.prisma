@@ -31,6 +31,14 @@ enum AccountStatus {
   @@schema("public")
 }
 
+/// Authoritative NCC division used for attendance reporting. This is distinct
+/// from `wingCategory` (HIS_SWS / HER_SWS).
+enum CadetCategory {
+  SW
+  SD
+  @@schema("public")
+}
+
 model User {
   id                 String        @id @default(uuid())
   fullName           String
@@ -57,6 +65,7 @@ model User {
   rank               String        @default("CDT")
   digitalIdToken     String?       @unique @default(uuid())
   wingCategory       String?       // HIS_SWS | HER_SWS (derived fallback from platoonName / regimentalNumber if null)
+  cadetCategory      CadetCategory?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 

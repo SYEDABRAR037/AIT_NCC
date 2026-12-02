@@ -151,7 +151,7 @@ export async function drillInstructorMayAccessTarget(role: string, userId: strin
   return drillInstructorCanAccessTarget(assignedDrillPlatoonNames(assignments), targetPlatoon);
 }
 
-type AttendanceCadet = { id: string; fullName: string; regimentalNumber: string; collegeRollNumber: string | null; platoonName: string | null; phone: string | null; wingCategory?: string | null };
+type AttendanceCadet = { id: string; fullName: string; regimentalNumber: string; collegeRollNumber: string | null; platoonName: string | null; phone: string | null; wingCategory?: string | null; cadetCategory?: 'SW' | 'SD' | null };
 
 /** Full active reporting roster in the session's current authorization scope. */
 export async function getSessionReportingRoster(
@@ -174,7 +174,7 @@ export async function getSessionReportingRoster(
 
   return db.user.findMany({
     where: whereClause,
-    select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true, wingCategory: true },
+    select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true, wingCategory: true, cadetCategory: true },
   });
 }
 
@@ -1907,7 +1907,7 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
           status: true,
           createdAt: true,
           verificationMethod: true,
-          cadet: { select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true } },
+          cadet: { select: { id: true, fullName: true, regimentalNumber: true, collegeRollNumber: true, platoonName: true, phone: true, cadetCategory: true } },
         },
         orderBy: { cadet: { fullName: 'asc' } },
       })).map((record: any) => record.cadet)
@@ -1920,7 +1920,7 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
           status: true,
           createdAt: true,
           verificationMethod: true,
-          cadet: { select: { id: true, fullName: true, regimentalNumber: true, platoonName: true } },
+          cadet: { select: { id: true, fullName: true, regimentalNumber: true, platoonName: true, cadetCategory: true } },
         },
         orderBy: { cadet: { fullName: 'asc' } },
       })
@@ -1956,6 +1956,11 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
       excused: excusedCount,
       pending: reportRecords.filter((row) => row.status === 'PENDING' || row.status === 'PENDING_REVIEW').length,
     };
+    const seniorWingPresent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SW' && (row.status === 'PRESENT' || row.status === 'MANUAL_PRESENT')).length;
+    const seniorDivisionPresent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SD' && (row.status === 'PRESENT' || row.status === 'MANUAL_PRESENT')).length;
+    const seniorWingAbsent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SW' && row.status === 'ABSENT').length;
+    const seniorDivisionAbsent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SD' && row.status === 'ABSENT').length;
+    const unclassifiedCount = reportRecords.filter((row) => row.cadet.cadetCategory !== 'SW' && row.cadet.cadetCategory !== 'SD').length;
     const platoons = new Map<string, { eligible: number; present: number; absent: number; excused: number }>();
     for (const { cadet, status } of reportRecords) {
       const name = cadet.platoonName || 'Unassigned';
@@ -1978,13 +1983,23 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
             fullName: cadet.fullName,
             regimentalNumber: cadet.regimentalNumber,
             platoonName: cadet.platoonName,
+            cadetCategory: cadet.cadetCategory === 'SW' || cadet.cadetCategory === 'SD' ? cadet.cadetCategory : null,
+            cadetCategoryLabel: cadet.cadetCategory === 'SW' ? 'Senior Wing' : cadet.cadetCategory === 'SD' ? 'Senior Division' : 'Unclassified',
             status,
             markedAt: record?.createdAt || null,
             method: record?.verificationMethod || (status === 'EXCUSED' ? 'APPROVED_LEAVE' : null),
           };
         }),
-        categoryBreakdownAvailable: false,
-        categoryBreakdownNote: 'The current cadet schema does not contain an approved His-SWS / Her-SWS category field.',
+        swSd: {
+          complete: unclassifiedCount === 0,
+          unclassified: unclassifiedCount,
+          seniorWing: { present: seniorWingPresent, absent: seniorWingAbsent },
+          seniorDivision: { present: seniorDivisionPresent, absent: seniorDivisionAbsent },
+          totalPresent: seniorWingPresent + seniorDivisionPresent,
+          totalAbsent: seniorWingAbsent + seniorDivisionAbsent,
+        },
+        categoryBreakdownAvailable: unclassifiedCount === 0,
+        categoryBreakdownNote: unclassifiedCount ? `${unclassifiedCount} cadet(s) lack an administrator-verified SW/SD classification.` : null,
       },
     });
   } catch (error) {

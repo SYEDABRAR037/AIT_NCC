@@ -1,0 +1,34 @@
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class GalleryTemplate(StrictModel):
+    cadet_id: str = Field(min_length=1, max_length=128)
+    embedding: list[float] = Field(min_length=1, max_length=4096)
+
+
+class GalleryRequest(StrictModel):
+    templates: list[GalleryTemplate] = Field(max_length=1000)
+    expires_in_seconds: int = Field(default=900, ge=30, le=1800)
+
+
+class GalleryResponse(StrictModel):
+    session_id: str
+    template_count: int
+    expires_at_epoch: int
+
+
+class VerdictResponse(StrictModel):
+    verdict: Literal[
+        "MATCH", "NO_MATCH", "NO_FACE", "MULTIPLE_FACES", "LOW_QUALITY",
+        "SPOOF_SUSPECTED", "GALLERY_EMPTY", "SERVICE_UNAVAILABLE", "MODEL_UNAVAILABLE",
+    ]
+    message: str
+    matched_subject: Optional[str] = None
+    confidence: Optional[float] = None
+    margin: Optional[float] = None
