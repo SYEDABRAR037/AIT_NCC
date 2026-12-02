@@ -16,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { safeApiFetch } from '../../utils/api';
+import { attendanceMarkFeedback } from '../../utils/nccAttendanceUtils.mjs';
 import './CircularFaceScanner.css';
 
 export type ScannerUiState =
@@ -165,6 +166,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   } | null>(null);
   const [recentScans, setRecentScans] = useState<RecentScanEntry[]>([]);
   const [busyAction, setBusyAction] = useState<boolean>(false);
+  const [manualFeedback, setManualFeedback] = useState<string>('');
 
   const isLocalDevHost = typeof window !== 'undefined'
     && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
@@ -245,17 +247,21 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
       const cleared = Boolean(policyRes.ok && policyRes.data?.providerCleared && policyRes.data?.biometricEnabled);
       setProviderCleared(cleared);
 
+      let scannerAcquired = false;
       if (!startRes.ok && startRes.status === 409) {
         setLockConflict(startRes.data?.message || 'Another operator controls this session scanner.');
+        if (startRes.data?.code === 'SESSION_PAUSED') setSessionStatus('PAUSED');
       } else if (startRes.ok && startRes.data?.session?.status) {
         setSessionStatus(startRes.data.session.status);
+        scannerAcquired = startRes.data.session.status === 'ACTIVE';
         if (startRes.data?.operatorLock?.leaseToken) {
           setLeaseToken(startRes.data.operatorLock.leaseToken);
         }
       }
 
       await refreshLiveData();
-      await startCameraIfPermitted(cleared);
+      if (scannerAcquired) await startCameraIfPermitted(cleared);
+      else setScannerState('READY_TO_SCAN');
     };
     void init();
 
@@ -336,13 +342,23 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   };
 
   const handleManualMark = async (cadet: RosterCadet) => {
+    if (busyAction || sessionStatus !== 'ACTIVE') return;
     setBusyAction(true);
+    setManualFeedback('');
     try {
+      const existingStatus = cadet.attendanceStatus;
+      const correctionReason = existingStatus && existingStatus !== 'PRESENT' && existingStatus !== 'MANUAL_PRESENT'
+        ? window.prompt('Enter the reason for correcting this attendance record (at least 8 characters):')?.trim()
+        : undefined;
+      if (existingStatus && existingStatus !== 'PRESENT' && existingStatus !== 'MANUAL_PRESENT' && (!correctionReason || correctionReason.length < 8)) {
+        setManualFeedback('A correction reason of at least 8 characters is required. No change was saved.');
+        return;
+      }
       const res = await safeApiFetch(`/api/attendance/sessions/${session.id}/mark`, {
         method: 'PATCH',
-        body: JSON.stringify({ cadetId: cadet.id, status: 'PRESENT' }),
+        body: JSON.stringify({ cadetId: cadet.id, status: 'PRESENT', correctionReason }),
       });
-      if (res.ok) {
+      if (res.ok && res.data?.success) {
         if (soundEnabled) playSubtleSuccessTone();
         const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         setLastMatched({
@@ -357,10 +373,16 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           ...prev.slice(0, 5),
         ]);
         setScannerState(cadet.attendanceStatus === 'PRESENT' ? 'ALREADY_MARKED' : 'SUCCESS');
+        setManualFeedback(`${cadet.fullName} marked present manually.`);
         await refreshLiveData();
         onSessionUpdated();
         scheduleAutoReady();
+      } else {
+        setManualFeedback(attendanceMarkFeedback({ status: res.status, data: res.data }));
+        if (res.data?.code === 'ALREADY_MARKED') await refreshLiveData();
       }
+    } catch (error) {
+      setManualFeedback(attendanceMarkFeedback({ data: { message: error instanceof Error ? error.message : undefined } }));
     } finally {
       setBusyAction(false);
     }
@@ -459,6 +481,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             <span>{lockConflict} Concurrent scanner control is restricted to one authorized operator.</span>
           </div>
         )}
+        {manualFeedback && <div role="status" aria-live="polite" style={{ background: '#17202e', color: '#e2e8f0', padding: '0.65rem 1.35rem', fontSize: '0.84rem' }}>{manualFeedback}</div>}
 
         <div className="circular-scanner-body">
           {/* Left: Large Circular Camera Viewport */}
@@ -669,7 +692,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                         </div>
                         <button
                           type="button"
-                          disabled={busyAction || marked || sessionStatus === 'CLOSED'}
+                          disabled={busyAction || marked || sessionStatus !== 'ACTIVE'}
                           onClick={() => handleManualMark(cadet)}
                           className="btn-primary btn-sm"
                           style={{

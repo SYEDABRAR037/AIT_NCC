@@ -87,6 +87,39 @@ export function isPresentAttendanceStatus(status: string | null | undefined): bo
   return status === 'PRESENT' || status === 'MANUAL_PRESENT';
 }
 
+export interface AttendanceStatusAggregate {
+  total: number;
+  present: number;
+  absent: number;
+  excused: number;
+  pending: number;
+  pendingReview: number;
+  expected: number;
+  percentage: number;
+}
+
+/** One rule for persisted attendance summaries: excused records do not reduce attendance,
+ * while unresolved records remain visible but are never counted as absences. */
+export function aggregateAttendanceStatuses(statuses: readonly string[]): AttendanceStatusAggregate {
+  const present = statuses.filter(isPresentAttendanceStatus).length;
+  const absent = statuses.filter((status) => status === 'ABSENT').length;
+  const excused = statuses.filter((status) => status === 'EXCUSED').length;
+  const pendingReview = statuses.filter((status) => status === 'PENDING_REVIEW').length;
+  const pending = statuses.filter((status) => status === 'PENDING' || status === 'PENDING_REVIEW').length;
+  const total = statuses.length;
+  const expected = Math.max(0, total - excused);
+  return {
+    total,
+    present,
+    absent,
+    excused,
+    pending,
+    pendingReview,
+    expected,
+    percentage: expected > 0 ? Math.round((present / expected) * 10000) / 100 : 0,
+  };
+}
+
 function summarizeRows(rows: ReportCadetRow[]): CategoryBreakdownSummary {
   const presentOnly = rows.filter((r) => r.status === 'PRESENT').length;
   const manualPresent = rows.filter((r) => r.status === 'MANUAL_PRESENT').length;

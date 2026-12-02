@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { safeApiFetch } from '../../utils/api';
+import { aggregateAttendanceCounts } from '../../utils/nccAttendanceUtils.mjs';
 import { CadetBiometricStatusCard } from '../attendance/CadetBiometricStatusCard';
 
 interface CadetProfileViewProps {
@@ -46,13 +47,13 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
         const record = data.serviceRecord;
         const historical = record.historicalInformation;
         const attendanceCounts = historical.attendanceSummary || {};
-        const total = (attendanceCounts.PRESENT || 0) + (attendanceCounts.ABSENT || 0) + (attendanceCounts.EXCUSED || 0);
+        const attendanceStats = aggregateAttendanceCounts(attendanceCounts);
         setServiceRecord(record);
         const performanceEndpoint = propUser?.id ? `/api/performance/${encodeURIComponent(propUser.id)}` : '/api/performance/me';
         safeApiFetch(performanceEndpoint).then(({ ok: performanceOk, data: performanceData }) => {
           if (performanceOk && performanceData?.success) setPerformance(performanceData);
         }).catch(() => undefined);
-        setAttendanceStats({ present: attendanceCounts.PRESENT || 0, total, percentage: total ? Math.round(((attendanceCounts.PRESENT || 0) / total) * 100) : 0 });
+        setAttendanceStats({ present: attendanceStats.present, total: attendanceStats.total, percentage: attendanceStats.percentage });
         setCertificates(historical.certificates || []);
         setCamps(historical.camps || []);
         setDuties(historical.duties || []);
