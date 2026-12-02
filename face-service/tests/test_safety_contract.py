@@ -36,20 +36,21 @@ class FaceServiceSafetyContractTests(unittest.TestCase):
         self.assertEqual(response.json()["detail"]["code"], "BIOMETRICS_DISABLED")
 
     def test_enabled_flag_without_artifact_clearance_still_fails_closed(self) -> None:
-        with patch.dict(os.environ, {"FACE_SERVICE_SECRET": "test-secret", "BIOMETRICS_ENABLED": "true"}, clear=True):
+        with patch.dict(os.environ, {"FACE_SERVICE_SECRET": "test-secret", "BIOMETRICS_ENABLED": "true", "FACE_SERVICE_MODE": "local-volunteer"}, clear=True):
             response = self.client.post("/enroll/analyze", content=b"synthetic", headers={"content-type": "image/jpeg", "x-service-secret": "test-secret"})
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["detail"]["code"], "MODEL_ARTIFACTS_NOT_CLEARED")
 
-    def test_clearance_flags_do_not_enable_unimplemented_inference(self) -> None:
+    def test_local_clearance_flags_reach_real_pipeline_and_reject_invalid_frame(self) -> None:
         with patch.dict(os.environ, {
             "FACE_SERVICE_SECRET": "test-secret",
             "BIOMETRICS_ENABLED": "true",
             "FACE_MODEL_ARTIFACTS_CLEARED": "true",
+            "FACE_SERVICE_MODE": "local-volunteer",
         }, clear=True):
             response = self.client.post("/enroll/analyze", content=b"synthetic", headers={"content-type": "image/jpeg", "x-service-secret": "test-secret"})
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json()["detail"]["code"], "MODEL_UNAVAILABLE")
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"]["code"], "IMAGE_DECODE_FAILED")
 
 
 if __name__ == "__main__":

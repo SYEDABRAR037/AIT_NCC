@@ -26,7 +26,7 @@ class EphemeralGalleryStore:
         if len({row.cadet_id for row in templates}) != len(templates):
             raise ValueError("GALLERY_DUPLICATE_SUBJECT")
         for row in templates:
-            if not row.embedding or not all(math.isfinite(value) for value in row.embedding):
+            if len(row.embedding) != 128 or not all(math.isfinite(value) for value in row.embedding):
                 raise ValueError("GALLERY_TEMPLATE_INVALID")
         expires_at = time.time() + ttl_seconds
         with self._lock:

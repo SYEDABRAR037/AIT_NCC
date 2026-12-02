@@ -1,11 +1,12 @@
 import hmac
 import os
-import time
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+import numpy as np
 
-from .config import biometrics_enabled, model_artifacts_cleared, service_secret
+from .config import biometrics_enabled, local_volunteer_mode, model_artifacts_cleared, service_secret
+from .face_pipeline import FacePipelineError, pipeline
 from .gallery import galleries
 from .schemas import GalleryRequest, GalleryResponse, VerdictResponse
 
@@ -24,20 +25,26 @@ def require_service_secret(x_service_secret: Optional[str] = Header(default=None
 def require_processing_ready() -> None:
     if not biometrics_enabled():
         raise HTTPException(status_code=503, detail={"code": "BIOMETRICS_DISABLED"})
+    if not local_volunteer_mode():
+        raise HTTPException(status_code=503, detail={"code": "LOCAL_VOLUNTEER_MODE_REQUIRED"})
     if not model_artifacts_cleared():
         raise HTTPException(status_code=503, detail={"code": "MODEL_ARTIFACTS_NOT_CLEARED"})
-    # No recognition/PAD artifacts or inference adapters are integrated until
-    # exact weights, provenance, rights, and evaluation are cleared.
-    raise HTTPException(status_code=503, detail={"code": "MODEL_UNAVAILABLE"})
+    try:
+        pipeline.load()
+    except FacePipelineError as error:
+        raise HTTPException(status_code=503, detail={"code": error.code}) from error
 
 
 @app.get("/health")
 def health() -> dict[str, object]:
+    ready = False
+    if local_volunteer_mode() and biometrics_enabled() and model_artifacts_cleared():
+        ready = pipeline.ready
     return {
-        "status": "disabled" if not biometrics_enabled() else "unavailable",
-        "biometrics_enabled": biometrics_enabled(),
-        "model_artifacts_cleared": model_artifacts_cleared(),
-        "model_ready": False,
+        "status": "ready-local-only" if ready else "disabled",
+        "biometrics_enabled": bool(local_volunteer_mode() and biometrics_enabled()),
+        "model_artifacts_cleared": bool(local_volunteer_mode() and model_artifacts_cleared()),
+        "model_ready": ready,
     }
 
 
@@ -49,7 +56,22 @@ async def analyze_enrollment(request: Request) -> VerdictResponse:
     body = await request.body()
     if not body or len(body) > MAX_FRAME_BYTES:
         raise HTTPException(status_code=413, detail={"code": "FRAME_SIZE_INVALID"})
-    return VerdictResponse(verdict="MODEL_UNAVAILABLE", message="Approved detector, recognition, and PAD models are unavailable.")
+    try:
+        result = pipeline.process(body)
+    except FacePipelineError as error:
+        request_errors = {"NO_FACE", "MULTIPLE_FACES", "FACE_QUALITY_FAILED", "IMAGE_DECODE_FAILED", "FRAME_DIMENSIONS_INVALID"}
+        verdict = error.code if error.code in request_errors else "MODEL_UNAVAILABLE"
+        status_code = 422 if error.code in request_errors else 503
+        raise HTTPException(status_code=status_code, detail={"code": error.code}) from error
+    if not result["pad"]["live"]:
+        return VerdictResponse(verdict="LIVENESS_FAILED", message="Passive liveness checks did not pass.")
+    return VerdictResponse(
+        verdict="MATCH",
+        message="One face passed image quality and local PAD checks.",
+        embedding=result["embedding"],
+        quality_score=result["quality"]["score"],
+        liveness_score=result["pad"]["score"],
+    )
 
 
 @app.post("/sessions/{session_id}/gallery", response_model=GalleryResponse, dependencies=[Depends(require_service_secret)])
@@ -76,4 +98,36 @@ async def verify_frame(session_id: str, request: Request) -> VerdictResponse:
     body = await request.body()
     if not body or len(body) > MAX_FRAME_BYTES:
         raise HTTPException(status_code=413, detail={"code": "FRAME_SIZE_INVALID"})
-    return VerdictResponse(verdict="MODEL_UNAVAILABLE", message="Approved detector, recognition, and PAD models are unavailable.")
+    try:
+        result = pipeline.process(body)
+    except FacePipelineError as error:
+        if error.code == "NO_FACE":
+            return VerdictResponse(verdict="NO_FACE", message="No face was detected.")
+        if error.code == "MULTIPLE_FACES":
+            return VerdictResponse(verdict="MULTIPLE_FACES", message="More than one face was detected.")
+        if error.code == "FACE_QUALITY_FAILED":
+            return VerdictResponse(verdict="LOW_QUALITY", message="Face image quality is too low.")
+        raise HTTPException(status_code=503, detail={"code": error.code}) from error
+    if not result["pad"]["live"]:
+        return VerdictResponse(verdict="SPOOF_SUSPECTED", message="Passive liveness checks did not pass.", liveness_score=result["pad"]["score"])
+
+    gallery = galleries.get(session_id)
+    if gallery is None or not gallery.templates:
+        return VerdictResponse(verdict="GALLERY_EMPTY", message="The temporary session gallery is empty or expired.")
+    probe = np.asarray(result["embedding"], dtype=np.float32)
+    scores = []
+    for row in gallery.templates:
+        candidate = np.asarray(row.embedding, dtype=np.float32)
+        denom = float(np.linalg.norm(probe) * np.linalg.norm(candidate))
+        score = float(np.dot(probe, candidate) / denom) if denom > 1e-8 else -1.0
+        scores.append((score, row.cadet_id))
+    scores.sort(reverse=True)
+    best_score, best_subject = scores[0]
+    margin = best_score - (scores[1][0] if len(scores) > 1 else -1.0)
+    min_match = float(os.getenv("MATCH_MIN", "0.45"))
+    min_margin = float(os.getenv("MARGIN_MIN", "0.08"))
+    if not (0.0 < min_match < 1.0 and 0.0 <= min_margin < 1.0):
+        raise HTTPException(status_code=503, detail={"code": "MATCH_THRESHOLD_CONFIG_INVALID"})
+    if best_score < min_match or margin < min_margin:
+        return VerdictResponse(verdict="NO_MATCH", message="No unambiguous eligible-roster identity match.", confidence=best_score, margin=margin, liveness_score=result["pad"]["score"])
+    return VerdictResponse(verdict="MATCH", message="A unique eligible-roster identity matched locally.", matched_subject=best_subject, confidence=best_score, margin=margin, liveness_score=result["pad"]["score"])

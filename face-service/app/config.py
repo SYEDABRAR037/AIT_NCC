@@ -12,5 +12,16 @@ def model_artifacts_cleared() -> bool:
     return os.getenv("FACE_MODEL_ARTIFACTS_CLEARED", "false").strip().lower() == "true"
 
 
+def local_volunteer_mode() -> bool:
+    return (
+        os.getenv("FACE_SERVICE_MODE", "").strip() == "local-volunteer"
+        and not any(os.getenv(name) for name in (
+            "RENDER", "RENDER_SERVICE_ID", "VERCEL", "VERCEL_ENV", "NETLIFY", "CONTEXT",
+            "AWS_EXECUTION_ENV", "AWS_LAMBDA_FUNCTION_NAME", "K_SERVICE", "GAE_ENV", "DYNO",
+            "WEBSITE_INSTANCE_ID", "FLY_APP_NAME", "RAILWAY_ENVIRONMENT",
+        ))
+    )
+
+
 def service_secret() -> Optional[str]:
     return os.getenv("FACE_SERVICE_SECRET")
