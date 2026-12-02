@@ -746,7 +746,7 @@ model TrainingAttendance {
 model BiometricTemplate {
   id            String   @id @default(uuid())
   cadetId       String   @unique
-  descriptor    String   // JSON serialized array of 128 float values
+  descriptor    String   // AES-256-GCM envelope containing a 128D descriptor; never plaintext JSON
   photoSnapshot String?  // Optional base64 or URL thumbnail
   qualityScore  Float    @default(0.95)
   registeredBy  String   @default("SYSTEM")

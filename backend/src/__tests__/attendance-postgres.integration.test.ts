@@ -2,6 +2,7 @@ import './test-isolation-guard';
 import assert from 'assert';
 import { prisma } from '../db';
 import * as attendanceNotifications from '../services/attendanceNotification.service';
+import { buildBiometricPayload, decryptBiometricPayload, encryptBiometricPayload, SFACE_DESCRIPTOR_FORMAT } from '../services/biometricCrypto.service';
 import {
   bulkImportAttendance,
   createAttendanceSession,
@@ -121,6 +122,46 @@ async function run(): Promise<void> {
     const platoonSeniorActor = { id: platoonSenior.id, role: platoonSenior.role, fullName: platoonSenior.fullName, platoonName: platoonSenior.platoonName };
     const drillInstructorActor = { id: drillInstructor.id, role: drillInstructor.role, fullName: drillInstructor.fullName, platoonName: drillInstructor.platoonName };
     const unassignedSeniorActor = { id: seniorUnassigned.id, role: seniorUnassigned.role, fullName: seniorUnassigned.fullName, platoonName: seniorUnassigned.platoonName };
+
+    // PostgreSQL 17 schema integration for the local-volunteer biometric
+    // persistence contract. All identities and embeddings are synthetic.
+    const consent = await prisma.biometricConsent.create({ data: {
+      subjectCadetId: cadetAlpha.id,
+      purpose: 'ATTENDANCE_1_TO_1',
+      providerType: 'SUBJECT',
+      policyVersion: 'local-volunteer-test-v1',
+      policyTextHash: 'synthetic-policy-hash',
+    } });
+    const testKeyring = { activeKeyId: 'pg17-test', keys: { 'pg17-test': Buffer.alloc(32, 19) } };
+    const syntheticEmbedding = Array.from({ length: 128 }, (_, index) => index === 0 ? 1 : 0);
+    const biometricPayload = buildBiometricPayload(syntheticEmbedding, cadetAlpha.id, { id: platoonSenior.id, role: 'PLATOON_SENIOR' }, {
+      modelName: 'synthetic-pg17-fixture', modelVersion: 'test-only', consentPolicyVersion: consent.policyVersion,
+    }, SFACE_DESCRIPTOR_FORMAT);
+    biometricPayload.captureStatus = 'SERVER_VERIFIED';
+    biometricPayload.consent = {
+      purpose: consent.purpose,
+      policyVersion: consent.policyVersion,
+      consentedAt: consent.consentedAt.toISOString(),
+      subjectId: cadetAlpha.id,
+      recordedById: platoonSenior.id,
+      recordedByRole: 'PLATOON_SENIOR',
+    };
+    const encryptedSyntheticTemplate = encryptBiometricPayload(biometricPayload, cadetAlpha.id, testKeyring);
+    await prisma.$transaction([
+      prisma.biometricTemplate.create({ data: { cadetId: cadetAlpha.id, descriptor: encryptedSyntheticTemplate, photoSnapshot: null, registeredBy: 'TEST_ONLY' } }),
+      prisma.biometricEnrollment.create({ data: {
+        cadetId: cadetAlpha.id, consentGrantId: consent.id, status: 'ENROLLED', encryptedTemplate: encryptedSyntheticTemplate,
+        providerId: 'synthetic-pg17-test', enrolledByUserId: platoonSenior.id, enrolledAt: new Date(),
+      } }),
+    ]);
+    const persistedTemplate = await prisma.biometricTemplate.findUnique({ where: { cadetId: cadetAlpha.id } });
+    const persistedEnrollment = await prisma.biometricEnrollment.findUnique({ where: { cadetId: cadetAlpha.id } });
+    assert.ok(persistedTemplate?.descriptor.startsWith('nccbio:v1:'));
+    assert.ok(persistedEnrollment?.encryptedTemplate?.startsWith('nccbio:v1:'));
+    assert(!persistedTemplate!.descriptor.includes(cadetAlpha.id));
+    assert.deepStrictEqual(decryptBiometricPayload(persistedTemplate!.descriptor, cadetAlpha.id, testKeyring).descriptor, syntheticEmbedding);
+    assert.strictEqual(persistedEnrollment?.consentGrantId, consent.id);
+    console.log('[PASS] PostgreSQL 17 biometric schema stores only AES-256-GCM synthetic descriptors and links them to subject consent.');
 
     // Legacy sessions may carry a timestamp rather than UTC midnight. Its
     // Indian calendar date must collide/reuse with a date-only request.
@@ -258,15 +299,25 @@ async function run(): Promise<void> {
       user: platoonSeniorActor,
     } as any, platoonSeniorMark as any);
     assert.strictEqual(platoonSeniorMark.statusCode, 200);
+    const nonCreatorPause = response();
+    await setAttendanceSessionPaused({ params: { sessionId: sharedSession.id }, body: { paused: true }, user: platoonSeniorActor } as any, nonCreatorPause as any);
+    assert.strictEqual(nonCreatorPause.statusCode, 200, 'currently assigned non-creator may pause the shared session');
+    assert.strictEqual((await prisma.trainingSession.findUnique({ where: { id: sharedSession.id } }))?.status, 'PAUSED');
+    const pausedSharedMark = response();
+    await markAttendance({ params: { sessionId: sharedSession.id }, body: { cadetId: cadetAlpha.id, status: 'PRESENT' }, user: seniorActor } as any, pausedSharedMark as any);
+    assert.strictEqual(pausedSharedMark.statusCode, 409, 'paused shared session rejects marks from the creator too');
+    const nonCreatorResume = response();
+    await setAttendanceSessionPaused({ params: { sessionId: sharedSession.id }, body: { paused: false }, user: platoonSeniorActor } as any, nonCreatorResume as any);
+    assert.strictEqual(nonCreatorResume.statusCode, 200, 'non-creator resume is explicit and authorized');
     const sharedClosure = response();
-    await endAttendanceSession({ params: { sessionId: sharedSession.id }, user: seniorActor } as any, sharedClosure as any);
+    await endAttendanceSession({ params: { sessionId: sharedSession.id }, user: platoonSeniorActor } as any, sharedClosure as any);
     assert.strictEqual(sharedClosure.statusCode, 200);
+    console.log('[PASS] PostgreSQL 17 non-creator assigned Platoon Senior can pause, explicit-resume, and close the shared session.');
     assert.deepStrictEqual(sharedClosure.body.summary, {
-      expected: 1, totalRoster: 1, present: 0, absent: 1, totalAbsent: 1,
+      expected: 2, totalRoster: 2, present: 1, absent: 1, totalAbsent: 1,
       excused: 0, unexcusedCount: 1, excusedCount: 0,
       absentNotifications: { smsQueued: 2, whatsappQueued: 2 },
-    }, 'Senior closure response is scoped while notification reconciliation remains unit-wide');
-    assert(!JSON.stringify(sharedClosure.body.absentCadets).includes(cadetAlphaTwo.id));
+    }, 'non-creator closure is scoped to the assigned platoon while notification reconciliation remains unit-wide');
     assert(!JSON.stringify(sharedClosure.body.absentCadets).includes(cadetBravo.id));
     assert.strictEqual((await prisma.trainingAttendance.findUnique({
       where: { sessionId_cadetId: { sessionId: sharedSession.id, cadetId: cadetAlphaTwo.id } },

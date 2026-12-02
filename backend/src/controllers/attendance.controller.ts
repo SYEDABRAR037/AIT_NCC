@@ -13,6 +13,17 @@ import {
   getSessionNotificationAuditLedger,
   maskPhoneNumber,
 } from '../services/attendanceNotification.service';
+import { clearLocalGallery, isLocalBiometricVolunteerEnabled } from '../services/localFaceService.client';
+
+type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string };
+const trustedBiometricWrites = new WeakMap<object, TrustedBiometricWrite>();
+
+/** Server-only bridge into the canonical attendance writer; no HTTP body can set this proof. */
+export async function recordVerifiedBiometricAttendance(req: AuthRequest, res: Response, proof: TrustedBiometricWrite): Promise<void> {
+  trustedBiometricWrites.set(req, proof);
+  req.body = { cadetId: proof.cadetId, status: 'PRESENT' };
+  try { await markAttendance(req, res); } finally { trustedBiometricWrites.delete(req); }
+}
 
 const rejectUnclearedBiometricOperation = (res: Response): void => {
   res.status(503).json({
@@ -516,6 +527,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
     }
 
     const { sessionId } = req.params;
+    const biometricProof = trustedBiometricWrites.get(req);
     const { cadetId, status } = req.body;
     const simulationOnly = req.body?.simulationOnly === true;
     const correctionReason = typeof req.body?.correctionReason === 'string' ? req.body.correctionReason.trim() : '';
@@ -553,6 +565,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
     }
 
     if (session.status === 'CLOSED') {
+      if (isLocalBiometricVolunteerEnabled()) await clearLocalGallery(session.id);
       res.status(400).json({
         success: false,
         code: 'SESSION_CLOSED',
@@ -672,10 +685,16 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       const transactionScope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
       const committedSession = await tx.trainingSession.findFirst({
         where: { id: String(sessionId), ...transactionScope.where },
-        select: { id: true, title: true, activity: true, date: true, status: true, targetPlatoon: true, activeOperatorId: true },
+        select: { id: true, title: true, activity: true, date: true, status: true, targetPlatoon: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true },
       });
       if (!committedSession) throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
       if (committedSession.status !== 'ACTIVE') throw Object.assign(new Error('SESSION_NOT_ACTIVE'), { code: 'SESSION_NOT_ACTIVE' });
+      if (biometricProof && (committedSession.activeOperatorId !== req.user!.id
+        || committedSession.operatorLeaseToken !== biometricProof.leaseToken
+        || !committedSession.operatorLockExpiresAt
+        || committedSession.operatorLockExpiresAt <= new Date())) {
+        throw Object.assign(new Error('STALE_OPERATOR_LEASE'), { code: 'STALE_OPERATOR_LEASE' });
+      }
       if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, committedSession.targetPlatoon, tx))) {
         throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
       }
@@ -716,6 +735,17 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         throw Object.assign(new Error('CORRECTION_REASON_REQUIRED'), { code: 'CORRECTION_REASON_REQUIRED' });
       }
 
+      const biometricAttempt = biometricProof ? await tx.biometricVerificationAttempt.create({ data: {
+        sessionId: committedSession.id,
+        operatorId: req.user!.id,
+        matchedCadetId: committedCadet.id,
+        outcome: 'VERIFIED_PRESENT',
+        livenessOutcome: biometricProof.livenessOutcome,
+        confidenceScore: biometricProof.confidenceScore,
+        providerId: biometricProof.providerId,
+      }, select: { id: true } }) : null;
+      const verificationMethod = biometricProof ? 'BIOMETRIC_PROVIDER' : simulationOnly ? 'SIMULATION_TEST' : 'MANUAL_AUDITED';
+
       const record = await tx.trainingAttendance.upsert({
         where: {
           sessionId_cadetId: {
@@ -727,15 +757,19 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
           sessionId: committedSession.id,
           cadetId: committedCadet.id,
           status,
-          verificationMethod: simulationOnly ? 'SIMULATION_TEST' : 'MANUAL_AUDITED',
+          verificationMethod,
           verificationStatus: 'VERIFIED',
+          confidenceScore: biometricProof?.confidenceScore,
+          verificationAttemptId: biometricAttempt?.id,
           verifiedBy: simulationOnly ? `${verifiedBy} — SYNTHETIC SIMULATION` : verifiedBy,
           createdAt: now,
         },
         update: {
           status,
-          verificationMethod: simulationOnly ? 'SIMULATION_TEST' : 'MANUAL_AUDITED',
+          verificationMethod,
           verificationStatus: 'VERIFIED',
+          confidenceScore: biometricProof?.confidenceScore,
+          verificationAttemptId: biometricAttempt?.id,
           verifiedBy: simulationOnly ? `${verifiedBy} — SYNTHETIC SIMULATION` : verifiedBy,
         },
         include: {
@@ -766,7 +800,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         data: {
           actorId: req.user!.id,
           actorName: req.user!.fullName,
-          action: simulationOnly ? 'ATTENDANCE_SIMULATION_TEST_MARKED' : status === 'PRESENT' ? 'ATTENDANCE_MARKED_PRESENT' : 'ATTENDANCE_STATUS_UPDATED',
+          action: simulationOnly ? 'ATTENDANCE_SIMULATION_TEST_MARKED' : biometricProof ? 'BIOMETRIC_ATTENDANCE_MARKED_PRESENT' : status === 'PRESENT' ? 'ATTENDANCE_MARKED_PRESENT' : 'ATTENDANCE_STATUS_UPDATED',
           targetType: 'TrainingAttendance',
           targetId: record.id,
           details: JSON.stringify({
@@ -774,7 +808,8 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
             sessionId: committedSession.id,
             previousStatus: currentAttendance?.status ?? null,
             status,
-            method: simulationOnly ? 'SIMULATION_TEST' : 'MANUAL_AUDITED',
+            method: verificationMethod,
+            ...(biometricProof ? { providerId: biometricProof.providerId, confidenceScore: biometricProof.confidenceScore, livenessOutcome: biometricProof.livenessOutcome } : {}),
             ...(currentAttendance && currentAttendance.status !== status ? { correctionReason } : {}),
           }),
         },
@@ -810,7 +845,9 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
 
     res.json({
       success: true,
-      message: simulationOnly
+      message: biometricProof
+        ? `Attendance marked as PRESENT for ${record.cadet.fullName}`
+        : simulationOnly
         ? `Synthetic simulation recorded for ${record.cadet.fullName}; this is not biometric verification.`
         : `Attendance marked as ${status} for ${record.cadet.fullName}`,
       record,
@@ -827,7 +864,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       res.status(400).json({ success: false, code: error.code, message: 'Simulation accepts only synthetic test identities.' });
       return;
     }
-    if (['SESSION_NOT_ACTIVE', 'SESSION_NOT_VISIBLE', 'CADET_NOT_ELIGIBLE', 'NOT_ELIGIBLE', 'APPROVED_LEAVE', 'ALREADY_MARKED'].includes(error?.code)) {
+    if (['SESSION_NOT_ACTIVE', 'SESSION_NOT_VISIBLE', 'CADET_NOT_ELIGIBLE', 'NOT_ELIGIBLE', 'APPROVED_LEAVE', 'ALREADY_MARKED', 'STALE_OPERATOR_LEASE'].includes(error?.code)) {
       const messages: Record<string, string> = {
         SESSION_NOT_VISIBLE: 'Attendance session not found or no longer in your authorized scope.',
         SESSION_NOT_ACTIVE: 'This session is paused or closed. Resume it explicitly before marking attendance.',
@@ -835,8 +872,9 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         NOT_ELIGIBLE: 'This cadet is outside your current assigned attendance scope.',
         APPROVED_LEAVE: 'This cadet has approved leave for the session date and cannot be marked present.',
         ALREADY_MARKED: 'This cadet is already marked present for the session.',
+        STALE_OPERATOR_LEASE: 'Scanner lease expired or changed before attendance was recorded. Reopen the scanner to acquire control.',
       };
-      const statusCode = error.code === 'SESSION_NOT_VISIBLE' ? 404 : error.code === 'SESSION_NOT_ACTIVE' || error.code === 'ALREADY_MARKED' ? 409 : error.code === 'APPROVED_LEAVE' ? 400 : 403;
+      const statusCode = error.code === 'SESSION_NOT_VISIBLE' ? 404 : error.code === 'SESSION_NOT_ACTIVE' || error.code === 'ALREADY_MARKED' || error.code === 'STALE_OPERATOR_LEASE' ? 409 : error.code === 'APPROVED_LEAVE' ? 400 : 403;
       res.status(statusCode).json({ success: false, code: error.code, duplicate: error.code === 'ALREADY_MARKED', message: messages[error.code] });
       return;
     }
@@ -1478,6 +1516,7 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
     }, { isolationLevel: 'Serializable' });
 
     enqueuePersistedAttendanceNotifications(finalized.notificationIds);
+    if (isLocalBiometricVolunteerEnabled()) await clearLocalGallery(session.id);
 
     res.json({
       success: true,
@@ -1665,11 +1704,20 @@ export const revokeBiometricConsent = async (req: AuthRequest, res: Response): P
       }
     }
     const result = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const revokedConsents = await tx.biometricConsent.updateMany({
+        where: { subjectCadetId: cadetId, revokedAt: null },
+        data: { revokedAt: now, revokedByUserId: req.user!.id, revocationReason: 'Biometric enrollment revoked by authorized subject or staff operator' },
+      });
+      await tx.biometricEnrollment.updateMany({
+        where: { cadetId },
+        data: { status: 'REVOKED', encryptedTemplate: null, revokedAt: now },
+      });
       const deleted = await tx.biometricTemplate.deleteMany({ where: { cadetId } });
       await tx.auditLog.create({ data: {
         actorId: req.user!.id, actorName: req.user!.fullName,
         action: 'BIOMETRIC_CONSENT_REVOKED', targetType: 'BIOMETRIC_TEMPLATE', targetId: cadetId,
-        details: JSON.stringify({ deletedTemplateCount: deleted.count, revokedAt: new Date().toISOString(), purpose: 'ATTENDANCE_IDENTIFICATION' }),
+        details: JSON.stringify({ deletedTemplateCount: deleted.count, revokedConsentCount: revokedConsents.count, revokedAt: now.toISOString(), purpose: 'ATTENDANCE_1_TO_1' }),
       } });
       return deleted;
     });
@@ -1687,7 +1735,29 @@ export const getBiometricEnrollmentRoster = async (req: AuthRequest, res: Respon
     res.status(403).json({ success: false, message: 'Unauthorized biometric access.' });
     return;
   }
-  rejectUnclearedBiometricOperation(res);
+  if (!isLocalBiometricVolunteerEnabled()) { rejectUnclearedBiometricOperation(res); return; }
+  try {
+    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
+    const cadets = await prisma.user.findMany({
+      where: { role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] }, ...(authorizedIds === null ? {} : { id: { in: authorizedIds } }) },
+      select: {
+        id: true, fullName: true, regimentalNumber: true, platoonName: true,
+        biometricEnrollment: { select: { status: true, enrolledAt: true, revokedAt: true, enrolledBy: { select: { fullName: true } } } },
+        biometricConsents: { where: { purpose: 'ATTENDANCE_1_TO_1' }, orderBy: { consentedAt: 'desc' }, take: 1, select: { id: true, consentedAt: true, revokedAt: true, policyVersion: true } },
+      },
+      orderBy: { fullName: 'asc' },
+    });
+    res.json({ success: true, localVolunteerOnly: true, cadets: cadets.map((cadet) => ({
+      id: cadet.id, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName,
+      enrollmentStatus: cadet.biometricEnrollment?.status || 'NOT_ENROLLED',
+      enrolledAt: cadet.biometricEnrollment?.enrolledAt || null,
+      enrolledBy: cadet.biometricEnrollment?.enrolledBy?.fullName || null,
+      hasActiveConsent: Boolean(cadet.biometricConsents[0] && !cadet.biometricConsents[0].revokedAt),
+    })) });
+  } catch (error) {
+    console.error('getBiometricEnrollmentRoster error:', error);
+    res.status(500).json({ success: false, message: 'Unable to load the scoped face enrollment roster.' });
+  }
 };
 
 // 13. Pre-load Eligible Biometrics for Active Attendance Session (Section 9 Requirement)

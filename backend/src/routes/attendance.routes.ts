@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import multer from 'multer';
+import { enrollVolunteerFace, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
 import {
   createAttendanceSession,
   previewAttendanceEligibility,
@@ -37,6 +39,7 @@ import { authenticateToken, requireRole } from '../middleware/auth.middleware';
 import { denyUnclearedBiometricProvider } from '../middleware/biometricProviderClearance';
 
 const router = Router();
+const biometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 5, fileSize: 2 * 1024 * 1024 } }).array('frames', 5);
 
 router.use(authenticateToken);
 
@@ -110,6 +113,16 @@ router.post(
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   denyUnclearedBiometricProvider,
   verifyFaceAttendance
+);
+
+// Explicitly local-volunteer-only real-model scanning; middleware remains
+// fail-closed on test, staging and production runtimes.
+router.post(
+  '/sessions/:sessionId/scan',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  denyUnclearedBiometricProvider,
+  biometricFrames,
+  scanVolunteerFaceAttendance
 );
 
 router.get(
@@ -212,7 +225,8 @@ router.post(
   '/biometrics/enroll',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
   denyUnclearedBiometricProvider,
-  enrollBiometricTemplate
+  biometricFrames,
+  enrollVolunteerFace
 );
 
 router.get(
