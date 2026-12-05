@@ -128,6 +128,18 @@ PRISMA_DONT_LOAD_DOTENV=1 npx prisma migrate deploy
 npx prisma validate
 ```
 
+Start Mailpit in a loopback-only Docker profile for local OTP capture. The SMTP
+port is `127.0.0.1:1025`; open the inbox at **http://127.0.0.1:8025**. This
+profile is separate from the application database and is not a production mail
+provider:
+
+```sh
+cd "$(git rev-parse --show-toplevel)"
+docker compose --env-file /tmp/ncc-face-postgres17.env \
+  --profile attendance-pg17-test --profile local-mail-sink \
+  up -d postgres17-test mailpit
+```
+
 The integration test has an additional identity guard and requires explicit
 confirmation:
 
@@ -147,6 +159,69 @@ From the repository root, copy the tracked example to the ignored local file:
 cd "$(git rev-parse --show-toplevel)"
 cp .env.local.example .env.local
 ```
+
+Add the local-only mail sink opt-in. The backend refuses to start with this
+flag unless `NODE_ENV=development`, `DATABASE_URL` is a loopback PostgreSQL
+URL, the mail sink is exactly `127.0.0.1:1025`, no hosted-runtime markers or
+external mail-provider settings are present, and OTP recipients end in
+`@ncc.local.test`. Do not put these settings in a hosted environment.
+
+```sh
+cat >> .env.local <<'EOF'
+NCC_LOCAL_MAIL_SINK_ENABLED=true
+NCC_LOCAL_MAIL_SINK_SMTP_HOST=127.0.0.1
+NCC_LOCAL_MAIL_SINK_SMTP_PORT=1025
+EOF
+chmod 600 .env.local
+```
+
+Create six synthetic accounts in the verified disposable database. Continue in
+the same shell where the disposable PostgreSQL variables from step 3 are set;
+the script independently checks UUID-derived database/role names, loopback
+port, database owner, non-superuser role, and PostgreSQL 17 before writing.
+It refuses to overwrite existing synthetic accounts or credentials:
+
+```sh
+cd "$(git rev-parse --show-toplevel)"
+set -a; source .env.local; set +a
+export NCC_ALLOW_UTILITY_DATABASE=true
+export NCC_UTILITY_DATABASE_URL="$DATABASE_URL"
+export NCC_LOCAL_SEED_CONFIRMATION=I_CONFIRMED_THIS_IS_A_LOCAL_DISPOSABLE_TEST_DATABASE
+export NCC_ATTENDANCE_IT_RUN_ID="$(
+python3 - <<'PY'
+import os, re
+from urllib.parse import urlparse
+database = urlparse(os.environ['DATABASE_URL']).path.lstrip('/').split('?', 1)[0]
+match = re.fullmatch(r'ncc_attendance_test_([0-9a-f]{32})', database)
+if not match:
+    raise SystemExit('DATABASE_URL is not the generated disposable test database')
+print(match.group(1))
+PY
+)"
+export NCC_ATTENDANCE_IT_DATABASE_NAME="ncc_attendance_test_$(printf '%s' "$NCC_ATTENDANCE_IT_RUN_ID" | tr -d '-')"
+export NCC_ATTENDANCE_IT_DATABASE_ROLE="ncc_it_$(printf '%s' "$NCC_ATTENDANCE_IT_RUN_ID" | tr -d '-')"
+cd backend
+NODE_ENV=development PRISMA_DONT_LOAD_DOTENV=1 npm run seed:local-test-data
+```
+
+Generated passwords are written only to ignored
+`backend/.local-test-accounts.json` with mode `0600`. The synthetic identities
+are:
+
+| Email | Role |
+|---|---|
+| `ano@ncc.local.test` | `ADMIN_ANO` |
+| `platoon.senior@ncc.local.test` | `PLATOON_SENIOR` |
+| `senior@ncc.local.test` | `SENIOR` |
+| `cadet1@ncc.local.test` | `CADET` (SW) |
+| `cadet2@ncc.local.test` | `CADET` (SD) |
+| `cadet3@ncc.local.test` | `CADET` (SW) |
+
+All cadets have active accounts and explicit synthetic ANO final-approval
+review records (the schema has one account-status field, and ACTIVE is required
+for full cadet portal login). They share the synthetic `Local Test Platoon`.
+The Platoon Senior is assigned to that platoon, and the Senior is assigned to
+all three synthetic cadets. No real student/cadet data is used.
 
 Generate local-only secrets:
 
@@ -212,6 +287,11 @@ Open the local Vite URL printed in Terminal 3. Confirm the face service reports
 available only in this local opt-in configuration. If it is unavailable, use
 manual attendance; do not bypass the guard.
 
+To use the test login OTP, keep Mailpit running and open
+**http://127.0.0.1:8025**. Log in with one of the synthetic emails above and
+the generated password from the ignored local credentials file. The OTP is
+visible only in the local Mailpit inbox. No live email is sent.
+
 ## 6. Test in this order
 
 Use synthetic local accounts for attendance integrity. For biometric testing,
@@ -219,11 +299,13 @@ use only a consenting volunteer who is not an NCC cadet, on a device they
 control. The volunteer must sign in to their own cadet account and grant their
 own explicit consent; a staff member cannot grant consent for them.
 
-1. **Manual attendance first.** Sign in as an authorized local test operator.
-   Create/open a local session, mark a synthetic test cadet manually, confirm
-   the persisted attendance and live counters, then verify duplicate handling.
-   Do this before using a camera so the manual fallback is independently
-   checked.
+1. **Manual attendance first.** Sign in as
+   `platoon.senior@ncc.local.test` (`PLATOON_SENIOR`). Open the Attendance
+   panel, create a session for `Local Test Platoon`, mark
+   `Synthetic Cadet One` (`cadet1@ncc.local.test`) present manually, and verify
+   the counter/report. End the session and open its final report. Try marking
+   the same cadet again only if the UI offers a safe duplicate check. Do this
+   before using the camera so manual fallback is independently checked.
 2. **Enrollment second.** As the consenting volunteer, sign in to their own
    cadet account, open Profile, and use the voluntary biometric consent card
    to grant consent. In the Senior Cadet Panel open Face
