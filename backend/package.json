@@ -18,6 +18,7 @@
     "test:public": "NODE_ENV=test PURE_MOCK_TEST=true ts-node src/__tests__/public-routes.test.ts",
     "test:runtime-config": "NODE_ENV=test PURE_MOCK_TEST=true ts-node src/__tests__/runtime-config.test.ts",
     "seed:local-test-data": "ts-node src/scripts/seed-local-test-data.ts",
+    "create:local-ano": "ts-node src/scripts/create-local-ano.ts",
     "test:auth-otp-enforcement": "NODE_ENV=test PURE_MOCK_TEST=true ts-node src/__tests__/auth-otp-enforcement.test.ts",
     "test:biometric-route-clearance": "NODE_ENV=test PURE_MOCK_TEST=true ts-node src/__tests__/biometric-route-clearance.test.ts",
     "test:biometric-consent-lifecycle": "NODE_ENV=test PURE_MOCK_TEST=true ts-node src/__tests__/biometric-consent-lifecycle.test.ts",

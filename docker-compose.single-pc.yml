@@ -1,0 +1,27 @@
+name: ncc-single-pc
+services:
+  postgres:
+    image: postgres:17.12
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${NCC_LOCAL_DB_NAME:?Set NCC_LOCAL_DB_NAME in ignored .env.ncc-local}
+      POSTGRES_USER: ${NCC_LOCAL_DB_USER:?Set NCC_LOCAL_DB_USER in ignored .env.ncc-local}
+      POSTGRES_PASSWORD: ${NCC_LOCAL_DB_PASSWORD:?Set NCC_LOCAL_DB_PASSWORD in ignored .env.ncc-local}
+    volumes:
+      - ncc_local_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "127.0.0.1:${NCC_LOCAL_PG_HOST_PORT:-55432}:5432"
+  mailpit:
+    image: axllent/mailpit:v1.27.8
+    restart: unless-stopped
+    profiles: ["local-mail"]
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+volumes:
+  ncc_local_pgdata:
