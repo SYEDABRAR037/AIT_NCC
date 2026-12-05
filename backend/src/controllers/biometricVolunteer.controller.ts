@@ -4,8 +4,9 @@ import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { attendanceCadetInScope } from '../services/attendanceScope';
 import { buildBiometricPayload, decryptBiometricPayload, encryptBiometricPayload, loadBiometricRuntimeConfig, SFACE_DESCRIPTOR_FORMAT } from '../services/biometricCrypto.service';
-import { postFrame, replaceLocalGallery } from '../services/localFaceService.client';
-import { confirmTwoOfThree } from '../services/biometricConsensus.service';
+import { isLocalScanDiagnosticsEnabled, postFrame, replaceLocalGallery } from '../services/localFaceService.client';
+import { configuredScanFrameCount, confirmScanFrames } from '../services/biometricConsensus.service';
+import { appendLocalFaceMetrics, LocalFaceMetric } from '../services/localFaceMetrics.service';
 import { getAuthorizedCadetIds, getEligibleCadetsForMuster, recordVerifiedBiometricAttendance } from './attendance.controller';
 import { getAttendanceSessionAccessScope } from './attendance.controller';
 
@@ -117,7 +118,8 @@ export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Respons
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
     if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
     const frames = framesFrom(req);
-    if (frames.length !== 3 || frames.some((frame) => frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024)) { res.status(400).json({ success: false, code: 'THREE_JPEG_FRAMES_REQUIRED' }); return; }
+    const expectedFrames = configuredScanFrameCount();
+    if (frames.length !== expectedFrames || frames.some((frame) => frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024)) { res.status(400).json({ success: false, code: 'SCAN_FRAMES_REQUIRED', message: `Capture ${expectedFrames} valid JPEG frames.` }); return; }
     const sessionId = String(req.params.sessionId || '');
     const leaseToken = typeof req.body?.leaseToken === 'string' ? req.body.leaseToken.trim() : '';
     if (!leaseToken) { res.status(409).json({ success: false, code: 'STALE_OPERATOR_LEASE', message: 'Acquire scanner control before using face attendance.' }); return; }
@@ -137,20 +139,52 @@ export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Respons
     const enrolledIds = enrollments.map((row) => row.cadetId);
     const templates = enrolledIds.length ? await prisma.biometricTemplate.findMany({ where: { cadetId: { in: enrolledIds } }, select: { cadetId: true, descriptor: true } }) : [];
     await replaceLocalGallery(sessionId, templates);
-    const decisions = [];
-    for (const frame of frames) decisions.push(await postFrame(`/sessions/${encodeURIComponent(sessionId)}/verify`, frame.buffer));
-    const winner = confirmTwoOfThree(decisions);
+    const decisions: any[] = [];
+    const frameMetrics: LocalFaceMetric[] = [];
+    const diagnosticsEnabled = isLocalScanDiagnosticsEnabled();
+    for (const frame of frames) {
+      const startedAt = Date.now();
+      try {
+        const decision = await postFrame(`/sessions/${encodeURIComponent(sessionId)}/verify`, frame.buffer);
+        decisions.push(decision);
+        frameMetrics.push({ verdict: String(decision.verdict || 'UNKNOWN'), detectionScore: decision.detection_score ?? null,
+          faceWidthPx: decision.face_width_px ?? null, faceHeightPx: decision.face_height_px ?? null,
+          blur: decision.blur_metric ?? null, livenessScore: decision.liveness_score ?? null,
+          bestMatchScore: decision.confidence ?? null, margin: decision.margin ?? null,
+          roundTripMs: Date.now() - startedAt, confirmationState: 'AWAITING_FRAME_VOTES' });
+      } catch (error: any) {
+        const diagnostic = error?.diagnostics || {};
+        const verdict = error?.message === 'NO_FACE' ? 'NO_FACE'
+          : error?.message === 'MULTIPLE_FACES' ? 'MULTIPLE_FACES'
+            : error?.message === 'FACE_QUALITY_FAILED' ? 'LOW_QUALITY' : 'SERVICE_UNAVAILABLE';
+        decisions.push({ verdict });
+        frameMetrics.push({ verdict, detectionScore: diagnostic.detection_score ?? null,
+          faceWidthPx: diagnostic.face_width_px ?? null, faceHeightPx: diagnostic.face_height_px ?? null,
+          blur: diagnostic.blur_metric ?? null, livenessScore: diagnostic.liveness_score ?? null,
+          bestMatchScore: diagnostic.confidence ?? null, margin: diagnostic.margin ?? null,
+          roundTripMs: Date.now() - startedAt, confirmationState: 'FRAME_REJECTED' });
+      }
+    }
+    const winner = confirmScanFrames(decisions);
+    const requiredVotes = Math.floor(expectedFrames / 2) + 1;
+    for (let index = 0; index < decisions.length; index++) {
+      const subject = decisions[index].matched_subject;
+      const votes = subject ? decisions.filter((decision) => decision.verdict === 'MATCH' && decision.matched_subject === subject).length : 0;
+      frameMetrics[index].confirmationState = `${votes}/${requiredVotes}_VOTES`;
+    }
+    try { await appendLocalFaceMetrics(frameMetrics); } catch { /* local diagnostic storage must not affect attendance writes */ }
+    const safeDiagnostics = diagnosticsEnabled ? frameMetrics : undefined;
     if (!winner) {
       const codes = decisions.map((decision) => decision.verdict);
       const code = codes.includes('SPOOF_SUSPECTED') ? 'LIVENESS_FAILED' : codes.includes('LOW_QUALITY') ? 'LOW_QUALITY' : 'NO_2_OF_3_MATCH';
-      res.status(422).json({ success: false, code, message: code === 'LIVENESS_FAILED' ? 'Unable to verify live presence. Use manual attendance if needed.' : 'No unambiguous 2-of-3 identity match. Retry or use manual attendance.' }); return;
+      res.status(422).json({ success: false, code, message: code === 'LIVENESS_FAILED' ? 'Unable to verify live presence. Use manual attendance if needed.' : `No unambiguous majority match across ${expectedFrames} frames. Retry or use manual attendance.`, ...(safeDiagnostics ? { diagnostics: safeDiagnostics } : {}) }); return;
     }
     const cadetId = winner.subjectId;
     if (!attendanceCadetInScope(scope.authorizedCadetIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
     const currentEnrollment = await prisma.biometricEnrollment.findFirst({ where: { cadetId, status: 'ENROLLED', revokedAt: null, consent: { is: { revokedAt: null, purpose: 'ATTENDANCE_1_TO_1' } } }, select: { cadetId: true } });
     if (!currentEnrollment) { res.status(409).json({ success: false, code: 'CONSENT_OR_ENROLLMENT_REVOKED' }); return; }
     const medianConfidence = decisions.filter((decision) => decision.matched_subject === cadetId).reduce((sum, decision) => sum + Number(decision.confidence || 0), 0) / winner.votes;
-    await recordVerifiedBiometricAttendance(req, res, { cadetId, confidenceScore: medianConfidence, providerId: 'local-yunet-sface-minifasnet', livenessOutcome: '2_OF_3_PAD_MATCH', leaseToken });
+    await recordVerifiedBiometricAttendance(req, res, { cadetId, confidenceScore: medianConfidence, providerId: 'local-yunet-sface-minifasnet', livenessOutcome: `${winner.votes}_OF_${expectedFrames}_PAD_MATCH`, leaseToken, ...(safeDiagnostics ? { localDiagnostics: safeDiagnostics } : {}) });
   } catch (error: any) {
     console.error('scanVolunteerFaceAttendance failed:', error?.message || 'unknown');
     res.status(503).json({ success: false, code: 'FACE_SERVICE_UNAVAILABLE', message: 'Face service is unavailable. Manual attendance remains available.' });

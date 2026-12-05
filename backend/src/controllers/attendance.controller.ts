@@ -15,7 +15,7 @@ import {
 } from '../services/attendanceNotification.service';
 import { clearLocalGallery, isLocalBiometricVolunteerEnabled } from '../services/localFaceService.client';
 
-type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string };
+type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string; localDiagnostics?: unknown[] };
 const trustedBiometricWrites = new WeakMap<object, TrustedBiometricWrite>();
 
 /** Server-only bridge into the canonical attendance writer; no HTTP body can set this proof. */
@@ -854,6 +854,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       presentCount,
       simulationOnly,
       notifications: status === 'PRESENT' && !simulationOnly ? { sms: 'QUEUED', whatsapp: 'QUEUED' } : undefined,
+      ...(biometricProof?.localDiagnostics ? { diagnostics: biometricProof.localDiagnostics } : {}),
     });
   } catch (error: any) {
     if (error?.code === 'CORRECTION_REASON_REQUIRED') {
