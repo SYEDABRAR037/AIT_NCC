@@ -13,12 +13,13 @@ import onnxruntime as ort
 
 
 class FacePipelineError(ValueError):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, diagnostics: Optional[dict[str, Any]] = None):
         super().__init__(message)
         self.code = code
+        self.diagnostics = diagnostics or {}
 
 
-def quality_metrics(frame: np.ndarray, face: np.ndarray) -> dict[str, float]:
+def quality_metrics(frame: np.ndarray, face: np.ndarray, min_face_px: int = 80) -> dict[str, float]:
     x, y, width, height = (int(max(0, value)) for value in face[:4])
     height_img, width_img = frame.shape[:2]
     x2, y2 = min(width_img, x + width), min(height_img, y + height)
@@ -30,8 +31,10 @@ def quality_metrics(frame: np.ndarray, face: np.ndarray) -> dict[str, float]:
     brightness = float(np.mean(gray))
     face_ratio = float((x2 - x) * (y2 - y) / (width_img * height_img))
     score = min(1.0, max(0.0, min(blur / 180.0, 1.0) * 0.45 + min(brightness / 100.0, (255 - brightness) / 70.0, 1.0) * 0.35 + min(face_ratio / 0.18, 1.0) * 0.20))
-    if min(x2 - x, y2 - y) < 80 or blur < 25 or brightness < 25 or brightness > 235 or face_ratio < 0.025:
-        raise FacePipelineError("FACE_QUALITY_FAILED", "Face is too small, blurred, dark, or overexposed.")
+    if min(x2 - x, y2 - y) < min_face_px or blur < 25 or brightness < 25 or brightness > 235 or face_ratio < 0.025:
+        raise FacePipelineError("FACE_QUALITY_FAILED", "Face is too small, blurred, dark, or overexposed.", {
+            "face_width_px": x2 - x, "face_height_px": y2 - y, "blur_metric": blur,
+        })
     return {"score": score, "blurVariance": blur, "meanBrightness": brightness, "faceAreaRatio": face_ratio}
 
 
@@ -141,7 +144,10 @@ class FacePipeline:
         if len(faces) != 1:
             raise FacePipelineError("MULTIPLE_FACES", "Exactly one face must be visible.")
         face = faces[0]
-        quality = quality_metrics(frame, face)
+        min_face_px = int(os.getenv("MIN_FACE_PX", "80"))
+        if min_face_px < 40 or min_face_px > 512:
+            raise FacePipelineError("THRESHOLD_CONFIG_INVALID", "MIN_FACE_PX must be between 40 and 512.")
+        quality = quality_metrics(frame, face, min_face_px)
         aligned = self._recognizer.alignCrop(frame, face)
         vector = np.asarray(self._recognizer.feature(aligned), dtype=np.float32).reshape(-1)
         if vector.size != 128 or not np.isfinite(vector).all():
@@ -162,7 +168,10 @@ class FacePipeline:
             class_indices.append(class_index)
             class_probabilities.append(live_score)
         live_score = float(sum(class_probabilities) / len(class_probabilities))
-        live = all(index == 1 for index in class_indices) and live_score >= float(os.getenv("PAD_LIVE_MIN", "0.70"))
+        liveness_min = float(os.getenv("LIVENESS_MIN", os.getenv("PAD_LIVE_MIN", "0.70")))
+        if not 0.0 < liveness_min <= 1.0:
+            raise FacePipelineError("THRESHOLD_CONFIG_INVALID", "LIVENESS_MIN must be greater than zero and at most one.")
+        live = all(index == 1 for index in class_indices) and live_score >= liveness_min
         return {
             "embedding": vector.tolist(),
             "quality": quality,

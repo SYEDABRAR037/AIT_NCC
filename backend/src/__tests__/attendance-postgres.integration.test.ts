@@ -2,6 +2,7 @@ import './test-isolation-guard';
 import assert from 'assert';
 import { prisma } from '../db';
 import * as attendanceNotifications from '../services/attendanceNotification.service';
+import { updateCadetCategoriesBulk } from '../controllers/admin.controller';
 import { buildBiometricPayload, decryptBiometricPayload, encryptBiometricPayload, SFACE_DESCRIPTOR_FORMAT } from '../services/biometricCrypto.service';
 import {
   bulkImportAttendance,
@@ -26,7 +27,7 @@ const expectedDatabase = process.env.NCC_ATTENDANCE_IT_DATABASE_NAME || '';
 const expectedRole = process.env.NCC_ATTENDANCE_IT_DATABASE_ROLE || '';
 const runPrefix = runId.replace(/-/g, '');
 
-async function createUser(role: string, label: string, platoonName: string) {
+async function createUser(role: string, label: string, platoonName: string, cadetCategory?: 'SW' | 'SD' | null) {
   return prisma.user.create({
     data: {
       fullName: `Synthetic ${label}`,
@@ -41,6 +42,7 @@ async function createUser(role: string, label: string, platoonName: string) {
       role: role as any,
       status: 'ACTIVE',
       emailVerified: true,
+      ...(role === 'CADET' ? { cadetCategory: cadetCategory ?? null } : {}),
     },
   });
 }
@@ -106,8 +108,8 @@ async function run(): Promise<void> {
     const seniorUnassigned = await createUser('SENIOR', 'SeniorUnassigned', alpha.name);
     const platoonSenior = await createUser('PLATOON_SENIOR', 'PlatoonSenior', alpha.name);
     const drillInstructor = await createUser('DRILL_INSTRUCTOR', 'DrillInstructor', alpha.name);
-    const cadetAlpha = await createUser('CADET', 'CadetAlpha', alpha.name);
-    const cadetAlphaTwo = await createUser('CADET', 'CadetAlphaTwo', alpha.name);
+    const cadetAlpha = await createUser('CADET', 'CadetAlpha', alpha.name, 'SW');
+    const cadetAlphaTwo = await createUser('CADET', 'CadetAlphaTwo', alpha.name, 'SD');
     const cadetBravo = await createUser('CADET', 'CadetBravo', bravo.name);
     await prisma.seniorAssignment.create({ data: { seniorId: senior.id, cadetId: cadetAlpha.id } });
     await prisma.seniorAssignment.createMany({ data: [
@@ -122,6 +124,30 @@ async function run(): Promise<void> {
     const platoonSeniorActor = { id: platoonSenior.id, role: platoonSenior.role, fullName: platoonSenior.fullName, platoonName: platoonSenior.platoonName };
     const drillInstructorActor = { id: drillInstructor.id, role: drillInstructor.role, fullName: drillInstructor.fullName, platoonName: drillInstructor.platoonName };
     const unassignedSeniorActor = { id: seniorUnassigned.id, role: seniorUnassigned.role, fullName: seniorUnassigned.fullName, platoonName: seniorUnassigned.platoonName };
+
+    const categoryBulk = response();
+    await updateCadetCategoriesBulk({ user: adminActor, body: {
+      cadetIds: [cadetAlpha.id, cadetBravo.id], cadetCategory: 'SW', evidenceReference: `TEST-NCC-${runPrefix}`,
+    } } as any, categoryBulk as any);
+    assert.strictEqual(categoryBulk.statusCode, 200, 'ANO/Admin can bulk assign verified categories to active synthetic cadets');
+    assert.strictEqual(categoryBulk.body.updatedCount, 2);
+    const categoryAuditRows = await prisma.auditLog.findMany({ where: {
+      action: 'CADET_CATEGORY_UPDATED', targetId: { in: [cadetAlpha.id, cadetBravo.id] },
+    } });
+    assert.strictEqual(categoryAuditRows.length, 2, 'bulk category assignment writes one audit record per cadet');
+    assert(categoryAuditRows.every((row) => row.details?.includes(`TEST-NCC-${runPrefix}`)), 'classification evidence reference is retained in the audit');
+    const unauthorizedCategoryChange = response();
+    await updateCadetCategoriesBulk({ user: seniorActor, body: {
+      cadetIds: [cadetAlpha.id], cadetCategory: 'SD', evidenceReference: `TEST-NCC-${runPrefix}`,
+    } } as any, unauthorizedCategoryChange as any);
+    assert.strictEqual(unauthorizedCategoryChange.statusCode, 403, 'only ANO/Admin can bulk assign SW/SD');
+    assert.strictEqual((await prisma.user.findUnique({ where: { id: cadetAlpha.id } }))?.cadetCategory, 'SW');
+    const sdAssignment = response();
+    await updateCadetCategoriesBulk({ user: adminActor, body: {
+      cadetIds: [cadetAlphaTwo.id], cadetCategory: 'SD', evidenceReference: `TEST-NCC-SD-${runPrefix}`,
+    } } as any, sdAssignment as any);
+    assert.strictEqual(sdAssignment.statusCode, 200);
+    assert.strictEqual((await prisma.user.findUnique({ where: { id: cadetAlphaTwo.id } }))?.cadetCategory, 'SD');
 
     // PostgreSQL 17 schema integration for the local-volunteer biometric
     // persistence contract. All identities and embeddings are synthetic.
@@ -331,7 +357,25 @@ async function run(): Promise<void> {
     assert.deepStrictEqual(sharedReport.body.report.records.map((record: any) => record.cadetId).sort(), [cadetAlpha.id, cadetAlphaTwo.id].sort());
     assert.strictEqual(sharedReport.body.report.counts.present, 1);
     assert.strictEqual(sharedReport.body.report.counts.absent, 1);
+    assert.strictEqual(sharedReport.body.report.swSd.seniorWing.absent, 1, 'SW category report counts the unmarked SW cadet as absent after closure');
+    assert.strictEqual(sharedReport.body.report.swSd.seniorDivision.present, 1, 'SD category report counts the marked SD cadet as present');
+    assert.strictEqual(sharedReport.body.report.swSd.unclassified, 0, 'classified roster has no unclassified cadets');
+    assert.strictEqual(sharedReport.body.report.swSd.totalPresent, sharedReport.body.report.counts.present, 'SW + SD + unclassified present equals total present');
     assert(!JSON.stringify(sharedReport.body).includes(cadetBravo.id));
+
+    const unclassifiedCadet = await createUser('CADET', 'UnclassifiedPresent', alpha.name);
+    const unclassifiedSession = await createSession(adminActor, alpha.name, 'Unclassified category report session');
+    await prisma.trainingAttendance.create({ data: {
+      sessionId: unclassifiedSession.id, cadetId: unclassifiedCadet.id, status: 'MANUAL_PRESENT',
+      verificationMethod: 'MANUAL_AUDITED', verificationStatus: 'VERIFIED', verifiedBy: adminActor.id,
+    } });
+    const unclassifiedReport = response();
+    await getAttendanceSessionReport({ params: { sessionId: unclassifiedSession.id }, user: adminActor } as any, unclassifiedReport as any);
+    assert.strictEqual(unclassifiedReport.statusCode, 200);
+    assert.strictEqual(unclassifiedReport.body.report.swSd.unclassified, 1);
+    assert.strictEqual(unclassifiedReport.body.report.swSd.unclassifiedPresent, 1, 'unclassified MANUAL_PRESENT remains counted in the overall report');
+    assert.strictEqual(unclassifiedReport.body.report.swSd.totalPresent, unclassifiedReport.body.report.counts.present);
+    assert.strictEqual(unclassifiedReport.body.report.counts.present, 1);
 
     // Approved leave before and during an open session stays outside the
     // mark-present roster, but remains in the full closure/report roster.
@@ -345,7 +389,7 @@ async function run(): Promise<void> {
       reason: 'Synthetic approved leave before session', status: 'APPROVED', finalDecisionBy: admin.id,
     } });
     const leaveSession = await createSession(adminActor, alpha.name, 'Approved leave reconciliation session');
-    assert.strictEqual(leaveSession.expectedCount, 5, 'unit session expected count excludes pre-approved leave but includes all markable cadets');
+    assert.strictEqual(leaveSession.expectedCount, 6, 'unit session expected count excludes pre-approved leave but includes all markable cadets');
     const leaveSessionPresent = response();
     await markAttendance({
       params: { sessionId: leaveSession.id }, body: { cadetId: cadetAlpha.id, status: 'PRESENT' }, user: adminActor,
@@ -373,7 +417,7 @@ async function run(): Promise<void> {
       present: leaveClosure.body.summary.present,
       absent: leaveClosure.body.summary.absent,
       excused: leaveClosure.body.summary.excusedCount,
-    }, { expected: 4, totalRoster: 6, present: 1, absent: 3, excused: 2 }, 'leave closure reconciles all currently approved unit cadets');
+    }, { expected: 5, totalRoster: 7, present: 1, absent: 4, excused: 2 }, 'leave closure reconciles all currently approved unit cadets');
     assert.strictEqual((await prisma.trainingAttendance.findUnique({ where: { sessionId_cadetId: { sessionId: leaveSession.id, cadetId: leaveBefore.id } } }))?.status, 'EXCUSED');
     assert.strictEqual((await prisma.trainingAttendance.findUnique({ where: { sessionId_cadetId: { sessionId: leaveSession.id, cadetId: leaveDuring.id } } }))?.status, 'EXCUSED');
     assert.strictEqual((await prisma.trainingAttendance.findUnique({ where: { sessionId_cadetId: { sessionId: leaveSession.id, cadetId: cadetAlpha.id } } }))?.status, 'PRESENT', 'an existing PRESENT record takes precedence over subsequently approved leave');
@@ -390,8 +434,8 @@ async function run(): Promise<void> {
       absent: freshLeaveReport.body.report.counts.absent,
       excused: freshLeaveReport.body.report.counts.excused,
       percentage: freshLeaveReport.body.report.counts.percentage,
-    }, { totalRoster: 6, eligible: 4, expected: 4, present: 1, absent: 3, excused: 2, percentage: 25 }, 'fresh report matches persisted unit reconciliation');
-    assert.deepStrictEqual(freshLeaveReport.body.report.records.map((row: any) => row.status).sort(), ['ABSENT', 'ABSENT', 'ABSENT', 'EXCUSED', 'EXCUSED', 'PRESENT']);
+    }, { totalRoster: 7, eligible: 5, expected: 5, present: 1, absent: 4, excused: 2, percentage: 20 }, 'fresh report matches persisted unit reconciliation');
+    assert.deepStrictEqual(freshLeaveReport.body.report.records.map((row: any) => row.status).sort(), ['ABSENT', 'ABSENT', 'ABSENT', 'ABSENT', 'EXCUSED', 'EXCUSED', 'PRESENT']);
 
     const scopedLeaveReport = response();
     await getAttendanceSessionReport({ params: { sessionId: leaveSession.id }, user: seniorActor } as any, scopedLeaveReport as any);
@@ -553,7 +597,7 @@ async function run(): Promise<void> {
 run().catch((error: unknown) => {
   // Keep connection/query diagnostics suppressed while making synthetic test
   // assertion failures actionable for local integration runs.
-  const assertion = error instanceof assert.AssertionError ? error.message.split(/\r?\n/, 1)[0] : '';
+  const assertion = error instanceof assert.AssertionError ? `${error.message}\n${error.stack?.split(/\r?\n/).slice(1, 4).join('\n') || ''}` : '';
   console.error(assertion
     ? `[FAIL] PostgreSQL attendance integration assertion: ${assertion}`
     : '[FAIL] PostgreSQL attendance integration failed. Diagnostic values suppressed.');

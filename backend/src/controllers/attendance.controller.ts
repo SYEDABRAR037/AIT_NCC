@@ -15,7 +15,7 @@ import {
 } from '../services/attendanceNotification.service';
 import { clearLocalGallery, isLocalBiometricVolunteerEnabled } from '../services/localFaceService.client';
 
-type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string };
+type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string; localDiagnostics?: unknown[] };
 const trustedBiometricWrites = new WeakMap<object, TrustedBiometricWrite>();
 
 /** Server-only bridge into the canonical attendance writer; no HTTP body can set this proof. */
@@ -854,6 +854,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       presentCount,
       simulationOnly,
       notifications: status === 'PRESENT' && !simulationOnly ? { sms: 'QUEUED', whatsapp: 'QUEUED' } : undefined,
+      ...(biometricProof?.localDiagnostics ? { diagnostics: biometricProof.localDiagnostics } : {}),
     });
   } catch (error: any) {
     if (error?.code === 'CORRECTION_REASON_REQUIRED') {
@@ -2031,6 +2032,10 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
     const seniorWingAbsent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SW' && row.status === 'ABSENT').length;
     const seniorDivisionAbsent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SD' && row.status === 'ABSENT').length;
     const unclassifiedCount = reportRecords.filter((row) => row.cadet.cadetCategory !== 'SW' && row.cadet.cadetCategory !== 'SD').length;
+    const unclassifiedPresent = reportRecords.filter((row) =>
+      row.cadet.cadetCategory !== 'SW' && row.cadet.cadetCategory !== 'SD'
+      && (row.status === 'PRESENT' || row.status === 'MANUAL_PRESENT'),
+    ).length;
     const platoons = new Map<string, { eligible: number; present: number; absent: number; excused: number }>();
     for (const { cadet, status } of reportRecords) {
       const name = cadet.platoonName || 'Unassigned';
@@ -2063,9 +2068,11 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
         swSd: {
           complete: unclassifiedCount === 0,
           unclassified: unclassifiedCount,
+          unclassifiedPresent,
+          totalPresent: counts.present,
           seniorWing: { present: seniorWingPresent, absent: seniorWingAbsent },
           seniorDivision: { present: seniorDivisionPresent, absent: seniorDivisionAbsent },
-          totalPresent: seniorWingPresent + seniorDivisionPresent,
+          // Keep the total inclusive of unclassified PRESENT records.
           totalAbsent: seniorWingAbsent + seniorDivisionAbsent,
         },
         categoryBreakdownAvailable: unclassifiedCount === 0,

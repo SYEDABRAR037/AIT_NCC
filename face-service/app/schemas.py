@@ -35,3 +35,7 @@ class VerdictResponse(StrictModel):
     embedding: Optional[list[float]] = None
     quality_score: Optional[float] = None
     liveness_score: Optional[float] = None
+    detection_score: Optional[float] = None
+    face_width_px: Optional[int] = None
+    face_height_px: Optional[int] = None
+    blur_metric: Optional[float] = None

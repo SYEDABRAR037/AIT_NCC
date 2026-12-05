@@ -32,6 +32,16 @@ class FacePipelineContractTests(unittest.TestCase):
             quality_metrics(frame, face)
         self.assertEqual(caught.exception.code, "FACE_QUALITY_FAILED")
 
+    def test_minimum_face_pixels_threshold_is_adjustable(self) -> None:
+        checker = (np.indices((200, 200)).sum(axis=0) % 2 * 180 + 40).astype(np.uint8)
+        frame = np.repeat(checker[:, :, None], 3, axis=2)
+        face = np.array([70, 70, 60, 60, *([0] * 11)], dtype=np.float32)
+        with self.assertRaises(FacePipelineError) as caught:
+            quality_metrics(frame, face, min_face_px=80)
+        self.assertEqual(caught.exception.code, "FACE_QUALITY_FAILED")
+        relaxed_local_value = quality_metrics(frame, face, min_face_px=40)
+        self.assertGreater(relaxed_local_value["score"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
