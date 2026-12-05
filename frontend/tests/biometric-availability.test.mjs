@@ -34,14 +34,16 @@ test('face enrollment camera and submission require an explicit local volunteer 
   assert.doesNotMatch(enrollment, /faceapi|loadFromUri|detectAllFaces/);
 });
 
-test('real scanner sends three temporary frames only in explicit local mode and keeps a manual fallback', () => {
+test('real scanner sends configured temporary frames only in explicit local mode and keeps a manual fallback', () => {
   assert.match(circularScanner, /VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'/);
   assert.match(circularScanner, /navigator\.mediaDevices\.getUserMedia/);
   assert.match(circularScanner, /sessions\/\$\{session\.id\}\/scan/);
   assert.match(circularScanner, /captured\.forEach\(\(frame, index\) => form\.append\('frames'/);
   assert.match(circularScanner, /Switch to Manual/);
   assert.match(circularScanner, /stopCameraStream\(\);\s*const res = await safeApiFetch\(`\/api\/attendance\/sessions\/\$\{session\.id\}\/end`/);
-  assert.match(circularScanner, /2-of-3/);
+  assert.match(circularScanner, /VITE_SCAN_CONFIRM_FRAMES/);
+  assert.match(circularScanner, /majority confirmation across/);
+  assert.match(circularScanner, /for \(let index = 0; index < scanFrameCount; index\+\+\)/);
 });
 
 test('disabled production enrollment state stays clear and does not promise recognition', () => {
