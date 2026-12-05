@@ -113,6 +113,33 @@ export const changeCadetLifecycle = async (req: AuthRequest, res: Response): Pro
         throw Object.assign(new Error('Cadet status changed concurrently. Refresh and try again.'), { statusCode: 409 });
       }
 
+      // A cadet leaving active service ends the biometric purpose. Revoke consent,
+      // clear encrypted enrollment material, and remove legacy ciphertext in the
+      // same transaction as the audited status transition.
+      if (action === 'DEACTIVATE') {
+        const now = new Date();
+        const reasonText = `Biometric enrollment removed because cadet status changed to ${newStatus}`;
+        const revoked = await tx.biometricConsent.updateMany({
+          where: { subjectCadetId: cadet.id, revokedAt: null },
+          data: { revokedAt: now, revokedByUserId: req.user!.id, revocationReason: reasonText },
+        });
+        const enrollment = await tx.biometricEnrollment.updateMany({
+          where: { cadetId: cadet.id },
+          data: { status: 'REVOKED', encryptedTemplate: null, revokedAt: now },
+        });
+        const legacyTemplates = await tx.biometricTemplate.deleteMany({ where: { cadetId: cadet.id } });
+        await tx.auditLog.create({
+          data: {
+            actorId: req.user!.id,
+            actorName: req.user!.fullName,
+            action: 'BIOMETRIC_DATA_REMOVED_ON_CADET_DEACTIVATION',
+            targetType: 'User',
+            targetId: cadet.id,
+            details: JSON.stringify({ previousStatus: cadet.status, newStatus, revokedConsentCount: revoked.count, revokedEnrollmentCount: enrollment.count, deletedLegacyTemplateCount: legacyTemplates.count, effectiveDate: effectiveDate.toISOString() }),
+          },
+        });
+      }
+
       await tx.auditLog.create({
         data: {
           actorId: req.user!.id,
