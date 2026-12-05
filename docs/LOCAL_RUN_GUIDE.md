@@ -9,7 +9,7 @@ disabled. Do not use actual NCC cadet images or records.
 From the repository root:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 python3 --version
 python3 -m venv face-service/.venv
 source face-service/.venv/bin/activate
@@ -21,13 +21,24 @@ python -m pip install -r face-service/requirements-convert.txt
 The conversion dependency set includes PyTorch and is separate from the
 runtime requirements. Keep the virtual environment local; do not commit it.
 
+Install the JavaScript dependencies from the checked-in lockfiles before
+running Prisma or starting the apps. This avoids `npx` fetching an unrelated
+global/latest CLI in a fresh worktree:
+
+```sh
+cd "$(git rev-parse --show-toplevel)/backend"
+npm ci
+cd "$(git rev-parse --show-toplevel)/frontend"
+npm ci
+```
+
 ## 2. Download pinned models and convert MiniFASNet
 
 Download YuNet and SFace from the pinned sources and verify their SHA-256
 hashes:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App/face-service"
+cd "$(git rev-parse --show-toplevel)/face-service"
 source .venv/bin/activate
 python scripts/download_models.py
 ```
@@ -62,7 +73,7 @@ run ID and temporary local-only passwords; do not reuse any Supabase or Render
 connection settings:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 export NCC_ATTENDANCE_IT_RUN_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 export NCC_ATTENDANCE_IT_BOOTSTRAP_ROLE=postgres
 export NCC_ATTENDANCE_IT_BOOTSTRAP_PASSWORD="$(openssl rand -hex 32)"
@@ -117,6 +128,18 @@ PRISMA_DONT_LOAD_DOTENV=1 npx prisma migrate deploy
 npx prisma validate
 ```
 
+Start Mailpit in a loopback-only Docker profile for local OTP capture. The SMTP
+port is `127.0.0.1:1025`; open the inbox at **http://127.0.0.1:8025**. This
+profile is separate from the application database and is not a production mail
+provider:
+
+```sh
+cd "$(git rev-parse --show-toplevel)"
+docker compose --env-file /tmp/ncc-face-postgres17.env \
+  --profile attendance-pg17-test --profile local-mail-sink \
+  up -d postgres17-test mailpit
+```
+
 The integration test has an additional identity guard and requires explicit
 confirmation:
 
@@ -133,9 +156,72 @@ NODE_ENV=test PURE_MOCK_TEST=true npx ts-node src/__tests__/attendance-postgres.
 From the repository root, copy the tracked example to the ignored local file:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 cp .env.local.example .env.local
 ```
+
+Add the local-only mail sink opt-in. The backend refuses to start with this
+flag unless `NODE_ENV=development`, `DATABASE_URL` is a loopback PostgreSQL
+URL, the mail sink is exactly `127.0.0.1:1025`, no hosted-runtime markers or
+external mail-provider settings are present, and OTP recipients end in
+`@ncc.local.test`. Do not put these settings in a hosted environment.
+
+```sh
+cat >> .env.local <<'EOF'
+NCC_LOCAL_MAIL_SINK_ENABLED=true
+NCC_LOCAL_MAIL_SINK_SMTP_HOST=127.0.0.1
+NCC_LOCAL_MAIL_SINK_SMTP_PORT=1025
+EOF
+chmod 600 .env.local
+```
+
+Create six synthetic accounts in the verified disposable database. Continue in
+the same shell where the disposable PostgreSQL variables from step 3 are set;
+the script independently checks UUID-derived database/role names, loopback
+port, database owner, non-superuser role, and PostgreSQL 17 before writing.
+It refuses to overwrite existing synthetic accounts or credentials:
+
+```sh
+cd "$(git rev-parse --show-toplevel)"
+set -a; source .env.local; set +a
+export NCC_ALLOW_UTILITY_DATABASE=true
+export NCC_UTILITY_DATABASE_URL="$DATABASE_URL"
+export NCC_LOCAL_SEED_CONFIRMATION=I_CONFIRMED_THIS_IS_A_LOCAL_DISPOSABLE_TEST_DATABASE
+export NCC_ATTENDANCE_IT_RUN_ID="$(
+python3 - <<'PY'
+import os, re
+from urllib.parse import urlparse
+database = urlparse(os.environ['DATABASE_URL']).path.lstrip('/').split('?', 1)[0]
+match = re.fullmatch(r'ncc_attendance_test_([0-9a-f]{32})', database)
+if not match:
+    raise SystemExit('DATABASE_URL is not the generated disposable test database')
+print(match.group(1))
+PY
+)"
+export NCC_ATTENDANCE_IT_DATABASE_NAME="ncc_attendance_test_$(printf '%s' "$NCC_ATTENDANCE_IT_RUN_ID" | tr -d '-')"
+export NCC_ATTENDANCE_IT_DATABASE_ROLE="ncc_it_$(printf '%s' "$NCC_ATTENDANCE_IT_RUN_ID" | tr -d '-')"
+cd backend
+NODE_ENV=development PRISMA_DONT_LOAD_DOTENV=1 npm run seed:local-test-data
+```
+
+Generated passwords are written only to ignored
+`backend/.local-test-accounts.json` with mode `0600`. The synthetic identities
+are:
+
+| Email | Role |
+|---|---|
+| `ano@ncc.local.test` | `ADMIN_ANO` |
+| `platoon.senior@ncc.local.test` | `PLATOON_SENIOR` |
+| `senior@ncc.local.test` | `SENIOR` |
+| `cadet1@ncc.local.test` | `CADET` (SW) |
+| `cadet2@ncc.local.test` | `CADET` (SD) |
+| `cadet3@ncc.local.test` | `CADET` (SW) |
+
+All cadets have active accounts and explicit synthetic ANO final-approval
+review records (the schema has one account-status field, and ACTIVE is required
+for full cadet portal login). They share the synthetic `Local Test Platoon`.
+The Platoon Senior is assigned to that platoon, and the Senior is assigned to
+all three synthetic cadets. No real student/cadet data is used.
 
 Generate local-only secrets:
 
@@ -172,7 +258,7 @@ Open three Terminal windows. Source the ignored local settings in each one.
 **Terminal 1 — face service**
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 set -a; source .env.local; set +a
 cd face-service
 source .venv/bin/activate
@@ -182,7 +268,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8765
 **Terminal 2 — backend**
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 set -a; source .env.local; set +a
 cd backend
 NODE_ENV=development PRISMA_DONT_LOAD_DOTENV=1 npm run dev
@@ -191,7 +277,7 @@ NODE_ENV=development PRISMA_DONT_LOAD_DOTENV=1 npm run dev
 **Terminal 3 — frontend**
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 set -a; source .env.local; set +a
 cd frontend
 npm run dev -- --host 127.0.0.1
@@ -201,6 +287,11 @@ Open the local Vite URL printed in Terminal 3. Confirm the face service reports
 available only in this local opt-in configuration. If it is unavailable, use
 manual attendance; do not bypass the guard.
 
+To use the test login OTP, keep Mailpit running and open
+**http://127.0.0.1:8025**. Log in with one of the synthetic emails above and
+the generated password from the ignored local credentials file. The OTP is
+visible only in the local Mailpit inbox. No live email is sent.
+
 ## 6. Test in this order
 
 Use synthetic local accounts for attendance integrity. For biometric testing,
@@ -208,11 +299,13 @@ use only a consenting volunteer who is not an NCC cadet, on a device they
 control. The volunteer must sign in to their own cadet account and grant their
 own explicit consent; a staff member cannot grant consent for them.
 
-1. **Manual attendance first.** Sign in as an authorized local test operator.
-   Create/open a local session, mark a synthetic test cadet manually, confirm
-   the persisted attendance and live counters, then verify duplicate handling.
-   Do this before using a camera so the manual fallback is independently
-   checked.
+1. **Manual attendance first.** Sign in as
+   `platoon.senior@ncc.local.test` (`PLATOON_SENIOR`). Open the Attendance
+   panel, create a session for `Local Test Platoon`, mark
+   `Synthetic Cadet One` (`cadet1@ncc.local.test`) present manually, and verify
+   the counter/report. End the session and open its final report. Try marking
+   the same cadet again only if the UI offers a safe duplicate check. Do this
+   before using the camera so manual fallback is independently checked.
 2. **Enrollment second.** As the consenting volunteer, sign in to their own
    cadet account, open Profile, and use the voluntary biometric consent card
    to grant consent. In the Senior Cadet Panel open Face
@@ -229,7 +322,7 @@ Do not use the local evaluation tool with cadet data. A volunteer manifest, if
 used, must remain outside the repository and contain only consented test data:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App/face-service"
+cd "$(git rev-parse --show-toplevel)/face-service"
 source .venv/bin/activate
 python scripts/evaluate.py /absolute/path/to/consented-volunteer-manifest.csv
 ```
@@ -240,7 +333,7 @@ Stop each foreground service with `Control-C`. Stop the PostgreSQL test service
 without deleting its volume:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 docker compose --env-file /tmp/ncc-face-postgres17.env --profile attendance-pg17-test stop postgres17-test
 ```
 
@@ -255,3 +348,29 @@ presentation-attack performance, demographic fairness, independent security
 review, training-data provenance, privacy/legal approval, and institutional
 approval remain open gates. Automated tests use synthetic data and never send
 real messages.
+
+## Local scan diagnostics and metrics
+
+Diagnostics remain hidden unless the local frontend build opts in with
+`VITE_LOCAL_SCAN_DIAGNOSTICS=true`, the browser page is served from localhost,
+and `VITE_API_BASE_URL` resolves to an HTTP loopback backend. Set
+`LOCAL_FACE_DIAGNOSTICS=true` in the ignored backend env to append non-identifying
+JSONL frame metrics to `backend/.local/scan-metrics.jsonl`. Metrics contain
+verdicts, scores, face dimensions, blur, round-trip duration, and vote state;
+they never contain images, embeddings, cadet names, or IDs. The `.local` folder
+is gitignored. Do not enable diagnostics on hosted environments.
+
+`SCAN_CONFIRM_FRAMES` must be the same odd value (3 to 9) in the backend and
+frontend env. The backend requires a strict majority on the same identity.
+Thresholds `LIVENESS_MIN`, `MATCH_MIN`, `MARGIN_MIN`, and `MIN_FACE_PX` are
+explained, with a supervised spoof checklist, in
+[`face-service/docs/LOCAL_SPOOF_CHECK.md`](../face-service/docs/LOCAL_SPOOF_CHECK.md).
+After a volunteer test, summarize metrics with:
+
+```bash
+python3 scripts/summarize-scan-metrics.py backend/.local/scan-metrics.jsonl
+```
+
+A printed photo, screen photo, or replay producing any `MATCH` is a stop-work
+blocker. Existing synthetic model smoke tests are not a substitute for those
+volunteer trials; no real-device accuracy conclusion is claimed.

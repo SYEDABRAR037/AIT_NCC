@@ -184,6 +184,8 @@ export function computeSessionAttendanceReport(params: {
   swSd: {
     complete: boolean;
     unclassified: number;
+    unclassifiedPresent: number;
+    totalPresent: number;
     seniorWing: CategoryBreakdownSummary;
     seniorDivision: CategoryBreakdownSummary;
   };
@@ -310,6 +312,8 @@ export function computeSessionAttendanceReport(params: {
     swSd: {
       complete: unclassifiedRows.length === 0,
       unclassified: unclassifiedRows.length,
+      unclassifiedPresent: summarizeRows(unclassifiedRows).present,
+      totalPresent: overall.present,
       seniorWing: summarizeRows(swRows),
       seniorDivision: summarizeRows(sdRows),
     },

@@ -74,6 +74,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
 
   // Admin Data State
   const [usersList, setUsersList] = useState<any[]>([]);
+  const [selectedCategoryCadets, setSelectedCategoryCadets] = useState<string[]>([]);
   const [adminSummary, setAdminSummary] = useState<any | null>(null);
   const [adminCamps, setAdminCamps] = useState<any[]>([]);
   const [adminEvents, setAdminEvents] = useState<any[]>([]);
@@ -1114,6 +1115,24 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     }
   };
 
+  const handleBulkCadetCategory = async () => {
+    if (!selectedCategoryCadets.length) return;
+    const category = window.prompt('Enter SW, SD, or UNCLASSIFIED for the selected approved cadets:')?.trim().toUpperCase();
+    if (!category || !['SW', 'SD', 'UNCLASSIFIED'].includes(category)) return;
+    const evidenceReference = category === 'UNCLASSIFIED' ? '' : window.prompt('Enter the verified NCC record reference supporting this classification (8–200 characters):')?.trim() || '';
+    if (category !== 'UNCLASSIFIED' && (evidenceReference.length < 8 || evidenceReference.length > 200)) {
+      alert('A verified NCC record reference of 8–200 characters is required. No changes were saved.');
+      return;
+    }
+    const { ok, data } = await safeApiFetch('/api/admin/users/categories/bulk', {
+      method: 'PATCH', body: JSON.stringify({ cadetIds: selectedCategoryCadets, cadetCategory: category === 'UNCLASSIFIED' ? null : category, evidenceReference }),
+    });
+    if (!ok || !data?.success) { alert(data?.message || 'Bulk classification failed.'); return; }
+    setSelectedCategoryCadets([]);
+    await fetchAdminUsers();
+    alert(`${data.updatedCount} cadet classifications updated and audited.`);
+  };
+
   // Execute pending inline confirm action
   const executePendingAction = async () => {
     if (!pendingAction) return;
@@ -1790,6 +1809,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {role === 'ADMIN_ANO' && <button type="button" disabled={!selectedCategoryCadets.length} onClick={() => void handleBulkCadetCategory()} className="btn-secondary btn-sm">Assign SW/SD to selected ({selectedCategoryCadets.length})</button>}
                     <button onClick={() => setCadetImportModal(true)} className="btn-primary btn-sm" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                       <Download size={14} />
                       <span>BATCH IMPORT ROSTER (CSV/EXCEL)</span>
@@ -1863,6 +1883,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   <table className="cadet-directory-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
                     <thead>
                       <tr className="table-header-navy" style={{ backgroundColor: 'var(--navy-primary)', color: 'var(--white-pure)' }}>
+                        <th style={{ padding: '0.45rem 0.35rem' }} aria-label="Select for bulk classification">Select</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Cadet / Officer</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Regimental No</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Wing / Platoon</th>
@@ -1877,7 +1898,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     <tbody>
                       {usersList.length === 0 ? (
                         <tr>
-                          <td colSpan={9} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--navy-text-muted)' }}>
+                          <td colSpan={10} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--navy-text-muted)' }}>
                             <Users size={36} style={{ margin: '0 auto 0.75rem', opacity: 0.35, color: 'var(--navy-primary)' }} />
                             <div style={{ fontWeight: 700, fontSize: '1.05rem', color: 'var(--navy-primary)', marginBottom: '0.25rem' }}>
                               No Cadets Found
@@ -1890,6 +1911,9 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                       ) : (
                         usersList.map((u) => (
                         <tr key={u.id} style={{ borderBottom: '1px solid var(--white-border)', verticalAlign: 'middle' }}>
+                          <td data-label="Select for bulk classification" style={{ padding: '0.45rem 0.35rem' }}>
+                            {role === 'ADMIN_ANO' && u.role === 'CADET' && ['APPROVED', 'ACTIVE'].includes(u.status) ? <input type="checkbox" aria-label={`Select ${u.fullName} for SW/SD assignment`} checked={selectedCategoryCadets.includes(u.id)} onChange={(event) => setSelectedCategoryCadets((previous) => event.target.checked ? [...new Set([...previous, u.id])] : previous.filter((id) => id !== u.id))} /> : null}
+                          </td>
                           <td data-label="Cadet / Officer" style={{ padding: '0.45rem 0.35rem', fontWeight: 600 }}>
                             <div
                               style={{ cursor: 'pointer', color: 'var(--navy-primary)' }}
