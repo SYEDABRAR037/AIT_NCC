@@ -23,10 +23,13 @@ build/
 logs/
 *.log
 npm-debug.log*
+__pycache__/
+*.py[cod]
 yarn-debug.log*
 yarn-error.log*
 backend/backend.log
 backend/.local-test-accounts.json
+backend/.local/
 
 # Database backups & local dumps
 backups/

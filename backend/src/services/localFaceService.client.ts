@@ -1,10 +1,20 @@
 import { decryptBiometricPayload, loadBiometricKeyring } from './biometricCrypto.service';
 
-const hostedRuntime = () => [
+const hostedRuntime = (env = process.env) => [
   'RENDER', 'RENDER_SERVICE_ID', 'VERCEL', 'VERCEL_ENV', 'NETLIFY', 'CONTEXT',
   'AWS_EXECUTION_ENV', 'AWS_LAMBDA_FUNCTION_NAME', 'K_SERVICE', 'GAE_ENV', 'DYNO',
   'WEBSITE_INSTANCE_ID', 'FLY_APP_NAME', 'RAILWAY_ENVIRONMENT',
-].some((name) => Boolean(process.env[name]));
+].some((name) => Boolean(env[name]));
+
+export function isLocalScanDiagnosticsEnabled(env = process.env): boolean {
+  if (env.NODE_ENV !== 'development' || env.BIOMETRICS_ENABLED !== 'true'
+    || env.BIOMETRIC_LOCAL_VOLUNTEER_MODE !== 'true' || env.LOCAL_FACE_DIAGNOSTICS !== 'true'
+    || hostedRuntime(env)) return false;
+  try {
+    const url = new URL(env.DATABASE_URL || '');
+    return url.protocol === 'postgresql:' && ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+  } catch { return false; }
+}
 
 export function isLocalBiometricVolunteerEnabled(): boolean {
   return process.env.NODE_ENV === 'development'
@@ -32,7 +42,7 @@ export async function postFrame(path: string, frame: Buffer): Promise<any> {
     signal: AbortSignal.timeout(12_000),
   });
   const result: any = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(result?.detail?.code || 'FACE_SERVICE_UNAVAILABLE'), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(result?.detail?.code || 'FACE_SERVICE_UNAVAILABLE'), { status: response.status, diagnostics: result?.detail?.diagnostics });
   return result;
 }
 

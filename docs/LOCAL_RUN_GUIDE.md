@@ -348,3 +348,29 @@ presentation-attack performance, demographic fairness, independent security
 review, training-data provenance, privacy/legal approval, and institutional
 approval remain open gates. Automated tests use synthetic data and never send
 real messages.
+
+## Local scan diagnostics and metrics
+
+Diagnostics remain hidden unless the local frontend build opts in with
+`VITE_LOCAL_SCAN_DIAGNOSTICS=true`, the browser page is served from localhost,
+and `VITE_API_BASE_URL` resolves to an HTTP loopback backend. Set
+`LOCAL_FACE_DIAGNOSTICS=true` in the ignored backend env to append non-identifying
+JSONL frame metrics to `backend/.local/scan-metrics.jsonl`. Metrics contain
+verdicts, scores, face dimensions, blur, round-trip duration, and vote state;
+they never contain images, embeddings, cadet names, or IDs. The `.local` folder
+is gitignored. Do not enable diagnostics on hosted environments.
+
+`SCAN_CONFIRM_FRAMES` must be the same odd value (3 to 9) in the backend and
+frontend env. The backend requires a strict majority on the same identity.
+Thresholds `LIVENESS_MIN`, `MATCH_MIN`, `MARGIN_MIN`, and `MIN_FACE_PX` are
+explained, with a supervised spoof checklist, in
+[`face-service/docs/LOCAL_SPOOF_CHECK.md`](../face-service/docs/LOCAL_SPOOF_CHECK.md).
+After a volunteer test, summarize metrics with:
+
+```bash
+python3 scripts/summarize-scan-metrics.py backend/.local/scan-metrics.jsonl
+```
+
+A printed photo, screen photo, or replay producing any `MATCH` is a stop-work
+blocker. Existing synthetic model smoke tests are not a substitute for those
+volunteer trials; no real-device accuracy conclusion is claimed.
