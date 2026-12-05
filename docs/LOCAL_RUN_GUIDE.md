@@ -208,14 +208,17 @@ Generated passwords are written only to ignored
 `backend/.local-test-accounts.json` with mode `0600`. The synthetic identities
 are:
 
-| Email | Role |
-|---|---|
-| `ano@ncc.local.test` | `ADMIN_ANO` |
-| `platoon.senior@ncc.local.test` | `PLATOON_SENIOR` |
-| `senior@ncc.local.test` | `SENIOR` |
-| `cadet1@ncc.local.test` | `CADET` (SW) |
-| `cadet2@ncc.local.test` | `CADET` (SD) |
-| `cadet3@ncc.local.test` | `CADET` (SW) |
+| Email | Regimental number | Role |
+|---|---|---|
+| `ano@ncc.local.test` | `LOCAL-ANO-0001` | `ADMIN_ANO` |
+| `platoon.senior@ncc.local.test` | `LOCAL-PS-0001` | `PLATOON_SENIOR` |
+| `senior@ncc.local.test` | `LOCAL-SEN-0001` | `SENIOR` |
+| `cadet1@ncc.local.test` | `LOCAL-CDT-0001` | `CADET` (SW) |
+| `cadet2@ncc.local.test` | `LOCAL-CDT-0002` | `CADET` (SD) |
+| `cadet3@ncc.local.test` | `LOCAL-CDT-0003` | `CADET` (SW) |
+
+Cadet password login accepts the regimental number; the existing local
+password remains in the ignored `backend/.local-test-accounts.json` file.
 
 All cadets have active accounts and explicit synthetic ANO final-approval
 review records (the schema has one account-status field, and ACTIVE is required
@@ -240,12 +243,11 @@ Write the keyring value as valid shell-quoted JSON, for example:
 Keep the quotes around the JSON value so sourcing `.env.local` preserves valid
 JSON.
 
-```text
-BIOMETRICS_ENABLED=true
-BIOMETRIC_LOCAL_VOLUNTEER_MODE=true
-VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE=true
-FACE_MODEL_ARTIFACTS_CLEARED=true
-```
+In the ignored root `.env.local`, set `BIOMETRICS_ENABLED`,
+`BIOMETRIC_LOCAL_VOLUNTEER_MODE`, `FACE_MODEL_ARTIFACTS_CLEARED`, and
+`LOCAL_FACE_DIAGNOSTICS` to `true`. In ignored `frontend/.env.local`, set
+`VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE` and `VITE_LOCAL_SCAN_DIAGNOSTICS` to
+`true`. Tracked configuration and production builds keep these flags off.
 
 These settings are for local development only. The tracked example keeps all
 enable flags false. Never copy these flags to a hosted environment. The
@@ -291,6 +293,54 @@ To use the test login OTP, keep Mailpit running and open
 **http://127.0.0.1:8025**. Log in with one of the synthetic emails above and
 the generated password from the ignored local credentials file. The OTP is
 visible only in the local Mailpit inbox. No live email is sent.
+
+### Restarting local biometric volunteer mode
+
+The opt-in flags belong only in the ignored root `.env.local` and
+`frontend/.env.local` files. After changing them, stop and restart the face
+service, backend, and Vite dev server; the backend and Vite read their flags at
+process/build startup. Keep the configured database URL pointed at the verified
+disposable loopback PostgreSQL 17 database.
+
+```sh
+# From the repository root, after confirming .env.local points to the disposable 127.0.0.1 database:
+set -a; source .env.local; set +a
+cd face-service && source .venv/bin/activate
+uvicorn app.main:app --host 127.0.0.1 --port 8765
+
+# In another terminal, root directory:
+set -a; source .env.local; set +a
+export NODE_ENV=development PRISMA_DONT_LOAD_DOTENV=1
+cd backend && npm run dev
+
+# In another terminal, root directory:
+set -a; source .env.local; set +a
+cd frontend && npm run dev -- --host 127.0.0.1
+```
+
+The face-service health endpoint must report `ready-local-only` and
+`model_ready: true` at `http://127.0.0.1:8765/health`. Backend biometric policy
+and consent-status responses report a separate `localReadiness` reason. A
+ready model does not mean the session gallery is populated: enrollment requires
+the cadet's own active consent, and only enrolled cadets in the operator's
+current roster are loaded into that session gallery.
+
+In the Senior Cadet Panel, use **My Cadets → Local face enrollment / consent
+status** on a cadet row. This entry is present only in local development when
+the Vite local-volunteer flag is enabled. The dialog explains whether the
+cadet's consent is active and whether the backend can reach ready local models.
+Do not enroll an actual cadet; use only a consenting volunteer who is not an
+NCC cadet.
+
+The scanner lock is a five-minute lease renewed by the active scanner every
+minute. Use **End Attendance** to close the session and release its lease, or
+**Release my scanner lease** to release scanner control while leaving the
+session open. ANO/Admin can release another operator's lease from the conflict
+banner. Only the current owner or ANO/Admin is authorized to release it.
+
+Buttons prefixed **Simulation only** exercise display states only. They do not
+run face recognition, mark attendance, or show a simulated identity as a real
+successful match.
 
 ## 6. Test in this order
 
