@@ -62,7 +62,7 @@ async def analyze_enrollment(request: Request) -> VerdictResponse:
         request_errors = {"NO_FACE", "MULTIPLE_FACES", "FACE_QUALITY_FAILED", "IMAGE_DECODE_FAILED", "FRAME_DIMENSIONS_INVALID"}
         verdict = error.code if error.code in request_errors else "MODEL_UNAVAILABLE"
         status_code = 422 if error.code in request_errors else 503
-        raise HTTPException(status_code=status_code, detail={"code": error.code}) from error
+        raise HTTPException(status_code=status_code, detail={"code": error.code, "diagnostics": error.diagnostics}) from error
     if not result["pad"]["live"]:
         return VerdictResponse(verdict="LIVENESS_FAILED", message="Passive liveness checks did not pass.")
     return VerdictResponse(
@@ -71,6 +71,10 @@ async def analyze_enrollment(request: Request) -> VerdictResponse:
         embedding=result["embedding"],
         quality_score=result["quality"]["score"],
         liveness_score=result["pad"]["score"],
+        detection_score=result["face"]["detectorScore"],
+        face_width_px=result["face"]["width"],
+        face_height_px=result["face"]["height"],
+        blur_metric=result["quality"]["blurVariance"],
     )
 
 
@@ -106,10 +110,11 @@ async def verify_frame(session_id: str, request: Request) -> VerdictResponse:
         if error.code == "MULTIPLE_FACES":
             return VerdictResponse(verdict="MULTIPLE_FACES", message="More than one face was detected.")
         if error.code == "FACE_QUALITY_FAILED":
-            return VerdictResponse(verdict="LOW_QUALITY", message="Face image quality is too low.")
+            details = error.diagnostics
+            return VerdictResponse(verdict="LOW_QUALITY", message="Face image quality is too low.", face_width_px=details.get("face_width_px"), face_height_px=details.get("face_height_px"), blur_metric=details.get("blur_metric"))
         raise HTTPException(status_code=503, detail={"code": error.code}) from error
     if not result["pad"]["live"]:
-        return VerdictResponse(verdict="SPOOF_SUSPECTED", message="Passive liveness checks did not pass.", liveness_score=result["pad"]["score"])
+        return VerdictResponse(verdict="SPOOF_SUSPECTED", message="Passive liveness checks did not pass.", liveness_score=result["pad"]["score"], detection_score=result["face"]["detectorScore"], face_width_px=result["face"]["width"], face_height_px=result["face"]["height"], blur_metric=result["quality"]["blurVariance"])
 
     gallery = galleries.get(session_id)
     if gallery is None or not gallery.templates:
@@ -129,5 +134,5 @@ async def verify_frame(session_id: str, request: Request) -> VerdictResponse:
     if not (0.0 < min_match < 1.0 and 0.0 <= min_margin < 1.0):
         raise HTTPException(status_code=503, detail={"code": "MATCH_THRESHOLD_CONFIG_INVALID"})
     if best_score < min_match or margin < min_margin:
-        return VerdictResponse(verdict="NO_MATCH", message="No unambiguous eligible-roster identity match.", confidence=best_score, margin=margin, liveness_score=result["pad"]["score"])
-    return VerdictResponse(verdict="MATCH", message="A unique eligible-roster identity matched locally.", matched_subject=best_subject, confidence=best_score, margin=margin, liveness_score=result["pad"]["score"])
+        return VerdictResponse(verdict="NO_MATCH", message="No unambiguous eligible-roster identity match.", confidence=best_score, margin=margin, liveness_score=result["pad"]["score"], detection_score=result["face"]["detectorScore"], face_width_px=result["face"]["width"], face_height_px=result["face"]["height"], blur_metric=result["quality"]["blurVariance"])
+    return VerdictResponse(verdict="MATCH", message="A unique eligible-roster identity matched locally.", matched_subject=best_subject, confidence=best_score, margin=margin, liveness_score=result["pad"]["score"], detection_score=result["face"]["detectorScore"], face_width_px=result["face"]["width"], face_height_px=result["face"]["height"], blur_metric=result["quality"]["blurVariance"])

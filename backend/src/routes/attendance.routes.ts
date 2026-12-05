@@ -31,6 +31,7 @@ import {
   getSessionFullReport,
   heartbeatAttendanceScanner,
   pauseAttendanceScanner,
+  releaseAttendanceScannerLease,
   recoverSessionNotifications,
   resumeAttendanceScanner,
   startAttendanceScanner,
@@ -94,6 +95,12 @@ router.post(
   '/sessions/:sessionId/heartbeat',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   heartbeatAttendanceScanner
+);
+
+router.post(
+  '/sessions/:sessionId/release-lock',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  releaseAttendanceScannerLease,
 );
 
 router.post(
