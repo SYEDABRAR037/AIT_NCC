@@ -20,6 +20,7 @@ import { attendanceMarkFeedback } from '../../utils/nccAttendanceUtils.mjs';
 import { shouldShowLocalScanDiagnostics } from '../../utils/localScanDiagnostics.mjs';
 import './CircularFaceScanner.css';
 import { stopMediaStreamTracks } from '../../utils/stopMediaStreamTracks.mjs';
+import { isLocalScannerReady, isLocalVolunteerUiEnabled, isLoopbackHost, localReadinessMessage } from '../../utils/localBiometricReadiness.mjs';
 import { useAuth } from '../../context/AuthContext';
 
 export type ScannerUiState =
@@ -183,15 +184,17 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreenError, setFullscreenError] = useState('');
   const [localModelReady, setLocalModelReady] = useState(false);
+  const [localGalleryTemplateCount, setLocalGalleryTemplateCount] = useState(0);
   const [localGalleryState, setLocalGalleryState] = useState<'unknown' | 'empty' | 'loaded'>('unknown');
   const [localDiagnostics, setLocalDiagnostics] = useState<LocalFrameDiagnostic[]>([]);
   const scanInFlightRef = useRef(false);
 
-  const isLocalDevHost = typeof window !== 'undefined'
-    && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-  const localVolunteerMode = import.meta.env.DEV
-    && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'
-    && isLocalDevHost;
+  const localVolunteerMode = isLocalVolunteerUiEnabled({
+    development: import.meta.env.DEV,
+    flag: import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE,
+    hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+  });
+  const isLocalDevHost = import.meta.env.DEV && isLoopbackHost(typeof window !== 'undefined' ? window.location.hostname : '');
   const showLocalDiagnostics = localVolunteerMode && shouldShowLocalScanDiagnostics({
     enabled: import.meta.env.VITE_LOCAL_SCAN_DIAGNOSTICS === 'true',
     apiBaseUrl: getApiBaseUrl(),
@@ -233,7 +236,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
 
   const startCameraIfPermitted = useCallback(async (cleared: boolean, deviceId?: string) => {
     if (!cleared && !localVolunteerMode) {
-      setCameraError('Camera disabled until biometric recognition and PAD provider clearance are approved.');
+      setCameraError(isLocalDevHost ? localReadinessMessage(localReadinessReason) : 'Camera disabled until biometric recognition and PAD provider clearance are approved.');
       setScannerState('READY_TO_SCAN');
       return;
     }
@@ -294,6 +297,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
         setSessionStatus(startRes.data.session.status);
         scannerAcquired = startRes.data.session.status === 'ACTIVE';
         setLocalModelReady(Boolean(startRes.data?.localVolunteerBiometric?.available));
+        setLocalGalleryTemplateCount(Number(startRes.data?.localVolunteerBiometric?.templateCount) || 0);
         setLocalGalleryState(startRes.data?.localVolunteerBiometric?.available ? 'loaded' : 'empty');
         if (startRes.data?.operatorLock?.leaseToken) {
           setLeaseToken(startRes.data.operatorLock.leaseToken);
@@ -306,7 +310,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
 
       await refreshLiveData();
       const localGalleryAvailable = Boolean(startRes.data?.localVolunteerBiometric?.available);
-      if (scannerAcquired && (cleared || (localVolunteerMode && readiness?.modelReady && localGalleryAvailable))) {
+      if (scannerAcquired && (cleared || (isLocalScannerReady({ localMode: localVolunteerMode, readiness }) && localGalleryAvailable))) {
         await startCameraIfPermitted(true);
       }
       else setScannerState('READY_TO_SCAN');
@@ -361,6 +365,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           stopCameraStream();
         } else {
           setLocalModelReady(Boolean(res.data?.localVolunteerBiometric?.available));
+          setLocalGalleryTemplateCount(Number(res.data?.localVolunteerBiometric?.templateCount) || 0);
           setLocalGalleryState(res.data?.localVolunteerBiometric?.available ? 'loaded' : 'empty');
           if (res.data?.operatorLock?.leaseToken) setLeaseToken(res.data.operatorLock.leaseToken);
           await startCameraIfPermitted(providerCleared || (localVolunteerMode && Boolean(res.data?.localVolunteerBiometric?.available)), selectedDeviceId || undefined);
@@ -694,14 +699,15 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               <span className={`circular-quality-pill ${cameraStream ? 'ok' : 'warn'}`}>
                 Camera: {cameraStream ? 'Live' : localVolunteerMode
                   ? localReadinessReason !== 'READY' ? `Manual · ${localReadinessReason}` : lockConflict ? 'Manual · scanner lease held' : localGalleryState === 'empty' ? 'Manual · no enrolled faces in session' : localGalleryState === 'loaded' ? 'Camera ready · not started' : 'Manual · scanner lock unavailable'
-                  : `Manual · ${import.meta.env.DEV ? 'local opt-in flag off' : 'production biometric clearance off'}`}
+                  : `Manual · ${isLocalDevHost ? localReadinessMessage(localReadinessReason) : 'production biometric clearance off'}`}
               </span>
               <span className={`circular-quality-pill ${providerCleared || (localVolunteerMode && localModelReady) ? 'ok' : 'warn'}`}>
                 Biometric Provider: {providerCleared ? 'Cleared' : localVolunteerMode ? localReadinessReason === 'READY'
                   ? lockConflict ? `Local service ready · lock held by ${lockHolder?.fullName || 'another operator'}` : localModelReady ? 'Local volunteer · gallery loaded' : localGalleryState === 'empty' ? 'Local service ready · no enrolled faces in session' : 'Local service ready'
-                  : `Local unavailable · ${localReadinessReason}` : 'Unavailable · production clearance off'}
+                  : `Local unavailable · ${localReadinessReason}` : isLocalDevHost ? `Local unavailable · ${localReadinessReason}` : 'Unavailable · production clearance off'}
               </span>
               <span className="circular-quality-pill">Session: {sessionStatus}</span>
+              {localVolunteerMode && <span className="circular-quality-pill" data-testid="session-gallery-count">Session gallery: {localGalleryTemplateCount} enrolled template{localGalleryTemplateCount === 1 ? '' : 's'}</span>}
             </div>
 
             {showLocalDiagnostics && (

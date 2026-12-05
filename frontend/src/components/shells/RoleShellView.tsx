@@ -44,13 +44,17 @@ import { safeApiFetch } from '../../utils/api';
 import { MediaManagementView } from './MediaManagementView';
 import { DigitalIdView } from '../digitalId/DigitalIdView';
 import { AccountSecurityView } from './AccountSecurityView';
+import { isLocalVolunteerUiEnabled } from '../../utils/localBiometricReadiness.mjs';
 
 const FaceAttendanceModal = React.lazy(() => import('../attendance/FaceAttendanceModal').then((module) => ({ default: module.FaceAttendanceModal })));
 const FaceEnrollmentModal = React.lazy(() => import('../attendance/FaceEnrollmentModal').then((module) => ({ default: module.FaceEnrollmentModal })));
 const CircularFaceScanner = React.lazy(() => import('../attendance/CircularFaceScanner').then((module) => ({ default: module.CircularFaceScanner })));
 const SessionReportModal = React.lazy(() => import('../attendance/SessionReportModal').then((module) => ({ default: module.SessionReportModal })));
-const localVolunteerEnrollmentUiEnabled = import.meta.env.DEV
-  && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true';
+const localVolunteerEnrollmentUiEnabled = isLocalVolunteerUiEnabled({
+  development: import.meta.env.DEV,
+  flag: import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE,
+  hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+});
 
 
 interface RoleShellViewProps {
@@ -5224,7 +5228,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               <div>
                 <h3 style={{ fontSize: '1.1rem', color: 'var(--white-pure)', margin: 0 }}>Start Live Attendance Session</h3>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.74rem', color: 'var(--color-disabled)' }}>
-                  Attendance opens in manual mode while biometric verification is unavailable.
+                  Manual attendance is always available. When local volunteer readiness passes, the session panel offers Open face scanner.
                 </p>
               </div>
               <button onClick={() => setNewAttendanceSessionModal(false)} style={{ background: 'none', border: 'none', color: 'var(--white-pure)', cursor: 'pointer', fontSize: '1.2rem' }}>&times;</button>
@@ -5344,6 +5348,10 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             session={selectedAttendanceSession}
             token={token || ''}
             onClose={() => setBiometricCameraActive(false)}
+            onOpenScanner={() => {
+              setBiometricCameraActive(false);
+              setCircularScannerActive(true);
+            }}
             onSessionUpdated={() => {
               fetchAttendanceSessions();
               if (selectedAttendanceSession?.id) {

@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const scanner = readFileSync(new URL('../src/components/attendance/FaceAttendanceModal.tsx', import.meta.url), 'utf8');
 const circularScanner = readFileSync(new URL('../src/components/attendance/CircularFaceScanner.tsx', import.meta.url), 'utf8');
+const localReadiness = readFileSync(new URL('../src/utils/localBiometricReadiness.mjs', import.meta.url), 'utf8');
 const enrollment = readFileSync(new URL('../src/components/attendance/FaceEnrollmentModal.tsx', import.meta.url), 'utf8');
 const joinNcc = readFileSync(new URL('../src/components/home/JoinNCC.tsx', import.meta.url), 'utf8');
 const adminDirectory = readFileSync(new URL('../src/components/shells/RoleShellView.tsx', import.meta.url), 'utf8');
@@ -35,7 +36,8 @@ test('face enrollment camera and submission require an explicit local volunteer 
 });
 
 test('real scanner sends configured temporary frames only in explicit local mode and keeps a manual fallback', () => {
-  assert.match(circularScanner, /VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'/);
+  assert.match(circularScanner, /isLocalVolunteerUiEnabled\(/);
+  assert.match(localReadiness, /flag === 'true'/);
   assert.match(circularScanner, /navigator\.mediaDevices\.getUserMedia/);
   assert.match(circularScanner, /sessions\/\$\{session\.id\}\/scan/);
   assert.match(circularScanner, /captured\.forEach\(\(frame, index\) => form\.append\('frames'/);
