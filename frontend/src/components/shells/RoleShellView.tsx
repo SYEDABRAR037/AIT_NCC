@@ -49,6 +49,8 @@ const FaceAttendanceModal = React.lazy(() => import('../attendance/FaceAttendanc
 const FaceEnrollmentModal = React.lazy(() => import('../attendance/FaceEnrollmentModal').then((module) => ({ default: module.FaceEnrollmentModal })));
 const CircularFaceScanner = React.lazy(() => import('../attendance/CircularFaceScanner').then((module) => ({ default: module.CircularFaceScanner })));
 const SessionReportModal = React.lazy(() => import('../attendance/SessionReportModal').then((module) => ({ default: module.SessionReportModal })));
+const localVolunteerEnrollmentUiEnabled = import.meta.env.DEV
+  && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true';
 
 
 interface RoleShellViewProps {
@@ -2099,7 +2101,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                   Update Rank
                                 </button>
                               )}
-                              {/* Enrollment is unavailable; offer status details without an active enrollment action. */}
+                              {/* Local volunteer entry is opt-in and the modal confirms consent/readiness. */}
                               {u.role === 'CADET' && (
                                 <div className="directory-biometric-status">
                                   <span className="biometric-unavailable-label" aria-label="Local volunteer face enrollment status">
@@ -2109,9 +2111,9 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                     type="button"
                                     className="directory-details-button"
                                     onClick={() => setEnrollCadetTarget(u)}
-                                    aria-label={`Open face enrollment status for ${u.fullName}`}
+                                    aria-label={`Open face enrollment and consent status for ${u.fullName}`}
                                   >
-                                    Why unavailable?
+                                    Face enrollment / consent status
                                   </button>
                                 </div>
                               )}
@@ -2823,6 +2825,16 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                           {c.email && <div><strong>Email:</strong> {c.email}</div>}
                         </div>
                         <div style={{ marginTop: '0.75rem', paddingTop: '0.5rem', borderTop: '1px solid var(--white-border)', display: 'flex', justifyContent: 'flex-end' }}>
+                          {localVolunteerEnrollmentUiEnabled && (
+                            <button
+                              type="button"
+                              className="btn-secondary btn-sm"
+                              style={{ fontSize: '0.75rem', padding: '0.25rem 0.5rem', marginRight: '0.5rem' }}
+                              onClick={(e) => { e.stopPropagation(); setEnrollCadetTarget(c); }}
+                            >
+                              Local face enrollment / consent status
+                            </button>
+                          )}
                           <button
                             className="btn-secondary btn-sm"
                             style={{ fontSize: '0.75rem', padding: '0.25rem 0.5rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}

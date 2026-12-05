@@ -7,6 +7,16 @@ interface FaceEnrollmentModalProps { cadetId: string; cadetName: string; onClose
 const localVolunteerUiEnabled = import.meta.env.DEV
   && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true';
 
+const readinessMessages: Record<string, string> = {
+  READY: 'Local face service and model are ready for volunteer testing. Production remains disabled.',
+  FLAG_OFF: 'The local biometric opt-in flags are off.',
+  HOSTED_RUNTIME_BLOCKED: 'Local volunteer enrollment is blocked on hosted runtimes.',
+  SERVICE_CONFIG_INVALID: 'Local face-service URL or secret configuration is invalid.',
+  FACE_SERVICE_UNREACHABLE: 'The backend cannot reach the local face service.',
+  MODEL_ARTIFACTS_NOT_CLEARED: 'Local model artifacts are not marked cleared for volunteer testing.',
+  MODEL_MISSING: 'The local face service is running, but one or more model files are missing or not ready.',
+};
+
 export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetId, cadetName, onClose }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -86,6 +96,7 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
 
   const close = () => { streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null; onClose(); };
   const hasConsent = Boolean(statusData?.hasActiveConsent);
+  const localServiceReady = statusData?.localReadiness?.reason === 'READY';
 
   return (
     <div className="modal-backdrop face-enrollment-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
@@ -96,13 +107,14 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
         </header>
         <div className="face-enrollment-content">
           <div className="face-enrollment-notice"><h3>{cadetName}</h3><p>Cadet ID: {cadetId}</p><p>Enrollment status: <strong>{statusData?.enrollmentStatus || 'Loading'}</strong></p><p>Consent: <strong>{hasConsent ? 'Active subject consent recorded' : 'No active consent'}</strong></p></div>
-          {!localVolunteerUiEnabled ? <p className="face-enrollment-guidance">Camera capture and face processing remain disabled in this build. Consent must be granted by the cadet while logged in to their own account. Manual attendance remains available.</p> : <>
+          {!localVolunteerUiEnabled ? <p className="face-enrollment-guidance">Camera capture is disabled because the frontend local-volunteer flag is off. Consent must be granted by the cadet while logged in to their own account. Manual attendance remains available.</p> : <>
             <p className="face-enrollment-guidance">Local development and consenting volunteer testing only. Production activation remains disabled. The selected cadet must have already granted their own consent from their account.</p>
+            <p role="status" className="face-enrollment-guidance">{readinessMessages[statusData?.localReadiness?.reason] || 'Checking local face-service and model readiness…'}</p>
             <div className="face-enrollment-camera"><video ref={videoRef} muted playsInline autoPlay aria-label="Local volunteer face enrollment camera" style={{ width: '100%', maxWidth: 360, aspectRatio: '1', objectFit: 'cover', borderRadius: '50%', border: '3px solid var(--navy-primary)' }} /></div>
             <div style={{ display: 'flex', gap: '.6rem', flexWrap: 'wrap' }}>
-              {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera()} disabled={!hasConsent || busy}><Camera size={15} /> Start local camera</button>}
+              {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera()} disabled={!hasConsent || !localServiceReady || busy}><Camera size={15} /> Start local camera</button>}
               {streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void captureFive()} disabled={busy}>Capture 5 samples {samples.length ? `(${samples.length}/5)` : ''}</button>}
-              {samples.length === 5 && <button type="button" className="btn-primary btn-sm" onClick={() => void submitEnrollment()} disabled={!hasConsent || busy}>Enroll {cadetName}</button>}
+              {samples.length === 5 && <button type="button" className="btn-primary btn-sm" onClick={() => void submitEnrollment()} disabled={!hasConsent || !localServiceReady || busy}>Enroll {cadetName}</button>}
             </div>
           </>}
           {feedback && <div role="status" className="face-enrollment-guidance">{feedback}</div>}

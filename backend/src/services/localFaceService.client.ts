@@ -16,17 +16,45 @@ export function isLocalScanDiagnosticsEnabled(env = process.env): boolean {
   } catch { return false; }
 }
 
-export function isLocalBiometricVolunteerEnabled(): boolean {
-  return process.env.NODE_ENV === 'development'
-    && process.env.BIOMETRICS_ENABLED === 'true'
-    && process.env.BIOMETRIC_LOCAL_VOLUNTEER_MODE === 'true'
-    && !hostedRuntime();
+export function isLocalBiometricVolunteerEnabled(env = process.env): boolean {
+  return env.NODE_ENV === 'development'
+    && env.BIOMETRICS_ENABLED === 'true'
+    && env.BIOMETRIC_LOCAL_VOLUNTEER_MODE === 'true'
+    && !hostedRuntime(env);
 }
 
-function faceServiceConfig(): { baseUrl: string; secret: string } {
-  if (!isLocalBiometricVolunteerEnabled()) throw new Error('BIOMETRIC_PROVIDER_NOT_CLEARED');
-  const baseUrl = (process.env.FACE_SERVICE_URL || 'http://127.0.0.1:8765').replace(/\/$/, '');
-  const secret = process.env.FACE_SERVICE_SECRET || '';
+export type LocalFaceReadiness = {
+  localVolunteerEnabled: boolean;
+  serviceReachable: boolean;
+  modelReady: boolean;
+  reason: 'FLAG_OFF' | 'HOSTED_RUNTIME_BLOCKED' | 'SERVICE_CONFIG_INVALID' | 'FACE_SERVICE_UNREACHABLE' | 'MODEL_ARTIFACTS_NOT_CLEARED' | 'MODEL_MISSING' | 'READY';
+};
+
+/** Safe local-only diagnostic. It only contacts a validated loopback service and returns no secret or model data. */
+export async function getLocalFaceReadiness(env = process.env, fetcher: typeof fetch = fetch): Promise<LocalFaceReadiness> {
+  const hosted = hostedRuntime(env);
+  const localVolunteerEnabled = isLocalBiometricVolunteerEnabled(env);
+  if (hosted) return { localVolunteerEnabled: false, serviceReachable: false, modelReady: false, reason: 'HOSTED_RUNTIME_BLOCKED' };
+  if (!localVolunteerEnabled) return { localVolunteerEnabled: false, serviceReachable: false, modelReady: false, reason: 'FLAG_OFF' };
+  let config: { baseUrl: string; secret: string };
+  try { config = faceServiceConfig(env); }
+  catch { return { localVolunteerEnabled: true, serviceReachable: false, modelReady: false, reason: 'SERVICE_CONFIG_INVALID' }; }
+  try {
+    const response = await fetcher(`${config.baseUrl}/health`, { signal: AbortSignal.timeout(2500) });
+    if (!response.ok) return { localVolunteerEnabled: true, serviceReachable: true, modelReady: false, reason: 'MODEL_MISSING' };
+    const health: any = await response.json();
+    if (!health.model_artifacts_cleared) return { localVolunteerEnabled: true, serviceReachable: true, modelReady: false, reason: 'MODEL_ARTIFACTS_NOT_CLEARED' };
+    if (!health.model_ready) return { localVolunteerEnabled: true, serviceReachable: true, modelReady: false, reason: 'MODEL_MISSING' };
+    return { localVolunteerEnabled: true, serviceReachable: true, modelReady: true, reason: 'READY' };
+  } catch {
+    return { localVolunteerEnabled: true, serviceReachable: false, modelReady: false, reason: 'FACE_SERVICE_UNREACHABLE' };
+  }
+}
+
+function faceServiceConfig(env = process.env): { baseUrl: string; secret: string } {
+  if (!isLocalBiometricVolunteerEnabled(env)) throw new Error('BIOMETRIC_PROVIDER_NOT_CLEARED');
+  const baseUrl = (env.FACE_SERVICE_URL || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  const secret = env.FACE_SERVICE_SECRET || '';
   if (!/^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(baseUrl) || secret.length < 32) {
     throw new Error('LOCAL_FACE_SERVICE_CONFIG_INVALID');
   }
