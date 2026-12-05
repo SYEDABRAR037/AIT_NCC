@@ -49,7 +49,9 @@ test('real scanner sends configured temporary frames only in explicit local mode
 test('disabled production enrollment state stays clear and does not promise recognition', () => {
   assert.match(enrollment, /Biometric Enrollment Unavailable/);
   assert.match(enrollment, /!localVolunteerUiEnabled/);
-  assert.match(enrollment, /Camera capture and face processing remain disabled in this build/);
+  assert.match(enrollment, /Camera capture is disabled because the frontend local-volunteer flag is off/);
+  assert.match(enrollment, /The backend cannot reach the local face service/);
+  assert.match(enrollment, /localServiceReady = statusData\?\.localReadiness\?\.reason === 'READY'/);
 });
 
 test('homepage does not promise active biometric enrollment', () => {
@@ -61,6 +63,7 @@ test('homepage does not promise active biometric enrollment', () => {
 test('authorized directory can open the scoped Face Enrollment page', () => {
   assert.match(adminDirectory, /setEnrollCadetTarget\(u\)/);
   assert.match(adminDirectory, /Face enrollment status/);
+  assert.match(adminDirectory, /Local face enrollment \/ consent status/);
   assert.match(adminDirectory, /FaceEnrollmentModal/);
   assert.match(adminDirectory, /cadetId=\{String\(enrollCadetTarget\.id\)\}/);
   assert.match(adminDirectory, /totalActiveCadets !== null \? totalActiveCadets : '—'/);
@@ -71,6 +74,19 @@ test('authorized directory can open the scoped Face Enrollment page', () => {
   assert.match(styles, /nth-child\(2\) \{ width: 15%; \}/);
   assert.match(styles, /nth-child\(5\) \{ width: 8%; \}/);
   assert.match(styles, /@media \(max-width: 850px\)/);
+});
+
+test('local simulation labels previews and never fabricates a real marked-present state', () => {
+  assert.match(circularScanner, /Simulation only: preview match state/);
+  assert.match(circularScanner, /No face was recognized and no attendance was recorded/);
+  assert.doesNotMatch(circularScanner, /setLastMatched\(\{[\s\S]*?Synthetic Demo Cadet[\s\S]*?setScannerState\('SUCCESS'\)/);
+});
+
+test('scanner lease conflicts show holder details and expose an authorized release control', () => {
+  assert.match(circularScanner, /lease lasts 5 minutes/);
+  assert.match(circularScanner, /Release my scanner lease/);
+  assert.match(circularScanner, /Release operator lease \(ANO\)/);
+  assert.match(circularScanner, /release-lock/);
 });
 
 test('enrollment modal uses accessible design-system dialog and requires local opt-in', () => {

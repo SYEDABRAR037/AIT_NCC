@@ -20,6 +20,7 @@ import { attendanceMarkFeedback } from '../../utils/nccAttendanceUtils.mjs';
 import { shouldShowLocalScanDiagnostics } from '../../utils/localScanDiagnostics.mjs';
 import './CircularFaceScanner.css';
 import { stopMediaStreamTracks } from '../../utils/stopMediaStreamTracks.mjs';
+import { useAuth } from '../../context/AuthContext';
 
 export type ScannerUiState =
   | 'INITIALIZING'
@@ -143,6 +144,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   onSessionUpdated,
   onOpenReport,
 }) => {
+  const { user } = useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const scannerShellRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -153,7 +155,9 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [scannerState, setScannerState] = useState<ScannerUiState>('INITIALIZING');
   const [sessionStatus, setSessionStatus] = useState<string>(session.status || 'ACTIVE');
   const [providerCleared, setProviderCleared] = useState<boolean>(false);
+  const [localReadinessReason, setLocalReadinessReason] = useState<string>('Checking local biometric configuration…');
   const [lockConflict, setLockConflict] = useState<string | null>(null);
+  const [lockHolder, setLockHolder] = useState<{ id?: string; fullName?: string; role?: string } | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
@@ -179,6 +183,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreenError, setFullscreenError] = useState('');
   const [localModelReady, setLocalModelReady] = useState(false);
+  const [localGalleryState, setLocalGalleryState] = useState<'unknown' | 'empty' | 'loaded'>('unknown');
   const [localDiagnostics, setLocalDiagnostics] = useState<LocalFrameDiagnostic[]>([]);
   const scanInFlightRef = useRef(false);
 
@@ -277,15 +282,19 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
 
       const cleared = Boolean(policyRes.ok && policyRes.data?.providerCleared && policyRes.data?.biometricEnabled);
       setProviderCleared(cleared);
+      const readiness = policyRes.data?.localReadiness;
+      setLocalReadinessReason(readiness?.reason || 'Local biometric readiness could not be checked.');
 
       let scannerAcquired = false;
       if (!startRes.ok && startRes.status === 409) {
         setLockConflict(startRes.data?.message || 'Another operator controls this session scanner.');
+        setLockHolder(startRes.data?.activeOperator || null);
         if (startRes.data?.code === 'SESSION_PAUSED') setSessionStatus('PAUSED');
       } else if (startRes.ok && startRes.data?.session?.status) {
         setSessionStatus(startRes.data.session.status);
         scannerAcquired = startRes.data.session.status === 'ACTIVE';
         setLocalModelReady(Boolean(startRes.data?.localVolunteerBiometric?.available));
+        setLocalGalleryState(startRes.data?.localVolunteerBiometric?.available ? 'loaded' : 'empty');
         if (startRes.data?.operatorLock?.leaseToken) {
           setLeaseToken(startRes.data.operatorLock.leaseToken);
         }
@@ -296,7 +305,10 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
       }
 
       await refreshLiveData();
-      if (scannerAcquired) await startCameraIfPermitted(cleared || (localVolunteerMode && Boolean(startRes.data?.localVolunteerBiometric?.available)));
+      const localGalleryAvailable = Boolean(startRes.data?.localVolunteerBiometric?.available);
+      if (scannerAcquired && (cleared || (localVolunteerMode && readiness?.modelReady && localGalleryAvailable))) {
+        await startCameraIfPermitted(true);
+      }
       else setScannerState('READY_TO_SCAN');
     };
     void init();
@@ -349,6 +361,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           stopCameraStream();
         } else {
           setLocalModelReady(Boolean(res.data?.localVolunteerBiometric?.available));
+          setLocalGalleryState(res.data?.localVolunteerBiometric?.available ? 'loaded' : 'empty');
           if (res.data?.operatorLock?.leaseToken) setLeaseToken(res.data.operatorLock.leaseToken);
           await startCameraIfPermitted(providerCleared || (localVolunteerMode && Boolean(res.data?.localVolunteerBiometric?.available)), selectedDeviceId || undefined);
         }
@@ -382,6 +395,20 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const releaseScannerLease = async () => {
+    if (busyAction) return;
+    setBusyAction(true);
+    try {
+      const result = await safeApiFetch(`/api/attendance/sessions/${session.id}/release-lock`, { method: 'POST' });
+      if (result.ok) {
+        setLockConflict(null); setLockHolder(null); setLeaseToken(null); stopCameraStream();
+        setManualFeedback(result.data?.message || 'Scanner lease released; session remains open.');
+      } else setManualFeedback(result.data?.message || `Unable to release scanner lease (HTTP ${result.status}).`);
+    } catch (error) {
+      setManualFeedback(error instanceof Error ? error.message : 'Unable to release scanner lease.');
+    } finally { setBusyAction(false); }
   };
 
   const openFullscreen = async () => {
@@ -504,26 +531,13 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   // Local development simulator ONLY (never runs biometric acceptance on staging/production)
   const triggerLocalSimulationState = (target: 'VERIFIED' | 'ALREADY_MARKED' | 'UNKNOWN' | 'LIVENESS') => {
     if (!isLocalDevHost) return;
-    setScannerState('FACE_DETECTED');
-    window.setTimeout(() => {
-      setScannerState('VERIFYING');
-      window.setTimeout(() => {
-        if (target === 'LIVENESS') { setScannerState('LIVENESS_FAILURE'); return; }
-        if (target === 'UNKNOWN') { setScannerState('UNKNOWN_FACE'); return; }
-        if (target === 'ALREADY_MARKED') { setScannerState('ALREADY_MARKED'); scheduleAutoReady(); return; }
-        const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        setLastMatched({
-          fullName: 'Synthetic Demo Cadet',
-          regimentalNumber: 'SYNTH-TEST-001',
-          platoonName: session.targetPlatoon || 'Alpha',
-          time: nowStr,
-          verificationStatus: 'DEMO_SIMULATION_ONLY',
-        });
-        if (soundEnabled) playSubtleSuccessTone();
-        setScannerState('SUCCESS');
-        scheduleAutoReady();
-      }, 650);
-    }, 450);
+    const result = {
+      VERIFIED: 'would match a synthetic fixture',
+      ALREADY_MARKED: 'would return an already-marked result',
+      UNKNOWN: 'would reject an unknown identity',
+      LIVENESS: 'would reject a liveness failure',
+    }[target];
+    setManualFeedback(`SIMULATION ONLY — ${result}. No face was recognized and no attendance was recorded.`);
   };
 
   const copy = SCANNER_COPY[scannerState];
@@ -606,7 +620,17 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
         {lockConflict && (
           <div style={{ background: '#3b1d1d', color: '#fecaca', padding: '0.7rem 1.35rem', fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <ShieldAlert size={16} />
-            <span>{lockConflict} Concurrent scanner control is restricted to one authorized operator.</span>
+            <span>{lockConflict} Scanner control is limited to one operator. The lease lasts 5 minutes and renews every 60 seconds while its owner is active.</span>
+            {(user?.role === 'ADMIN_ANO' || lockHolder?.id === user?.id) && (
+              <button type="button" className="btn-secondary btn-sm" onClick={() => void releaseScannerLease()} disabled={busyAction}>
+                {busyAction ? 'Releasing…' : user?.role === 'ADMIN_ANO' && lockHolder?.id !== user?.id ? 'Release operator lease (ANO)' : 'Release my scanner lease'}
+              </button>
+            )}
+          </div>
+        )}
+        {!lockConflict && leaseToken && (
+          <div style={{ padding: '0.35rem 1.35rem', display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="button" className="btn-secondary btn-sm" onClick={() => void releaseScannerLease()} disabled={busyAction}>Release my scanner lease</button>
           </div>
         )}
         {manualFeedback && <div role="status" aria-live="polite" style={{ background: '#17202e', color: '#e2e8f0', padding: '0.65rem 1.35rem', fontSize: '0.84rem' }}>{manualFeedback}</div>}
@@ -633,9 +657,11 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                       <Camera size={46} color="#64748b" />
                     )}
                     <div style={{ marginTop: '0.65rem', fontSize: '0.78rem', lineHeight: 1.45 }}>
-                      {(providerCleared || (localVolunteerMode && localModelReady))
-                        ? cameraError || 'Camera preview standing by'
-                        : 'Biometric recognition disabled pending provider security clearance'}
+                      {(providerCleared || (localVolunteerMode && localReadinessReason === 'READY'))
+                        ? cameraError || (localVolunteerMode && localGalleryState === 'empty' ? 'Local face service ready; no enrolled, consented cadet templates are loaded for this session. Open Senior Cadet Panel → My Cadets → Local face enrollment / consent status.' : 'Camera preview standing by')
+                        : localVolunteerMode
+                          ? `Local biometric unavailable: ${localReadinessReason}${localReadinessReason === 'READY' && !localModelReady ? ' The session gallery has no enrolled, consented cadets in your authorized roster. Enroll a consenting cadet first.' : ''}`
+                          : 'Biometric recognition is disabled because production provider clearance is not enabled. Manual attendance remains available.'}
                     </div>
                   </div>
                 )}
@@ -666,10 +692,14 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
 
             <div className="circular-quality-pills">
               <span className={`circular-quality-pill ${cameraStream ? 'ok' : 'warn'}`}>
-                Camera: {cameraStream ? 'Live' : 'Manual / Safe Mode'}
+                Camera: {cameraStream ? 'Live' : localVolunteerMode
+                  ? localReadinessReason !== 'READY' ? `Manual · ${localReadinessReason}` : lockConflict ? 'Manual · scanner lease held' : localGalleryState === 'empty' ? 'Manual · no enrolled faces in session' : localGalleryState === 'loaded' ? 'Camera ready · not started' : 'Manual · scanner lock unavailable'
+                  : `Manual · ${import.meta.env.DEV ? 'local opt-in flag off' : 'production biometric clearance off'}`}
               </span>
               <span className={`circular-quality-pill ${providerCleared || (localVolunteerMode && localModelReady) ? 'ok' : 'warn'}`}>
-                Biometric Provider: {providerCleared ? 'Cleared' : localVolunteerMode && localModelReady ? 'Local volunteer mode' : 'Unavailable'}
+                Biometric Provider: {providerCleared ? 'Cleared' : localVolunteerMode ? localReadinessReason === 'READY'
+                  ? lockConflict ? `Local service ready · lock held by ${lockHolder?.fullName || 'another operator'}` : localModelReady ? 'Local volunteer · gallery loaded' : localGalleryState === 'empty' ? 'Local service ready · no enrolled faces in session' : 'Local service ready'
+                  : `Local unavailable · ${localReadinessReason}` : 'Unavailable · production clearance off'}
               </span>
               <span className="circular-quality-pill">Session: {sessionStatus}</span>
             </div>
@@ -743,10 +773,10 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                   LOCAL DEV SYNTHETIC FIXTURE PREVIEW (NOT REAL RECOGNITION)
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                  <button type="button" onClick={() => triggerLocalSimulationState('VERIFIED')} className="btn-secondary btn-sm">Sim Success</button>
-                  <button type="button" onClick={() => triggerLocalSimulationState('ALREADY_MARKED')} className="btn-secondary btn-sm">Sim Duplicate</button>
-                  <button type="button" onClick={() => triggerLocalSimulationState('UNKNOWN')} className="btn-secondary btn-sm">Sim Unknown</button>
-                  <button type="button" onClick={() => triggerLocalSimulationState('LIVENESS')} className="btn-secondary btn-sm">Sim Liveness Fail</button>
+                  <button type="button" onClick={() => triggerLocalSimulationState('VERIFIED')} className="btn-secondary btn-sm">Simulation only: preview match state</button>
+                  <button type="button" onClick={() => triggerLocalSimulationState('ALREADY_MARKED')} className="btn-secondary btn-sm">Simulation only: duplicate</button>
+                  <button type="button" onClick={() => triggerLocalSimulationState('UNKNOWN')} className="btn-secondary btn-sm">Simulation only: unknown</button>
+                  <button type="button" onClick={() => triggerLocalSimulationState('LIVENESS')} className="btn-secondary btn-sm">Simulation only: liveness failure</button>
                 </div>
               </div>
             )}
