@@ -2031,6 +2031,10 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
     const seniorWingAbsent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SW' && row.status === 'ABSENT').length;
     const seniorDivisionAbsent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SD' && row.status === 'ABSENT').length;
     const unclassifiedCount = reportRecords.filter((row) => row.cadet.cadetCategory !== 'SW' && row.cadet.cadetCategory !== 'SD').length;
+    const unclassifiedPresent = reportRecords.filter((row) =>
+      row.cadet.cadetCategory !== 'SW' && row.cadet.cadetCategory !== 'SD'
+      && (row.status === 'PRESENT' || row.status === 'MANUAL_PRESENT'),
+    ).length;
     const platoons = new Map<string, { eligible: number; present: number; absent: number; excused: number }>();
     for (const { cadet, status } of reportRecords) {
       const name = cadet.platoonName || 'Unassigned';
@@ -2063,9 +2067,11 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
         swSd: {
           complete: unclassifiedCount === 0,
           unclassified: unclassifiedCount,
+          unclassifiedPresent,
+          totalPresent: counts.present,
           seniorWing: { present: seniorWingPresent, absent: seniorWingAbsent },
           seniorDivision: { present: seniorDivisionPresent, absent: seniorDivisionAbsent },
-          totalPresent: seniorWingPresent + seniorDivisionPresent,
+          // Keep the total inclusive of unclassified PRESENT records.
           totalAbsent: seniorWingAbsent + seniorDivisionAbsent,
         },
         categoryBreakdownAvailable: unclassifiedCount === 0,
