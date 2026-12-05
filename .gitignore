@@ -8,6 +8,7 @@ package-lock.json.bak
 .env.*
 !.env.example
 !.env.local.example
+!.env.ncc-local.example
 *.env
 face-service/models/
 face-service/.venv/
@@ -27,6 +28,7 @@ yarn-debug.log*
 yarn-error.log*
 backend/backend.log
 backend/.local-test-accounts.json
+ops/single-pc/local-status.json
 
 # Database backups & local dumps
 backups/
