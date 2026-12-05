@@ -32,4 +32,3 @@ export async function appendLocalFaceMetrics(metrics: LocalFaceMetric[], env = p
   await appendFile(file, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, { mode: 0o600 });
   await chmod(file, 0o600);
 }
-
