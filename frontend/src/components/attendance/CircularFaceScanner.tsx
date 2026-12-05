@@ -15,8 +15,9 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { getAuthToken, resolveApiUrl, safeApiFetch } from '../../utils/api';
+import { getApiBaseUrl, getAuthToken, resolveApiUrl, safeApiFetch } from '../../utils/api';
 import { attendanceMarkFeedback } from '../../utils/nccAttendanceUtils.mjs';
+import { shouldShowLocalScanDiagnostics } from '../../utils/localScanDiagnostics.mjs';
 import './CircularFaceScanner.css';
 
 export type ScannerUiState =
@@ -56,6 +57,12 @@ interface RecentScanEntry {
   platoonName: string;
   time: string;
   method: string;
+}
+
+interface LocalFrameDiagnostic {
+  verdict: string; detectionScore: number | null; faceWidthPx: number | null; faceHeightPx: number | null;
+  blur: number | null; livenessScore: number | null; bestMatchScore: number | null; margin: number | null;
+  roundTripMs: number; confirmationState: string;
 }
 
 interface CircularFaceScannerProps {
@@ -168,6 +175,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [busyAction, setBusyAction] = useState<boolean>(false);
   const [manualFeedback, setManualFeedback] = useState<string>('');
   const [localModelReady, setLocalModelReady] = useState(false);
+  const [localDiagnostics, setLocalDiagnostics] = useState<LocalFrameDiagnostic[]>([]);
   const scanInFlightRef = useRef(false);
 
   const isLocalDevHost = typeof window !== 'undefined'
@@ -175,6 +183,13 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const localVolunteerMode = import.meta.env.DEV
     && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'
     && isLocalDevHost;
+  const showLocalDiagnostics = localVolunteerMode && shouldShowLocalScanDiagnostics({
+    enabled: import.meta.env.VITE_LOCAL_SCAN_DIAGNOSTICS === 'true',
+    apiBaseUrl: getApiBaseUrl(),
+    pageHostname: typeof window !== 'undefined' ? window.location.hostname : '',
+  });
+  const configuredFrames = Number(import.meta.env.VITE_SCAN_CONFIRM_FRAMES || '3');
+  const scanFrameCount = Number.isInteger(configuredFrames) && configuredFrames >= 3 && configuredFrames <= 9 && configuredFrames % 2 === 1 ? configuredFrames : 3;
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -409,14 +424,14 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
       setScannerState('FACE_DETECTED');
       try {
         const captured: Blob[] = [];
-        for (let index = 0; index < 3; index++) {
+        for (let index = 0; index < scanFrameCount; index++) {
           const canvas = document.createElement('canvas');
           canvas.width = video.videoWidth; canvas.height = video.videoHeight;
           const context = canvas.getContext('2d');
           if (!context || !canvas.width || !canvas.height) throw new Error('Camera frame is not ready.');
           context.drawImage(video, 0, 0, canvas.width, canvas.height);
           captured.push(await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Unable to capture scan frame.')), 'image/jpeg', 0.88)));
-          if (index < 2) await new Promise((resolve) => window.setTimeout(resolve, 180));
+          if (index < scanFrameCount - 1) await new Promise((resolve) => window.setTimeout(resolve, 180));
         }
         setScannerState('VERIFYING');
         const form = new FormData();
@@ -427,6 +442,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           method: 'POST', headers: { Authorization: `Bearer ${getAuthToken() || ''}` }, body: form,
         });
         const data = await response.json();
+        if (showLocalDiagnostics && Array.isArray(data?.diagnostics)) setLocalDiagnostics(data.diagnostics);
         if (response.ok && data?.success && data?.record?.cadet) {
           const cadet = data.record.cadet;
           const now = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -451,7 +467,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
       } finally { scanInFlightRef.current = false; }
     }, 1800);
     return () => window.clearInterval(timer);
-  }, [busyAction, cameraStream, leaseToken, localModelReady, localVolunteerMode, manualDrawerOpen, onSessionUpdated, refreshLiveData, scheduleAutoReady, scannerState, session.id, sessionStatus, soundEnabled]);
+  }, [busyAction, cameraStream, leaseToken, localModelReady, localVolunteerMode, manualDrawerOpen, onSessionUpdated, refreshLiveData, scheduleAutoReady, scannerState, session.id, sessionStatus, soundEnabled, showLocalDiagnostics, scanFrameCount]);
 
   // Local development simulator ONLY (never runs biometric acceptance on staging/production)
   const triggerLocalSimulationState = (target: 'VERIFIED' | 'ALREADY_MARKED' | 'UNKNOWN' | 'LIVENESS') => {
@@ -595,7 +611,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                 {copy.heading}
               </div>
               <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: '#94a3b8' }}>
-                {localVolunteerMode ? 'Local volunteer only: server-side PAD and a 2-of-3 frame identity vote. Production biometric attendance remains disabled.' : copy.detail}
+                {localVolunteerMode ? `Local volunteer only: server-side PAD and majority confirmation across ${scanFrameCount} frames. Production biometric attendance remains disabled.` : copy.detail}
               </p>
             </div>
 
@@ -608,6 +624,23 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               </span>
               <span className="circular-quality-pill">Session: {sessionStatus}</span>
             </div>
+
+            {showLocalDiagnostics && (
+              <section aria-label="Local scan diagnostics" style={{ width: 'min(100%, 760px)', margin: '0.75rem auto', padding: '0.75rem', background: '#101722', color: '#cbd5e1', border: '1px solid #334155', borderRadius: 8, fontSize: '0.75rem' }}>
+                <strong>Local diagnostics only · no frames or embeddings shown</strong>
+                <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', marginTop: 8, borderCollapse: 'collapse' }}>
+                  <thead><tr>{['Frame', 'Verdict', 'Detect', 'Face px', 'Blur', 'Live', 'Match', 'Margin', 'Round trip', 'Confirm'].map((label) => <th key={label} scope="col" style={{ textAlign: 'left', padding: 4 }}>{label}</th>)}</tr></thead>
+                  <tbody>{localDiagnostics.map((row, index) => <tr key={`${index}-${row.verdict}`}>
+                    <td style={{ padding: 4 }}>{index + 1}</td><td style={{ padding: 4 }}>{row.verdict}</td>
+                    <td style={{ padding: 4 }}>{row.detectionScore?.toFixed(3) ?? '—'}</td>
+                    <td style={{ padding: 4 }}>{row.faceWidthPx ?? '—'}×{row.faceHeightPx ?? '—'}</td>
+                    <td style={{ padding: 4 }}>{row.blur?.toFixed(1) ?? '—'}</td><td style={{ padding: 4 }}>{row.livenessScore?.toFixed(3) ?? '—'}</td>
+                    <td style={{ padding: 4 }}>{row.bestMatchScore?.toFixed(3) ?? '—'}</td><td style={{ padding: 4 }}>{row.margin?.toFixed(3) ?? '—'}</td>
+                    <td style={{ padding: 4 }}>{row.roundTripMs} ms</td><td style={{ padding: 4 }}>{row.confirmationState}</td>
+                  </tr>)}</tbody>
+                </table></div>
+              </section>
+            )}
 
             <button type="button" className="btn-secondary btn-sm" onClick={() => { stopCameraStream(); setManualDrawerOpen(true); }}>
               <ClipboardCheck size={14} /> Switch to Manual
