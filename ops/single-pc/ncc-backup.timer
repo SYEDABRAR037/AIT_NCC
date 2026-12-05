@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly NCC local database backup
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+Unit=ncc-backup.service
+
+[Install]
+WantedBy=timers.target

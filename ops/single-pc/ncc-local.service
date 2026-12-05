@@ -1,0 +1,19 @@
+[Unit]
+Description=NCC local attendance services
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=ncc
+WorkingDirectory=/opt/ncc
+EnvironmentFile=/opt/ncc/.env.ncc-local
+ExecStart=/opt/ncc/scripts/ncc-local-run.sh
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
