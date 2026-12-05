@@ -46,7 +46,7 @@ const app = express();
 const { port: PORT } = validateRuntimeConfig(process.env);
 
 const emailReadiness = getEmailProviderReadiness();
-console.info(`[OTP DELIVERY] Email provider configuration: ${emailReadiness.ready ? 'configured' : 'missing required settings'} (brevo=${emailReadiness.brevoConfigured}, relay=${emailReadiness.relayConfigured}, smtp=${emailReadiness.smtpConfigured}).`);
+console.info(`[OTP DELIVERY] Email provider configuration: ${emailReadiness.ready ? 'configured' : 'missing required settings'} (localSink=${emailReadiness.localSinkConfigured}, brevo=${emailReadiness.brevoConfigured}, relay=${emailReadiness.relayConfigured}, smtp=${emailReadiness.smtpConfigured}).`);
 const smsReadiness = getOtpSmsProviderReadiness();
 console.info(`[OTP DELIVERY] SMS providers configured: ${[
   smsReadiness.fast2smsConfigured ? 'Fast2SMS' : '',
