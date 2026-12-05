@@ -9,7 +9,7 @@ disabled. Do not use actual NCC cadet images or records.
 From the repository root:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 python3 --version
 python3 -m venv face-service/.venv
 source face-service/.venv/bin/activate
@@ -21,13 +21,24 @@ python -m pip install -r face-service/requirements-convert.txt
 The conversion dependency set includes PyTorch and is separate from the
 runtime requirements. Keep the virtual environment local; do not commit it.
 
+Install the JavaScript dependencies from the checked-in lockfiles before
+running Prisma or starting the apps. This avoids `npx` fetching an unrelated
+global/latest CLI in a fresh worktree:
+
+```sh
+cd "$(git rev-parse --show-toplevel)/backend"
+npm ci
+cd "$(git rev-parse --show-toplevel)/frontend"
+npm ci
+```
+
 ## 2. Download pinned models and convert MiniFASNet
 
 Download YuNet and SFace from the pinned sources and verify their SHA-256
 hashes:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App/face-service"
+cd "$(git rev-parse --show-toplevel)/face-service"
 source .venv/bin/activate
 python scripts/download_models.py
 ```
@@ -62,7 +73,7 @@ run ID and temporary local-only passwords; do not reuse any Supabase or Render
 connection settings:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 export NCC_ATTENDANCE_IT_RUN_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 export NCC_ATTENDANCE_IT_BOOTSTRAP_ROLE=postgres
 export NCC_ATTENDANCE_IT_BOOTSTRAP_PASSWORD="$(openssl rand -hex 32)"
@@ -133,7 +144,7 @@ NODE_ENV=test PURE_MOCK_TEST=true npx ts-node src/__tests__/attendance-postgres.
 From the repository root, copy the tracked example to the ignored local file:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 cp .env.local.example .env.local
 ```
 
@@ -172,7 +183,7 @@ Open three Terminal windows. Source the ignored local settings in each one.
 **Terminal 1 — face service**
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 set -a; source .env.local; set +a
 cd face-service
 source .venv/bin/activate
@@ -182,7 +193,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8765
 **Terminal 2 — backend**
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 set -a; source .env.local; set +a
 cd backend
 NODE_ENV=development PRISMA_DONT_LOAD_DOTENV=1 npm run dev
@@ -191,7 +202,7 @@ NODE_ENV=development PRISMA_DONT_LOAD_DOTENV=1 npm run dev
 **Terminal 3 — frontend**
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 set -a; source .env.local; set +a
 cd frontend
 npm run dev -- --host 127.0.0.1
@@ -229,7 +240,7 @@ Do not use the local evaluation tool with cadet data. A volunteer manifest, if
 used, must remain outside the repository and contain only consented test data:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App/face-service"
+cd "$(git rev-parse --show-toplevel)/face-service"
 source .venv/bin/activate
 python scripts/evaluate.py /absolute/path/to/consented-volunteer-manifest.csv
 ```
@@ -240,7 +251,7 @@ Stop each foreground service with `Control-C`. Stop the PostgreSQL test service
 without deleting its volume:
 
 ```sh
-cd "/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-system/NCC Web & App"
+cd "$(git rev-parse --show-toplevel)"
 docker compose --env-file /tmp/ncc-face-postgres17.env --profile attendance-pg17-test stop postgres17-test
 ```
 
