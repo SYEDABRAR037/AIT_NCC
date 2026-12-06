@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle, Clock, ScanFace, X } from 'lucide-react';
 import { safeApiFetch } from '../../utils/api';
 import { attendanceMarkFeedback, normalizeClosedAttendanceSummary } from '../../utils/nccAttendanceUtils.mjs';
+import { isLocalScannerReady, isLocalVolunteerUiEnabled, isLoopbackHost, localReadinessMessage } from '../../utils/localBiometricReadiness.mjs';
 
 interface FaceAttendanceModalProps {
   session: {
@@ -16,6 +17,7 @@ interface FaceAttendanceModalProps {
   };
   token: string;
   onClose: () => void;
+  onOpenScanner: () => void;
   onSessionUpdated: () => void;
 }
 
@@ -37,6 +39,7 @@ interface ManualRosterCadet {
 export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   session,
   onClose,
+  onOpenScanner,
   onSessionUpdated,
 }) => {
   const [cadets, setCadets] = useState<ManualRosterCadet[]>([]);
@@ -50,6 +53,34 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   const [endingSession, setEndingSession] = useState(false);
   const [sessionClosed, setSessionClosed] = useState(session.status === 'CLOSED');
   const [closedSummary, setClosedSummary] = useState<{ expected: number; present: number; absent: number; excused: number } | null>(null);
+  const localDevelopmentUi = import.meta.env.DEV && isLoopbackHost(typeof window !== 'undefined' ? window.location.hostname : '');
+  const localVolunteerMode = isLocalVolunteerUiEnabled({
+    development: import.meta.env.DEV,
+    flag: import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE,
+    hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+  });
+  const [localReadiness, setLocalReadiness] = useState<{ reason: string; modelReady: boolean } | null>(null);
+  const localScannerReady = isLocalScannerReady({ localMode: localVolunteerMode, readiness: localReadiness });
+
+  useEffect(() => {
+    let active = true;
+    if (localDevelopmentUi && !localVolunteerMode) {
+      setLocalReadiness({ reason: 'FLAG_OFF', modelReady: false });
+      return () => { active = false; };
+    }
+    if (!localDevelopmentUi) return () => { active = false; };
+    void safeApiFetch('/api/biometric/policy')
+      .then(({ ok, data }) => {
+        if (!active) return;
+        setLocalReadiness(ok && data?.success && data?.localReadiness
+          ? data.localReadiness
+          : { reason: 'BACKEND_UNAVAILABLE', modelReady: false });
+      })
+      .catch(() => {
+        if (active) setLocalReadiness({ reason: 'BACKEND_UNAVAILABLE', modelReady: false });
+      });
+    return () => { active = false; };
+  }, [localDevelopmentUi, localVolunteerMode]);
 
   useEffect(() => {
     let active = true;
@@ -175,10 +206,23 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
         <div role="status" style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', margin: '1rem 0', padding: '0.85rem', border: '1px solid rgba(245, 158, 11, 0.5)', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)' }}>
           <AlertTriangle size={20} aria-hidden="true" />
           <div>
-            <strong>Biometric verification unavailable</strong>
-            <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>No technically cleared recognition and presentation-attack provider is connected. This screen does not open the camera or process face data. Use the authorized manual attendance list.</div>
+            <strong>{localDevelopmentUi ? (localScannerReady ? 'Local volunteer scanner ready' : 'Local face scanner unavailable') : 'Biometric verification unavailable'}</strong>
+            <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>
+              {localDevelopmentUi
+                ? localReadiness ? localReadinessMessage(localReadiness.reason) : 'Checking the local backend and face-service readiness…'
+                : 'Production biometric recognition is disabled pending formal provider clearance. Use the authorized manual attendance list.'}
+              {' '}Manual attendance remains available.
+            </div>
+            {localVolunteerMode && localReadiness?.reason === 'READY' && !localScannerReady && <div role="alert">The backend reports READY without a ready local model. Face scanning remains unavailable.</div>}
+            {localVolunteerMode && localScannerReady && <div style={{ marginTop: '0.45rem', fontSize: '0.84rem' }}>The enrolled-cadet gallery and scanner lease are checked when the scanner opens.</div>}
           </div>
         </div>
+
+        {localScannerReady && !sessionClosed && (
+          <button type="button" className="btn-primary" onClick={onOpenScanner} style={{ width: '100%', marginBottom: '0.8rem' }}>
+            Open face scanner
+          </button>
+        )}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '0.5rem 0 1rem' }}>
           <div aria-hidden="true" style={{ width: 92, height: 92, flex: '0 0 92px', display: 'grid', placeItems: 'center', borderRadius: '50%', border: '2px dashed var(--color-gold)', color: 'var(--color-gold)' }}>

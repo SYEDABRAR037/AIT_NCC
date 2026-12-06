@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { Camera, CheckCircle2, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { safeApiFetch } from '../../utils/api';
+import { FaceEnrollmentModal } from './FaceEnrollmentModal';
 
 interface CadetBiometricStatusCardProps {
   role?: string;
+  cadetId: string;
+  cadetName: string;
+  regimentalNumber?: string;
 }
 
-export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> = ({ role = 'CADET' }) => {
+export const CadetBiometricStatusCard = React.memo(({ role = 'CADET', cadetId, cadetName, regimentalNumber = '' }: CadetBiometricStatusCardProps) => {
   const [statusData, setStatusData] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [showEnrollment, setShowEnrollment] = useState(false);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -61,6 +66,11 @@ export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> =
     }
   };
 
+  const handleEnrollmentClose = useCallback(() => {
+    setShowEnrollment(false);
+    void loadStatus();
+  }, [loadStatus]);
+
   if (loading) {
     return (
       <div className="institutional-card">
@@ -71,6 +81,17 @@ export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> =
 
   const enrollmentStatus = statusData?.enrollmentStatus || 'NOT_ENROLLED';
   const hasConsent = Boolean(statusData?.hasActiveConsent);
+  const enrolledAt = statusData?.enrollment?.enrolledAt;
+  const localReadiness = statusData?.localReadiness;
+  const readinessLabel: Record<string, string> = {
+    READY: 'Local volunteer mode ready; production remains disabled.',
+    FLAG_OFF: 'Local biometric opt-in flags are off.',
+    HOSTED_RUNTIME_BLOCKED: 'Local volunteer mode is blocked on hosted runtimes.',
+    SERVICE_CONFIG_INVALID: 'Local face-service URL or shared-secret configuration is invalid.',
+    FACE_SERVICE_UNREACHABLE: 'Local face service is unreachable.',
+    MODEL_ARTIFACTS_NOT_CLEARED: 'Local model artifacts are not marked cleared for volunteer testing.',
+    MODEL_MISSING: 'Local face-service models are missing or not ready.',
+  };
 
   return (
     <div className="institutional-card" style={{ borderLeft: '4px solid var(--navy-primary)' }}>
@@ -104,8 +125,17 @@ export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> =
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: 'var(--navy-primary)', margin: '0.75rem 0' }}>
         <ShieldAlert size={16} />
         <span>
-          Camera enrollment status: <strong>{statusData?.providerCleared ? 'Provider Cleared' : 'Disabled pending biometric model & PAD clearance'}</strong>.
+          Camera enrollment status: <strong>{localReadiness?.localVolunteerEnabled
+            ? readinessLabel[localReadiness.reason] || 'Local readiness unavailable.'
+            : readinessLabel[localReadiness?.reason] || 'Production biometric attendance remains disabled.'}</strong>
+          {hasConsent && enrollmentStatus !== 'ENROLLED' && <span> Consent is recorded. You can enroll your own face here when local volunteer readiness is available.</span>}.
         </span>
+      </div>
+
+      <div role="status" aria-live="polite" style={{ margin: '0.65rem 0', fontSize: '0.9rem', fontWeight: 700 }}>
+        Face attendance: {enrollmentStatus === 'ENROLLED'
+          ? `Enrolled${enrolledAt ? ` · ${new Date(enrolledAt).toLocaleDateString()}` : ''}`
+          : enrollmentStatus.replace(/_/g, ' ').toLowerCase()}
       </div>
 
       {feedback && (
@@ -126,8 +156,24 @@ export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> =
               <Trash2 size={14} /> Withdraw Consent &amp; Clear Data
             </button>
           )}
+          {hasConsent && enrollmentStatus !== 'ENROLLED' && localReadiness?.reason === 'READY' && (
+            <button type="button" disabled={submitting} onClick={() => setShowEnrollment(true)} className="btn-primary btn-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+              <Camera size={14} /> Enroll my face
+            </button>
+          )}
         </div>
+      )}
+      {showEnrollment && role === 'CADET' && (
+        <FaceEnrollmentModal
+          cadetId={cadetId}
+          cadetName={cadetName}
+          regimentalNumber={regimentalNumber}
+          selfService
+          onClose={handleEnrollmentClose}
+        />
       )}
     </div>
   );
-};
+});
+
+CadetBiometricStatusCard.displayName = 'CadetBiometricStatusCard';

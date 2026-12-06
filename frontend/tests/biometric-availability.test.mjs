@@ -4,7 +4,10 @@ import test from 'node:test';
 
 const scanner = readFileSync(new URL('../src/components/attendance/FaceAttendanceModal.tsx', import.meta.url), 'utf8');
 const circularScanner = readFileSync(new URL('../src/components/attendance/CircularFaceScanner.tsx', import.meta.url), 'utf8');
+const localReadiness = readFileSync(new URL('../src/utils/localBiometricReadiness.mjs', import.meta.url), 'utf8');
 const enrollment = readFileSync(new URL('../src/components/attendance/FaceEnrollmentModal.tsx', import.meta.url), 'utf8');
+const cadetBiometricCard = readFileSync(new URL('../src/components/attendance/CadetBiometricStatusCard.tsx', import.meta.url), 'utf8');
+const cadetProfile = readFileSync(new URL('../src/components/shells/CadetProfileView.tsx', import.meta.url), 'utf8');
 const joinNcc = readFileSync(new URL('../src/components/home/JoinNCC.tsx', import.meta.url), 'utf8');
 const adminDirectory = readFileSync(new URL('../src/components/shells/RoleShellView.tsx', import.meta.url), 'utf8');
 const accountSecurity = readFileSync(new URL('../src/components/shells/AccountSecurityView.tsx', import.meta.url), 'utf8');
@@ -22,32 +25,65 @@ test('scanner remains camera-free and uses only the authorized manual attendance
 
 test('face enrollment camera and submission require an explicit local volunteer build and cadet consent', () => {
   assert.match(enrollment, /import\.meta\.env\.DEV/);
-  assert.match(enrollment, /VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'/);
+  assert.match(enrollment, /isLocalVolunteerUiEnabled\(/);
+  assert.match(localReadiness, /flag === 'true'/);
   assert.match(enrollment, /navigator\.mediaDevices\.getUserMedia/);
   assert.match(enrollment, /statusData\?\.hasActiveConsent/);
-  assert.match(enrollment, /for \(let index = 0; index < 5; index\+\+\)/);
+  assert.match(enrollment, /enroll\/analyze-sample/);
+  assert.match(enrollment, /setSamples\(\(previous\) => \[\.\.\.previous, frame\]\)/);
   assert.match(enrollment, /attendance\/biometrics\/enroll/);
   assert.match(enrollment, /streamRef\.current\?\.getTracks\(\)\.forEach\(\(track\) => track\.stop\(\)\)/);
-  assert.match(enrollment, /Consent must be granted by the cadet while logged in to their own account/);
-  assert.match(enrollment, /Local development and consenting volunteer testing only/);
+  assert.match(enrollment, /const close = useCallback\(\(\) => \{ setCaptureStarted\(false\); stopCamera\(\)/);
+  assert.match(enrollment, /cadet must grant consent from their own account/);
+  assert.match(enrollment, /Local development and volunteer testing only/);
   assert.match(enrollment, /Manual attendance remains available/);
   assert.doesNotMatch(enrollment, /faceapi|loadFromUri|detectAllFaces/);
 });
 
-test('real scanner sends three temporary frames only in explicit local mode and keeps a manual fallback', () => {
-  assert.match(circularScanner, /VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'/);
+test('enrollment dialog fits the viewport and keeps controls, progress, and keyboard access visible', () => {
+  assert.match(enrollment, /face-enrollment-layout/);
+  assert.match(enrollment, /face-enrollment-status-row/);
+  assert.match(enrollment, /face-enrollment-segments/);
+  assert.match(enrollment, /aria-live="polite" aria-atomic="true"/);
+  assert.match(enrollment, /event\.key === 'Escape'/);
+  assert.match(enrollment, /querySelectorAll<HTMLElement>/);
+  assert.match(enrollment, /Test camera \(preview only\)/);
+  assert.match(styles, /\.face-enrollment-dialog\s*\{[^}]*max-height:\s*92vh/s);
+  assert.match(styles, /\.face-enrollment-header\s*\{[^}]*position:\s*sticky/s);
+  assert.match(styles, /\.face-enrollment-footer\s*\{[^}]*position:\s*sticky/s);
+  assert.match(styles, /@media \(max-width: 768px\)\s*\{\s*\.face-enrollment-dialog[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(styles, /\.face-enrollment-primary[\s\S]*?min-height:\s*44px/);
+});
+
+test('cadet profile offers own enrollment only after consent and local readiness, and reports enrollment date', () => {
+  assert.match(cadetProfile, /auth\.user\?\.role === 'CADET' && String\(auth\.user\?\.id\) === String\(displayUser\?\.id\)/);
+  assert.match(cadetProfile, /cadetId=\{String\(auth\.user\.id\)\}/);
+  assert.match(cadetBiometricCard, /hasConsent && enrollmentStatus !== 'ENROLLED' && localReadiness\?\.reason === 'READY'/);
+  assert.match(cadetBiometricCard, /Enroll my face/);
+  assert.match(cadetBiometricCard, /Face attendance: \{enrollmentStatus === 'ENROLLED'/);
+  assert.match(cadetBiometricCard, /toLocaleDateString\(\)/);
+  assert.match(cadetBiometricCard, /<FaceEnrollmentModal[\s\S]*?selfService/);
+});
+
+test('real scanner sends configured temporary frames only in explicit local mode and keeps a manual fallback', () => {
+  assert.match(circularScanner, /isLocalVolunteerUiEnabled\(/);
+  assert.match(localReadiness, /flag === 'true'/);
   assert.match(circularScanner, /navigator\.mediaDevices\.getUserMedia/);
   assert.match(circularScanner, /sessions\/\$\{session\.id\}\/scan/);
   assert.match(circularScanner, /captured\.forEach\(\(frame, index\) => form\.append\('frames'/);
   assert.match(circularScanner, /Switch to Manual/);
   assert.match(circularScanner, /stopCameraStream\(\);\s*const res = await safeApiFetch\(`\/api\/attendance\/sessions\/\$\{session\.id\}\/end`/);
-  assert.match(circularScanner, /2-of-3/);
+  assert.match(circularScanner, /VITE_SCAN_CONFIRM_FRAMES/);
+  assert.match(circularScanner, /majority confirmation across/);
+  assert.match(circularScanner, /for \(let index = 0; index < scanFrameCount; index\+\+\)/);
 });
 
 test('disabled production enrollment state stays clear and does not promise recognition', () => {
   assert.match(enrollment, /Biometric Enrollment Unavailable/);
   assert.match(enrollment, /!localVolunteerUiEnabled/);
-  assert.match(enrollment, /Camera capture and face processing remain disabled in this build/);
+  assert.match(enrollment, /Local camera capture is disabled in this build/);
+  assert.match(enrollment, /The backend cannot reach the local face service/);
+  assert.match(enrollment, /localServiceReady = statusData\?\.localReadiness\?\.reason === 'READY'/);
 });
 
 test('homepage does not promise active biometric enrollment', () => {
@@ -59,6 +95,7 @@ test('homepage does not promise active biometric enrollment', () => {
 test('authorized directory can open the scoped Face Enrollment page', () => {
   assert.match(adminDirectory, /setEnrollCadetTarget\(u\)/);
   assert.match(adminDirectory, /Face enrollment status/);
+  assert.match(adminDirectory, /Local face enrollment \/ consent status/);
   assert.match(adminDirectory, /FaceEnrollmentModal/);
   assert.match(adminDirectory, /cadetId=\{String\(enrollCadetTarget\.id\)\}/);
   assert.match(adminDirectory, /totalActiveCadets !== null \? totalActiveCadets : '—'/);
@@ -69,6 +106,19 @@ test('authorized directory can open the scoped Face Enrollment page', () => {
   assert.match(styles, /nth-child\(2\) \{ width: 15%; \}/);
   assert.match(styles, /nth-child\(5\) \{ width: 8%; \}/);
   assert.match(styles, /@media \(max-width: 850px\)/);
+});
+
+test('local simulation labels previews and never fabricates a real marked-present state', () => {
+  assert.match(circularScanner, /Simulation only: preview match state/);
+  assert.match(circularScanner, /No face was recognized and no attendance was recorded/);
+  assert.doesNotMatch(circularScanner, /setLastMatched\(\{[\s\S]*?Synthetic Demo Cadet[\s\S]*?setScannerState\('SUCCESS'\)/);
+});
+
+test('scanner lease conflicts show holder details and expose an authorized release control', () => {
+  assert.match(circularScanner, /lease lasts 5 minutes/);
+  assert.match(circularScanner, /Release my scanner lease/);
+  assert.match(circularScanner, /Release operator lease \(ANO\)/);
+  assert.match(circularScanner, /release-lock/);
 });
 
 test('enrollment modal uses accessible design-system dialog and requires local opt-in', () => {

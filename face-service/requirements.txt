@@ -2,5 +2,6 @@ fastapi==0.115.14
 uvicorn==0.34.3
 httpx==0.28.1
 numpy==1.26.4
-opencv-contrib-python-headless==4.10.0.84
+opencv-contrib-python==4.10.0.84
 onnxruntime==1.19.2
+mediapipe==0.10.21
