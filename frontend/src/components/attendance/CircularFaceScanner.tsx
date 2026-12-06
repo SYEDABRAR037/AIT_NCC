@@ -22,6 +22,7 @@ import './CircularFaceScanner.css';
 import { stopMediaStreamTracks } from '../../utils/stopMediaStreamTracks.mjs';
 import { isLocalScannerReady, isLocalVolunteerUiEnabled, isLoopbackHost, localReadinessMessage } from '../../utils/localBiometricReadiness.mjs';
 import { useAuth } from '../../context/AuthContext';
+import { SCAN_FRAME_GAP_MS, SCAN_POLL_INTERVAL_MS } from '../../utils/scanCaptureTiming.mjs';
 
 export type ScannerUiState =
   | 'INITIALIZING'
@@ -65,7 +66,7 @@ interface RecentScanEntry {
 interface LocalFrameDiagnostic {
   verdict: string; detectionScore: number | null; faceWidthPx: number | null; faceHeightPx: number | null;
   blur: number | null; livenessScore: number | null; bestMatchScore: number | null; margin: number | null;
-  roundTripMs: number; confirmationState: string;
+  roundTripMs: number; faceToPresentMs?: number | null; confirmationState: string;
 }
 
 interface CircularFaceScannerProps {
@@ -489,7 +490,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           if (!context || !canvas.width || !canvas.height) throw new Error('Camera frame is not ready.');
           context.drawImage(video, 0, 0, canvas.width, canvas.height);
           captured.push(await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Unable to capture scan frame.')), 'image/jpeg', 0.88)));
-          if (index < scanFrameCount - 1) await new Promise((resolve) => window.setTimeout(resolve, 180));
+          if (index < scanFrameCount - 1) await new Promise((resolve) => window.setTimeout(resolve, SCAN_FRAME_GAP_MS));
         }
         setScannerState('VERIFYING');
         const form = new FormData();
@@ -529,7 +530,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           : error instanceof Error ? error.message : 'Face scan failed. Manual attendance remains available.');
         setScannerState('UNKNOWN_FACE'); scheduleAutoReady();
       } finally { scanInFlightRef.current = false; }
-    }, 1800);
+    }, SCAN_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [busyAction, cameraStream, leaseToken, localModelReady, localVolunteerMode, manualDrawerOpen, onSessionUpdated, refreshLiveData, scheduleAutoReady, scannerState, session.id, sessionStatus, soundEnabled, showLocalDiagnostics, scanFrameCount]);
 
@@ -714,14 +715,14 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               <section aria-label="Local scan diagnostics" style={{ width: 'min(100%, 760px)', margin: '0.75rem auto', padding: '0.75rem', background: '#101722', color: '#cbd5e1', border: '1px solid #334155', borderRadius: 8, fontSize: '0.75rem' }}>
                 <strong>Local diagnostics only · no frames or embeddings shown</strong>
                 <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', marginTop: 8, borderCollapse: 'collapse' }}>
-                  <thead><tr>{['Frame', 'Verdict', 'Detect', 'Face px', 'Blur', 'Live', 'Match', 'Margin', 'Round trip', 'Confirm'].map((label) => <th key={label} scope="col" style={{ textAlign: 'left', padding: 4 }}>{label}</th>)}</tr></thead>
+                  <thead><tr>{['Frame', 'Verdict', 'Detect', 'Face px', 'Blur', 'Live', 'Match', 'Margin', 'Round trip', 'Face seen → present', 'Confirm'].map((label) => <th key={label} scope="col" style={{ textAlign: 'left', padding: 4 }}>{label}</th>)}</tr></thead>
                   <tbody>{localDiagnostics.map((row, index) => <tr key={`${index}-${row.verdict}`}>
                     <td style={{ padding: 4 }}>{index + 1}</td><td style={{ padding: 4 }}>{row.verdict}</td>
                     <td style={{ padding: 4 }}>{row.detectionScore?.toFixed(3) ?? '—'}</td>
                     <td style={{ padding: 4 }}>{row.faceWidthPx ?? '—'}×{row.faceHeightPx ?? '—'}</td>
                     <td style={{ padding: 4 }}>{row.blur?.toFixed(1) ?? '—'}</td><td style={{ padding: 4 }}>{row.livenessScore?.toFixed(3) ?? '—'}</td>
                     <td style={{ padding: 4 }}>{row.bestMatchScore?.toFixed(3) ?? '—'}</td><td style={{ padding: 4 }}>{row.margin?.toFixed(3) ?? '—'}</td>
-                    <td style={{ padding: 4 }}>{row.roundTripMs} ms</td><td style={{ padding: 4 }}>{row.confirmationState}</td>
+                    <td style={{ padding: 4 }}>{row.roundTripMs} ms</td><td style={{ padding: 4 }}>{row.faceToPresentMs == null ? '—' : `${row.faceToPresentMs} ms`}</td><td style={{ padding: 4 }}>{row.confirmationState}</td>
                   </tr>)}</tbody>
                 </table></div>
               </section>

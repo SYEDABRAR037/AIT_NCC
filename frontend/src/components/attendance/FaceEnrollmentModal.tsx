@@ -3,6 +3,7 @@ import { Camera, ShieldAlert, X } from 'lucide-react';
 import { getAuthToken, resolveApiUrl } from '../../utils/api';
 import { isLocalVolunteerUiEnabled } from '../../utils/localBiometricReadiness.mjs';
 import { localCameraContextError, localCameraErrorMessage } from '../../utils/localCameraErrors.mjs';
+import { enrollmentCaptureProgress, enrollmentFailureMessage, enrollmentHoldProgress, enrollmentPoses, enrollmentSampleCount } from '../../utils/faceEnrollmentCapture.mjs';
 
 interface FaceEnrollmentModalProps { cadetId: string; cadetName: string; regimentalNumber: string; onClose: () => void }
 
@@ -21,24 +22,6 @@ const readinessMessages: Record<string, string> = {
   MODEL_ARTIFACTS_NOT_CLEARED: 'Local model artifacts are not marked cleared for volunteer testing.',
   MODEL_MISSING: 'The local face service is running, but one or more model files are missing or not ready.',
 };
-const ENROLLMENT_POSES = [
-  { key: 'FRONT', label: 'Look straight ahead' },
-  { key: 'LEFT', label: 'Turn slightly left' },
-  { key: 'RIGHT', label: 'Turn slightly right' },
-  { key: 'UP', label: 'Tilt your chin slightly up' },
-  { key: 'DOWN', label: 'Tilt your chin slightly down' },
-] as const;
-const sampleRejection = (reason: string) => ({
-  FACE_TOO_DARK: 'Too dark: move to brighter, even lighting.',
-  FACE_TOO_FAR: 'Too far: move closer until your face fills more of the circle.',
-  FACE_BLURRY: 'Blurry: hold still and wait for the camera to focus.',
-  FACE_TOO_BRIGHT: 'Too bright: move away from direct light or glare.',
-  LIVENESS_FAILED: 'Liveness failed: remain still and try again in person.',
-  MULTIPLE_FACES: 'Multiple faces: make sure only the cadet is visible.',
-  NO_FACE: 'No face detected: center the face in the circle.',
-  MODEL_UNAVAILABLE: 'The local model is unavailable; check the face service and model files.',
-  FACE_SERVICE_UNAVAILABLE: 'The face service is unavailable; check its local health status.',
-}[reason] || `Sample not accepted (${reason}). Follow the pose prompt and try again.`);
 
 export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetId, cadetName, regimentalNumber, onClose }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -51,6 +34,10 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [captureStarted, setCaptureStarted] = useState(false);
+  const [captureHoldProgress, setCaptureHoldProgress] = useState(0);
+  const [doneEnrolled, setDoneEnrolled] = useState(false);
+  const sampleCount = enrollmentSampleCount(statusData?.enrollmentSampleCount);
+  const poses = enrollmentPoses(sampleCount);
   const hasConsent = Boolean(statusData?.hasActiveConsent);
   const localServiceReady = statusData?.localReadiness?.reason === 'READY';
 
@@ -68,12 +55,14 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
   }, [cadetId]);
 
   useEffect(() => {
-    if (!captureStarted || previewOnly || !previewReady || !hasConsent || !localServiceReady || samples.length >= ENROLLMENT_POSES.length) return;
+    if (!captureStarted || previewOnly || !previewReady || !hasConsent || !localServiceReady || samples.length >= sampleCount) return;
     let active = true;
     let timer: number | undefined;
+    let validPoseSince: number | null = null;
     const analyzeCurrentFrame = async () => {
       const video = videoRef.current;
-      if (!active || !video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
+      if (!active) return;
+      if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
         timer = window.setTimeout(analyzeCurrentFrame, 400);
         return;
       }
@@ -91,30 +80,44 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
         const data = await response.json().catch(() => ({}));
         if (!active) return;
         if (!response.ok || !data?.success) {
+          validPoseSince = null;
+          setCaptureHoldProgress(0);
           setFeedback(data?.code === 'ACTIVE_SUBJECT_CONSENT_REQUIRED'
             ? `Consent is missing. The cadet must grant it from their own account using regimental number ${regimentalNumber || 'not available'}.`
             : data?.message || `Sample analysis failed (${data?.code || response.status}).`);
         } else if (!data.accepted) {
-          setFeedback(sampleRejection(data.reason || data.verdict || 'UNKNOWN'));
+          validPoseSince = null;
+          setCaptureHoldProgress(0);
+          setFeedback(enrollmentFailureMessage(data.reason || data.verdict || 'UNKNOWN'));
         } else {
-          const expected = ENROLLMENT_POSES[samples.length];
+          const expected = poses[samples.length];
           if (data.pose !== expected.key) {
-            const poseNames: Record<string, string> = { FRONT: 'front', LEFT: 'slightly left', RIGHT: 'slightly right', UP: 'slightly up', DOWN: 'slightly down' };
-            setFeedback(`Face verified as live, but pose is ${poseNames[data.pose] || 'not recognized'}. ${expected.label} for sample ${samples.length + 1}/5.`);
+            validPoseSince = null;
+            setCaptureHoldProgress(0);
+            const poseNames: Record<string, string> = { FRONT: 'front', LEFT: 'slightly left', RIGHT: 'slightly right', UP: 'slightly up', DOWN: 'slightly down', TURNED_TOO_FAR: 'turned too far' };
+            setFeedback(data.pose === 'TURNED_TOO_FAR' ? enrollmentFailureMessage('TURNED_TOO_FAR') : `Face is live, but turned ${poseNames[data.pose] || 'in an unrecognized direction'}. ${expected.label} for sample ${samples.length + 1}/${sampleCount}.`);
           } else {
-            setSamples((previous) => [...previous, frame]);
-            setFeedback(`Sample ${samples.length + 1}/5 captured. ${samples.length + 1 < 5 ? `Next: ${ENROLLMENT_POSES[samples.length + 1].label}.` : 'All five guided samples passed. Review and enroll when ready.'}`);
+            const now = Date.now();
+            validPoseSince ??= now;
+            const hold = enrollmentHoldProgress(validPoseSince, now);
+            setCaptureHoldProgress(hold.percent);
+            if (hold.complete) {
+              setSamples((previous) => [...previous, frame]);
+              validPoseSince = null;
+              setCaptureHoldProgress(0);
+              setFeedback(samples.length + 1 < sampleCount ? `Sample ${samples.length + 1}/${sampleCount} captured. Next: ${poses[samples.length + 1].label}.` : 'All samples passed. Review and enroll to finish.');
+            } else setFeedback(`Good position — hold for ${Math.max(0, 500 - (now - validPoseSince))} ms.`);
           }
         }
       } catch (error) {
-        if (active) setFeedback(error instanceof Error ? error.message : 'Local face-service sample analysis failed.');
+        if (active) { validPoseSince = null; setCaptureHoldProgress(0); setFeedback(error instanceof Error ? error.message : 'Local face-service sample analysis failed.'); }
       }
-      if (active) timer = window.setTimeout(analyzeCurrentFrame, 900);
+      if (active) timer = window.setTimeout(analyzeCurrentFrame, 120);
     };
-    setFeedback(`Sample ${samples.length + 1}/5: ${ENROLLMENT_POSES[samples.length].label}.`);
-    timer = window.setTimeout(analyzeCurrentFrame, 300);
+    setFeedback(`Sample ${samples.length + 1}/${sampleCount}: ${poses[samples.length].label}.`);
+    timer = window.setTimeout(analyzeCurrentFrame, 100);
     return () => { active = false; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [captureStarted, previewOnly, previewReady, hasConsent, localServiceReady, samples.length, cadetId, regimentalNumber]);
+  }, [captureStarted, previewOnly, previewReady, hasConsent, localServiceReady, samples.length, sampleCount, cadetId, regimentalNumber]);
 
   const stopCamera = () => {
     setCaptureStarted(false);
@@ -167,8 +170,8 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
   };
 
   const submitEnrollment = async () => {
-    if (!statusData?.hasActiveConsent || samples.length !== 5) return;
-    setBusy(true); setFeedback('Processing five samples on the local face service…');
+    if (!statusData?.hasActiveConsent || samples.length !== sampleCount) return;
+    setBusy(true); setFeedback(`Processing ${sampleCount} samples on the local face service…`);
     try {
       const form = new FormData();
       form.set('cadetId', cadetId);
@@ -180,6 +183,7 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
       setFeedback(data?.message || (response.ok ? 'Enrollment completed.' : 'Enrollment failed.'));
       if (response.ok) {
         setSamples([]);
+        setDoneEnrolled(true);
         setStatusData((current: any) => ({ ...current, enrollmentStatus: 'ENROLLED', enrollment: { ...current?.enrollment, status: 'ENROLLED', enrolledAt: data.enrolledAt } }));
         stopCamera();
       }
@@ -201,7 +205,7 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
             <div style={{ fontSize: '1.35rem', fontWeight: 800 }}>{cadetName}</div>
             <div style={{ fontSize: '1.1rem', fontWeight: 700, marginTop: '.2rem' }}>Regimental number: {regimentalNumber || 'Not available'}</div>
           </div>
-          <div className="face-enrollment-notice"><h3>{cadetName}</h3><p>Cadet ID: {cadetId}</p><p>Enrollment status: <strong>{statusData?.enrollmentStatus || 'Loading'}</strong></p><p>Consent: <strong>{hasConsent ? 'Active subject consent recorded' : 'No active consent'}</strong></p></div>
+          <div className="face-enrollment-notice"><h3>{cadetName}</h3><p>Cadet ID: {cadetId}</p><p>Enrollment status: <strong>{statusData?.enrollmentStatus || 'Loading'}</strong></p><p>Consent: <strong>{hasConsent ? 'Active subject consent recorded' : 'No active consent'}</strong></p><p>Guided samples required: <strong>{sampleCount}</strong></p></div>
           {!hasConsent && <p role="status" className="face-enrollment-guidance"><strong>This cadet must grant consent from their own account.</strong> Log in using regimental number <strong>{regimentalNumber || 'not available'}</strong> and grant biometric consent there. The staff panel cannot grant consent for the cadet.</p>}
           {!localVolunteerUiEnabled ? <p className="face-enrollment-guidance">Camera capture is disabled because the frontend local-volunteer flag is off. Consent must be granted by the cadet while logged in to their own account. Manual attendance remains available.</p> : <>
             <p className="face-enrollment-guidance">Local development and consenting volunteer testing only. Production activation remains disabled. The selected cadet must have already granted their own consent from their account.</p>
@@ -215,12 +219,18 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
               {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera()} disabled={busy}><Camera size={15} /> Start local camera</button>}
               {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera(true)} disabled={busy}><Camera size={15} /> Test camera (preview only)</button>}
               {streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void stopCamera()} disabled={busy}>Stop camera</button>}
-              {streamReady && !previewOnly && <div role="status" aria-live="polite">Guided capture progress: {samples.length}/5{captureStarted && samples.length < 5 ? ` · ${ENROLLMENT_POSES[samples.length].label}` : ''}</div>}
-              {samples.length === 5 && <button type="button" className="btn-primary btn-sm" onClick={() => void submitEnrollment()} disabled={!hasConsent || !localServiceReady || busy}>Enroll {cadetName}</button>}
+              {streamReady && !previewOnly && <div role="status" aria-live="polite" style={{ width: 'min(100%, 360px)' }}>
+                <div>Guided capture progress: {samples.length}/{sampleCount}{captureStarted && samples.length < sampleCount ? ` · ${poses[samples.length].label}` : ''}</div>
+                <div role="progressbar" aria-label="Face enrollment capture progress" aria-valuemin={0} aria-valuemax={sampleCount} aria-valuenow={samples.length + (captureHoldProgress > 0 ? captureHoldProgress / 100 : 0)} style={{ height: 10, marginTop: 6, background: '#dbe3ec', borderRadius: 8, overflow: 'hidden' }}>
+                  <div style={{ height: '100%', width: `${enrollmentCaptureProgress(samples.length, sampleCount, captureHoldProgress)}%`, background: '#16794b', transition: 'width 100ms linear' }} />
+                </div>
+              </div>}
+              {samples.length === sampleCount && <button type="button" className="btn-primary btn-sm" onClick={() => void submitEnrollment()} disabled={!hasConsent || !localServiceReady || busy}>Enroll {cadetName}</button>}
             </div>
             {hasConsent && !localServiceReady && <p role="status" className="face-enrollment-guidance">{readinessMessages[statusData?.localReadiness?.reason] || 'Local face service readiness is unavailable.'} Camera preview is allowed, but enrollment capture is disabled.</p>}
           </>}
           {feedback && <div role="status" className="face-enrollment-guidance">{feedback}</div>}
+          {doneEnrolled && <div role="status" aria-live="polite" className="face-enrollment-guidance"><strong>Done, enrolled.</strong> {cadetName}’s protected local volunteer template was saved.</div>}
           <footer className="face-enrollment-footer"><button type="button" className="btn-primary face-enrollment-dismiss" onClick={close}>Close</button></footer>
         </div>
       </section>

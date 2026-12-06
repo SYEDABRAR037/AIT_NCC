@@ -14,8 +14,9 @@ import {
   maskPhoneNumber,
 } from '../services/attendanceNotification.service';
 import { clearLocalGallery, isLocalBiometricVolunteerEnabled } from '../services/localFaceService.client';
+import { appendLocalFaceMetrics, faceSeenToPresentMs } from '../services/localFaceMetrics.service';
 
-type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string; localDiagnostics?: unknown[] };
+type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string; firstFaceSeenAt?: number; localDiagnostics?: any[] };
 const trustedBiometricWrites = new WeakMap<object, TrustedBiometricWrite>();
 
 /** Small scanner confirmation payload: no phone, email, confidence score, or template material. */
@@ -859,6 +860,14 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
     // Only newly persisted intents are handed to the existing in-process
     // dispatcher, and only after the attendance/audit transaction commits.
     enqueuePersistedAttendanceNotifications(notificationIds);
+
+    if (biometricProof?.firstFaceSeenAt !== undefined) {
+      const faceToPresentMs = faceSeenToPresentMs(biometricProof.firstFaceSeenAt);
+      if (biometricProof.localDiagnostics?.length) {
+        biometricProof.localDiagnostics[0].faceToPresentMs = faceToPresentMs;
+        try { await appendLocalFaceMetrics(biometricProof.localDiagnostics); } catch { /* local diagnostic storage cannot affect committed attendance */ }
+      }
+    }
 
     res.json({
       success: true,

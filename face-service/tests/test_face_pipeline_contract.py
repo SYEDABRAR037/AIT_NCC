@@ -47,6 +47,14 @@ class FacePipelineContractTests(unittest.TestCase):
             quality_metrics(frame, np.array([50, 50, 100, 100, *([0] * 11)], dtype=np.float32))
         self.assertEqual(caught.exception.code, "FACE_TOO_DARK")
 
+    def test_backlit_face_has_specific_guidance_code(self) -> None:
+        checker = (np.indices((200, 200)).sum(axis=0) % 2 * 40 + 40).astype(np.uint8)
+        frame = np.full((200, 200, 3), 220, dtype=np.uint8)
+        frame[50:150, 50:150] = np.repeat(checker[50:150, 50:150, None], 3, axis=2)
+        with self.assertRaises(FacePipelineError) as caught:
+            quality_metrics(frame, np.array([50, 50, 100, 100, *([0] * 11)], dtype=np.float32))
+        self.assertEqual(caught.exception.code, "FACE_BACKLIT")
+
     def test_yunet_landmark_pose_guidance_classifies_front_and_turn(self) -> None:
         front = np.zeros(15, dtype=np.float32)
         front[4:14] = [40, 40, 60, 40, 50, 50, 42, 65, 58, 65]
@@ -57,6 +65,9 @@ class FacePipelineContractTests(unittest.TestCase):
         right = front.copy()
         right[8] = 45
         self.assertEqual(estimate_pose(right)["pose"], "RIGHT")
+        turned = front.copy()
+        turned[8] = 70
+        self.assertEqual(estimate_pose(turned)["pose"], "TURNED_TOO_FAR")
         up = front.copy()
         up[9] = 45
         self.assertEqual(estimate_pose(up)["pose"], "UP")

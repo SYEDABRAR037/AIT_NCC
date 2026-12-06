@@ -29,19 +29,29 @@ def quality_metrics(frame: np.ndarray, face: np.ndarray, min_face_px: int = 80) 
     gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
     blur = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     brightness = float(np.mean(gray))
+    # Compare the face to a surrounding ring; a dark face against a bright
+    # background is a backlight problem even when the frame average is high.
+    ring = np.ones(frame.shape[:2], dtype=np.uint8)
+    ring[y:y2, x:x2] = 0
+    background_pixels = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)[ring.astype(bool)]
+    background_brightness = float(np.mean(background_pixels)) if background_pixels.size else brightness
     face_ratio = float((x2 - x) * (y2 - y) / (width_img * height_img))
     score = min(1.0, max(0.0, min(blur / 180.0, 1.0) * 0.45 + min(brightness / 100.0, (255 - brightness) / 70.0, 1.0) * 0.35 + min(face_ratio / 0.18, 1.0) * 0.20))
     diagnostics = {"face_width_px": x2 - x, "face_height_px": y2 - y, "blur_metric": blur,
-                   "mean_brightness": brightness, "face_area_ratio": face_ratio}
-    if brightness < 25:
-        raise FacePipelineError("FACE_TOO_DARK", "The face is too dark.", diagnostics)
+                   "mean_brightness": brightness, "face_area_ratio": face_ratio,
+                   "background_brightness": background_brightness}
     if min(x2 - x, y2 - y) < min_face_px or face_ratio < 0.025:
         raise FacePipelineError("FACE_TOO_FAR", "Move closer to the camera.", diagnostics)
     if blur < 25:
         raise FacePipelineError("FACE_BLURRY", "Hold still; the face image is blurry.", diagnostics)
+    if background_brightness >= 120 and background_brightness - brightness >= 55:
+        raise FacePipelineError("FACE_BACKLIT", "Face is dark against a bright background. Face the light; do not sit with a window behind you.", diagnostics)
+    if brightness < 25:
+        raise FacePipelineError("FACE_TOO_DARK", "The face is too dark.", diagnostics)
     if brightness > 235:
         raise FacePipelineError("FACE_TOO_BRIGHT", "The face is overexposed.", diagnostics)
-    return {"score": score, "blurVariance": blur, "meanBrightness": brightness, "faceAreaRatio": face_ratio}
+    return {"score": score, "blurVariance": blur, "meanBrightness": brightness,
+            "backgroundBrightness": background_brightness, "faceAreaRatio": face_ratio}
 
 
 def estimate_pose(face: np.ndarray) -> dict[str, float | str]:
@@ -54,7 +64,9 @@ def estimate_pose(face: np.ndarray) -> dict[str, float | str]:
     vertical_span = max(float(mouth_mid[1] - eye_mid[1]), 1.0)
     yaw = float((nose[0] - eye_mid[0]) / eye_span)
     pitch = float((nose[1] - eye_mid[1]) / vertical_span)
-    if yaw >= 0.14:
+    if abs(yaw) > 0.42:
+        pose = "TURNED_TOO_FAR"
+    elif yaw >= 0.14:
         pose = "LEFT"
     elif yaw <= -0.14:
         pose = "RIGHT"

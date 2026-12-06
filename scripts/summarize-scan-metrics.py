@@ -27,6 +27,7 @@ def main() -> int:
         return 2
     outcomes: Counter[str] = Counter()
     latencies: list[float] = []
+    face_to_present: list[float] = []
     with path.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -37,6 +38,11 @@ def main() -> int:
                     raise ValueError("invalid verdict or latency")
                 outcomes[verdict] += 1
                 latencies.append(float(latency))
+                completion = row.get("faceToPresentMs")
+                if completion is not None:
+                    if isinstance(completion, bool) or not isinstance(completion, (int, float)) or completion < 0:
+                        raise ValueError("invalid faceToPresentMs")
+                    face_to_present.append(float(completion))
             except (json.JSONDecodeError, ValueError) as error:
                 print(f"Invalid metrics record at line {line_number}: {error}", file=sys.stderr)
                 return 2
@@ -45,6 +51,9 @@ def main() -> int:
         print(f"{verdict}: {count}")
     print(f"round-trip p50 ms: {percentile(latencies, 0.50) if latencies else 'n/a'}")
     print(f"round-trip p95 ms: {percentile(latencies, 0.95) if latencies else 'n/a'}")
+    print(f"face-seen-to-present samples: {len(face_to_present)}")
+    print(f"face-seen-to-present p50 ms: {percentile(face_to_present, 0.50) if face_to_present else 'n/a'}")
+    print(f"face-seen-to-present p95 ms: {percentile(face_to_present, 0.95) if face_to_present else 'n/a'}")
     return 0
 
 

@@ -5,6 +5,7 @@ import { AuthRequest } from '../middleware/auth.middleware';
 import { attendanceCadetInScope } from '../services/attendanceScope';
 import { getAuthorizedCadetIds } from './attendance.controller';
 import { getLocalFaceReadiness } from '../services/localFaceService.client';
+import { configuredEnrollmentSampleCount } from '../services/biometricEnrollmentCapture.service';
 import {
   BiometricPolicyError,
   computePolicyTextHash,
@@ -220,6 +221,7 @@ export const getBiometricEnrollmentStatus = async (req: AuthRequest, res: Respon
     res.json({
       success: true,
       cadetId: requestedCadetId,
+      enrollmentSampleCount: configuredEnrollmentSampleCount(),
       biometricEnabled: false,
       providerCleared: false,
       localReadiness,

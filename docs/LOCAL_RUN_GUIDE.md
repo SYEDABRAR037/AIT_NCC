@@ -338,6 +338,14 @@ minute. Use **End Attendance** to close the session and release its lease, or
 session open. ANO/Admin can release another operator's lease from the conflict
 banner. Only the current owner or ANO/Admin is authorized to release it.
 
+Guided enrollment uses `ENROLL_SAMPLE_COUNT` in the ignored root
+`.env.local`. It defaults to `3` and accepts only `3`, `4`, or `5`. The ordered
+poses are front, slight left, slight right; `4` adds up; `5` adds down. Restart
+the backend after changing it. The consent-status response sends the active
+count to the frontend, so the progress bar, prompts, and backend enforcement
+stay aligned. Auto-capture needs a live pose/quality/liveness pass held for
+500 ms; it does not bypass any server check.
+
 Buttons prefixed **Simulation only** exercise display states only. They do not
 run face recognition, mark attendance, or show a simulated identity as a real
 successful match.
@@ -409,6 +417,13 @@ JSONL frame metrics to `backend/.local/scan-metrics.jsonl`. Metrics contain
 verdicts, scores, face dimensions, blur, round-trip duration, and vote state;
 they never contain images, embeddings, cadet names, or IDs. The `.local` folder
 is gitignored. Do not enable diagnostics on hosted environments.
+
+The scanner captures majority-vote frames 100 ms apart and polls for the next
+scan every 250 ms. Local diagnostics include the backend-measured time from
+the first returned face-detection result in the scan batch through the
+persisted PRESENT write. After a consenting volunteer has tried the scanner,
+the summary command reports p50/p95 for both frame round-trip and face-seen-to-
+present samples. No webcam result is assumed from these configured timings.
 
 `SCAN_CONFIRM_FRAMES` must be the same odd value (3 to 9) in the backend and
 frontend env. The backend requires a strict majority on the same identity.

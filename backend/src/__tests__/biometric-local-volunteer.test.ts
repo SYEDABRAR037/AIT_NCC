@@ -4,7 +4,8 @@ import { BIOMETRIC_CONSENT_PURPOSE, buildBiometricPayload, decryptBiometricPaylo
 import { confirmTwoOfThree } from '../services/biometricConsensus.service';
 import { prisma } from '../db';
 import * as attendanceController from '../controllers/attendance.controller';
-import { analyzeVolunteerEnrollmentSample, enrollVolunteerFace, isExpectedEnrollmentPose, safeEnrollmentDiagnostics, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
+import { analyzeVolunteerEnrollmentSample, enrollVolunteerFace, safeEnrollmentDiagnostics, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
+import { isExpectedEnrollmentPose } from '../services/biometricEnrollmentCapture.service';
 
 const response = () => ({ statusCode: 200, body: undefined as any,
   status(code: number) { this.statusCode = code; return this; },
@@ -78,7 +79,7 @@ async function run(): Promise<void> {
   assert.equal(Object.hasOwn(safeDiagnostics, 'embedding'), false);
   assert.equal(Object.hasOwn(safeDiagnostics, 'phone'), false);
   assert.equal(Object.hasOwn(safeDiagnostics, 'fullName'), false);
-  assert.deepEqual(['FRONT', 'LEFT', 'RIGHT', 'UP', 'DOWN'].map((pose, index) => isExpectedEnrollmentPose(index, pose)), [true, true, true, true, true]);
+  assert.deepEqual(['FRONT', 'LEFT', 'RIGHT', 'UP', 'DOWN'].map((pose, index) => isExpectedEnrollmentPose(index, pose, 5)), [true, true, true, true, true]);
   assert.equal(isExpectedEnrollmentPose(1, 'FRONT'), false, 'backend rejects a frontal sample in the prompted-left slot');
   assert.equal(isExpectedEnrollmentPose(5, 'DOWN'), false, 'backend rejects extra samples');
 
@@ -95,7 +96,7 @@ async function run(): Promise<void> {
     await enrollVolunteerFace({
       user: { id: 'SYNTH-OPERATOR', role: 'SENIOR', fullName: 'Synthetic Operator' },
       body: { cadetId: 'SYNTH-CADET' },
-      files: Array.from({ length: 5 }, () => ({ buffer: Buffer.from('synthetic'), mimetype: 'image/jpeg', size: 9 })),
+      files: Array.from({ length: 3 }, () => ({ buffer: Buffer.from('synthetic'), mimetype: 'image/jpeg', size: 9 })),
     } as any, noConsent as any);
     assert.equal(noConsent.statusCode, 409);
     assert.equal(noConsent.body.code, 'ACTIVE_SUBJECT_CONSENT_REQUIRED');
