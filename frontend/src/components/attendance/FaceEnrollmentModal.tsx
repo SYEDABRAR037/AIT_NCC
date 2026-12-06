@@ -1,9 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, ShieldAlert, X } from 'lucide-react';
 import { getAuthToken, resolveApiUrl } from '../../utils/api';
 import { isLocalVolunteerUiEnabled } from '../../utils/localBiometricReadiness.mjs';
 import { localCameraContextError, localCameraErrorMessage } from '../../utils/localCameraErrors.mjs';
-import { enrollmentCaptureProgress, enrollmentFailureMessage, enrollmentHoldProgress, enrollmentPoses, enrollmentSampleCount, ENROLLMENT_SAMPLE_INTERVAL_MS } from '../../utils/faceEnrollmentCapture.mjs';
+import { enrollmentFailureMessage, enrollmentHoldProgress, enrollmentPoses, enrollmentSampleCount, ENROLLMENT_SAMPLE_INTERVAL_MS } from '../../utils/faceEnrollmentCapture.mjs';
 
 interface FaceEnrollmentModalProps { cadetId: string; cadetName: string; regimentalNumber: string; selfService?: boolean; onClose: () => void }
 
@@ -25,6 +25,10 @@ const readinessMessages: Record<string, string> = {
 };
 
 export const FaceEnrollmentModal = React.memo(({ cadetId, cadetName, regimentalNumber, selfService = false, onClose }: FaceEnrollmentModalProps) => {
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastSampleCaptureAtRef = useRef<number | null>(null);
@@ -116,7 +120,7 @@ export const FaceEnrollmentModal = React.memo(({ cadetId, cadetName, regimentalN
     return () => { active = false; if (timer !== undefined) window.clearTimeout(timer); };
   }, [captureStarted, previewOnly, previewReady, hasConsent, localServiceReady, samples.length, sampleCount, cadetId, regimentalNumber]);
 
-  const stopCamera = () => {
+  const stopCamera = useCallback(() => {
     setCaptureStarted(false);
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
@@ -124,7 +128,7 @@ export const FaceEnrollmentModal = React.memo(({ cadetId, cadetName, regimentalN
     setStreamReady(false);
     setPreviewReady(false);
     setPreviewOnly(false);
-  };
+  }, []);
 
   const startCamera = async (testOnly = false) => {
     setFeedback('');
@@ -188,48 +192,142 @@ export const FaceEnrollmentModal = React.memo(({ cadetId, cadetName, regimentalN
     finally { setBusy(false); }
   };
 
-  const close = () => { setCaptureStarted(false); stopCamera(); onClose(); };
+  const close = useCallback(() => { setCaptureStarted(false); stopCamera(); onCloseRef.current(); }, [stopCamera]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButtonRef.current?.focus();
+    const handleDialogKeys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )).filter((element) => element.getClientRects().length > 0);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialogRef.current.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !dialogRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialogRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleDialogKeys);
+    return () => {
+      document.removeEventListener('keydown', handleDialogKeys);
+      previouslyFocused?.focus();
+    };
+  }, [close]);
+
+  const feedbackIsError = /(too dark|backlit|too far|blurr|turned too far|liveness failed|multiple faces|unavailable|failed|denied|not available|could not|missing|no active consent|no face|error)/i.test(feedback);
+  const ringState = doneEnrolled || (samples.length > 0 && /captured|passed/i.test(feedback))
+    ? 'captured'
+    : feedbackIsError ? 'error'
+      : streamReady ? 'adjusting' : 'idle';
+  const stateLabel = doneEnrolled
+    ? 'Done, enrolled'
+    : feedbackIsError
+      ? feedback
+      : feedback.includes('captured') || feedback.includes('passed')
+        ? `Captured ${samples.length}/${sampleCount}`
+        : captureStarted
+          ? captureHoldProgress > 0 ? 'Hold still' : samples.length > 0 ? `Captured ${samples.length}/${sampleCount}` : 'Look straight at the camera'
+          : previewOnly && previewReady ? 'Preview only — no samples captured'
+            : streamReady ? 'Camera ready'
+              : !hasConsent ? 'Cadet consent required'
+                : 'Camera off — ready to start';
+  const readinessReason = !localVolunteerUiEnabled
+    ? 'Local camera is disabled in this build.'
+    : !hasConsent
+      ? 'The cadet must grant consent from their own account before enrollment.'
+      : !localServiceReady
+        ? readinessMessages[statusData?.localReadiness?.reason] || 'Waiting for local face-service readiness.'
+        : samples.length < sampleCount
+          ? streamReady ? `Capture all ${sampleCount} samples before enrollment (${samples.length}/${sampleCount}).` : `Start the camera to capture ${sampleCount} frontal samples (${samples.length}/${sampleCount}).`
+          : null;
+  const canEnroll = hasConsent && localServiceReady && samples.length === sampleCount && !busy;
+  const primaryAction = streamReady ? 'stop' : samples.length === sampleCount ? 'enroll' : 'start';
+  const runPrimaryAction = () => {
+    if (primaryAction === 'stop') void stopCamera();
+    else if (primaryAction === 'enroll') void submitEnrollment();
+    else void startCamera();
+  };
 
   return (
     <div className="modal-backdrop face-enrollment-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-      <section className="institutional-modal-card face-enrollment-dialog" role="dialog" aria-modal="true" aria-labelledby="face-enrollment-title">
+      <section ref={dialogRef} tabIndex={-1} className="institutional-modal-card face-enrollment-dialog" role="dialog" aria-modal="true" aria-labelledby="face-enrollment-title">
         <header className="face-enrollment-header">
           <div className="face-enrollment-title-group"><span className="face-enrollment-icon"><ShieldAlert size={22} /></span><div><span className="face-enrollment-eyebrow">FACE ENROLLMENT</span><h2 id="face-enrollment-title">{!localVolunteerUiEnabled ? 'Biometric Enrollment Unavailable' : selfService ? 'Face attendance enrollment' : 'Local Volunteer Enrollment'}</h2></div></div>
-          <button type="button" className="face-enrollment-close" onClick={close} aria-label="Close face enrollment"><X size={19} /></button>
+          <button ref={closeButtonRef} type="button" className="face-enrollment-close" onClick={close} aria-label="Close face enrollment"><X size={19} /></button>
         </header>
+
         <div className="face-enrollment-content">
-          <div className="face-enrollment-notice" aria-label="Selected cadet" style={{ marginBottom: '1rem', padding: '1rem', border: '2px solid var(--navy-primary)' }}>
-            <div style={{ fontSize: '1.35rem', fontWeight: 800 }}>{cadetName}</div>
-            <div style={{ fontSize: '1.1rem', fontWeight: 700, marginTop: '.2rem' }}>Regimental number: {regimentalNumber || 'Not available'}</div>
-          </div>
-          <div className="face-enrollment-notice"><h3>{selfService ? 'Your account' : cadetName}</h3>{!selfService && <p>Cadet ID: {cadetId}</p>}<p>Enrollment status: <strong>{statusData?.enrollmentStatus || 'Loading'}</strong></p><p>Consent: <strong>{hasConsent ? 'Active subject consent recorded' : 'No active consent'}</strong></p><p>Guided samples required: <strong>{sampleCount}</strong></p></div>
-          {!hasConsent && <p role="status" className="face-enrollment-guidance"><strong>This cadet must grant consent from their own account.</strong> Log in using regimental number <strong>{regimentalNumber || 'not available'}</strong> and grant biometric consent there. The staff panel cannot grant consent for the cadet.</p>}
-          {!localVolunteerUiEnabled ? <p className="face-enrollment-guidance">Camera capture is disabled because the frontend local-volunteer flag is off. Consent must be granted by the cadet while logged in to their own account. Manual attendance remains available.</p> : <>
-            <p className="face-enrollment-guidance">Local development and consenting volunteer testing only. Production activation remains disabled. The selected cadet must have already granted their own consent from their account.</p>
-            <p role="status" className="face-enrollment-guidance">{readinessMessages[statusData?.localReadiness?.reason] || 'Checking local face-service and model readiness…'}</p>
-            <div className="face-enrollment-camera" style={{ position: 'relative' }}>
-              <video ref={videoRef} muted playsInline autoPlay onPlaying={() => setPreviewReady(true)} onError={() => setFeedback(localCameraErrorMessage({ name: 'MediaPlaybackError' }))} aria-label="Local volunteer face enrollment camera preview" style={{ display: streamReady ? 'block' : 'none', width: '100%', maxWidth: 360, aspectRatio: '1', objectFit: 'cover', borderRadius: '50%', border: '3px solid var(--navy-primary)' }} />
-              {!previewReady && <div role="status" aria-label="Camera preview status" style={{ width: 'min(80vw, 360px)', aspectRatio: '1', borderRadius: '50%', border: '3px dashed var(--navy-primary)', display: 'grid', placeItems: 'center', textAlign: 'center', padding: '2rem' }}>{streamReady ? 'Starting live preview…' : 'Camera preview is off'}</div>}
-              {previewOnly && previewReady && <p role="status">Preview-only camera test. No image is captured, uploaded, or saved.</p>}
-            </div>
-            <div style={{ display: 'flex', gap: '.6rem', flexWrap: 'wrap' }}>
-              {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera()} disabled={busy}><Camera size={15} /> Start local camera</button>}
-              {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera(true)} disabled={busy}><Camera size={15} /> Test camera (preview only)</button>}
-              {streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void stopCamera()} disabled={busy}>Stop camera</button>}
-              {streamReady && !previewOnly && <div role="status" aria-live="polite" style={{ width: 'min(100%, 360px)' }}>
-                <div>Guided capture progress: {samples.length}/{sampleCount}{captureStarted && samples.length < sampleCount ? ` · ${poses[samples.length].label}` : ''}</div>
-                <div role="progressbar" aria-label="Face enrollment capture progress" aria-valuemin={0} aria-valuemax={sampleCount} aria-valuenow={samples.length + (captureHoldProgress > 0 ? captureHoldProgress / 100 : 0)} style={{ height: 10, marginTop: 6, background: '#dbe3ec', borderRadius: 8, overflow: 'hidden' }}>
-                  <div style={{ height: '100%', width: `${enrollmentCaptureProgress(samples.length, sampleCount, captureHoldProgress)}%`, background: '#16794b', transition: 'width 100ms linear' }} />
+          <div className="face-enrollment-layout">
+            <section className="face-enrollment-camera-column" aria-label="Face capture">
+              <div className={`face-enrollment-camera-ring face-enrollment-ring-${ringState}`}>
+                <div className="face-enrollment-camera-stage">
+                  <video ref={videoRef} muted playsInline autoPlay onPlaying={() => setPreviewReady(true)} onError={() => setFeedback(localCameraErrorMessage({ name: 'MediaPlaybackError' }))} aria-label="Local volunteer face enrollment camera preview" style={{ display: streamReady ? 'block' : 'none' }} />
+                  {!previewReady && <div className="face-enrollment-camera-placeholder" role="status" aria-label="Camera preview status">{streamReady ? 'Starting live preview…' : 'Camera preview is off'}</div>}
+                  {previewOnly && previewReady && <div className="face-enrollment-preview-note">Preview only — no samples captured</div>}
                 </div>
-              </div>}
-              {samples.length === sampleCount && <button type="button" className="btn-primary btn-sm" onClick={() => void submitEnrollment()} disabled={!hasConsent || !localServiceReady || busy}>{selfService ? 'Enroll my face' : `Enroll ${cadetName}`}</button>}
-            </div>
-            {hasConsent && !localServiceReady && <p role="status" className="face-enrollment-guidance">{readinessMessages[statusData?.localReadiness?.reason] || 'Local face service readiness is unavailable.'} Camera preview is allowed, but enrollment capture is disabled.</p>}
-          </>}
-          {feedback && <div role="status" className="face-enrollment-guidance">{feedback}</div>}
-          {doneEnrolled && <div role="status" aria-live="polite" className="face-enrollment-guidance"><strong>Done, enrolled.</strong> {cadetName}’s protected local volunteer template was saved.</div>}
-          <footer className="face-enrollment-footer"><button type="button" className="btn-primary face-enrollment-dismiss" onClick={close}>Close</button></footer>
+              </div>
+
+              <div className={`face-enrollment-state face-enrollment-state-${ringState}`} aria-live="polite" aria-atomic="true">{stateLabel}</div>
+              <div className="face-enrollment-segments" role="progressbar" aria-label="Face enrollment sample progress" aria-valuemin={0} aria-valuemax={sampleCount} aria-valuenow={samples.length} style={{ '--enrollment-segment-count': sampleCount } as React.CSSProperties}>
+                {Array.from({ length: sampleCount }, (_, index) => <span key={index} className={index < samples.length ? 'is-complete' : index === samples.length && captureStarted ? ringState === 'error' ? 'is-error' : 'is-active' : ''} />)}
+              </div>
+              <div className="face-enrollment-progress-copy">Samples {samples.length}/{sampleCount}</div>
+              <button type="button" className="face-enrollment-camera-test" onClick={() => void startCamera(true)} disabled={streamReady || busy || !localVolunteerUiEnabled}>Test camera (preview only)</button>
+            </section>
+
+            <section className="face-enrollment-info-column" aria-label="Enrollment details">
+              <div className="face-enrollment-status-row">
+                <div className="face-enrollment-status-cell face-enrollment-person-cell"><span>Cadet</span><strong>{cadetName}</strong><small>{regimentalNumber || 'Regimental number unavailable'}</small></div>
+                <div className="face-enrollment-status-cell"><span>Consent</span><strong className={hasConsent ? 'status-good' : 'status-waiting'}>{statusData ? hasConsent ? 'Granted' : 'Required' : 'Checking'}</strong></div>
+                <div className="face-enrollment-status-cell"><span>Enrollment</span><strong>{statusData?.enrollmentStatus?.replace(/_/g, ' ') || 'Checking'}</strong></div>
+                <div className="face-enrollment-status-cell"><span>Samples</span><strong>{samples.length}/{sampleCount}</strong></div>
+              </div>
+
+              {!hasConsent && <div className="face-enrollment-inline-notice"><strong>Consent required.</strong> The cadet must grant consent from their own account{regimentalNumber ? ` using ${regimentalNumber}` : ''}. Staff cannot grant consent for them.</div>}
+              <div className={`face-enrollment-readiness ${localServiceReady ? 'is-ready' : 'is-waiting'}`} role="status">{localVolunteerUiEnabled ? readinessMessages[statusData?.localReadiness?.reason] || 'Checking local face-service and model readiness…' : 'Local camera capture is disabled in this build. Manual attendance remains available.'}</div>
+
+              <ol className="face-enrollment-steps">
+                <li className={hasConsent ? 'is-complete' : 'is-current'}><span>1</span><div><strong>Consent</strong><small>{hasConsent ? 'Cadet consent is active' : 'Cadet grants own consent'}</small></div></li>
+                <li className={samples.length > 0 ? 'is-current' : ''}><span>2</span><div><strong>Capture</strong><small>{captureStarted ? poses[samples.length]?.label || 'Samples complete' : 'Frontal samples with quality and liveness checks'}</small></div></li>
+                <li className={doneEnrolled ? 'is-complete' : ''}><span>3</span><div><strong>Enroll</strong><small>{doneEnrolled ? 'Protected template saved' : 'Encrypted storage and duplicate-face check'}</small></div></li>
+              </ol>
+
+              <details className="face-enrollment-details">
+                <summary>Details <span>Local development and volunteer testing only</span></summary>
+                <p>Face capture is optional. Production biometric attendance remains disabled. A cadet may withdraw consent at any time; withdrawal deletes their stored template.</p>
+              </details>
+
+              {feedbackIsError && <div className="face-enrollment-error" role="alert">{feedback}</div>}
+              {doneEnrolled && <div className="face-enrollment-success" role="status"><strong>Done, enrolled.</strong> {cadetName}’s protected local volunteer template was saved.</div>}
+            </section>
+          </div>
         </div>
+
+        <footer className="face-enrollment-footer">
+          <div className="face-enrollment-action-help" aria-live="polite">{busy ? 'Saving the protected template…' : primaryAction === 'enroll' && !canEnroll ? readinessReason : primaryAction === 'stop' && samples.length === sampleCount ? 'Stop the camera to finish enrollment.' : readinessReason}</div>
+          <div className="face-enrollment-footer-actions">
+            <button type="button" className="btn-primary face-enrollment-primary" onClick={runPrimaryAction} disabled={busy || (primaryAction === 'start' && (!localVolunteerUiEnabled || !hasConsent || !statusData)) || (primaryAction === 'enroll' && !canEnroll)}>
+              <Camera size={17} /> {primaryAction === 'stop' ? 'Stop camera' : primaryAction === 'enroll' ? selfService ? 'Enroll my face' : `Enroll ${cadetName}` : 'Start camera'}
+            </button>
+            <button type="button" className="btn-secondary face-enrollment-dismiss" onClick={close}>Close</button>
+          </div>
+        </footer>
       </section>
     </div>
   );

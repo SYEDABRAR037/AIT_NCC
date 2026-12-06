@@ -401,30 +401,130 @@ th {
   .security-change-password-button { width: 100%; }
 }
 
-/* Enrollment is presented as information, never as an active biometric flow. */
-.face-enrollment-backdrop { z-index: 1600; }
-.face-enrollment-dialog { width: min(100%, 560px); max-height: min(90vh, 720px); overflow-y: auto; padding: 0; background: var(--color-background); color: var(--navy-text); border: 1px solid var(--color-border); border-radius: 14px; box-shadow: var(--shadow-xl); }
+/* Compact, keyboard-accessible face enrollment dialog. */
+.face-enrollment-backdrop { z-index: 1600; overflow: hidden; padding: clamp(0.5rem, 2vw, 1.25rem); }
+.face-enrollment-dialog {
+  width: min(100%, 920px);
+  min-width: 0;
+  max-width: 100%;
+  height: min(92vh, 780px);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  color: var(--navy-text);
+  background: var(--color-background);
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-xl);
+}
 .face-enrollment-dialog:focus { outline: none; }
-.face-enrollment-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1.25rem clamp(1rem, 4vw, 1.6rem); border-bottom: 1px solid var(--color-border); }
-.face-enrollment-title-group { display: flex; align-items: center; gap: 0.85rem; min-width: 0; }
-.face-enrollment-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 44px; height: 44px; color: #8a6500; background: var(--color-warning-soft); border-radius: 12px; }
+@supports (height: 92dvh) {
+  .face-enrollment-dialog { height: min(92dvh, 780px); max-height: 92dvh; }
+}
+.face-enrollment-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 72px;
+  padding: 0.75rem clamp(1rem, 3vw, 1.5rem);
+  background: var(--color-background);
+  border-bottom: 1px solid var(--color-border);
+}
+.face-enrollment-title-group { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+.face-enrollment-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 42px; height: 42px; color: #765000; background: var(--color-warning-soft); border-radius: 12px; }
 .face-enrollment-eyebrow { color: var(--navy-text-muted); font-size: 0.67rem; font-weight: 800; letter-spacing: 0.11em; }
-.face-enrollment-header h2 { margin: 0.25rem 0 0; color: var(--navy-primary); font-size: clamp(1.1rem, 4vw, 1.35rem); line-height: 1.25; }
-.face-enrollment-close { display: inline-grid; place-items: center; flex: 0 0 auto; width: 38px; height: 38px; color: var(--navy-text-muted); background: transparent; border: 1px solid var(--color-border); border-radius: 9px; cursor: pointer; }
+.face-enrollment-header h2 { margin: 0.2rem 0 0; color: var(--navy-primary); font-size: clamp(1.05rem, 2vw, 1.3rem); line-height: 1.22; }
+.face-enrollment-close { display: inline-grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; color: var(--navy-text-muted); background: transparent; border: 1px solid var(--color-border); border-radius: 10px; cursor: pointer; }
 .face-enrollment-close:hover { color: var(--navy-primary); background: var(--color-surface); }
-.face-enrollment-content { display: grid; gap: 1rem; padding: clamp(1rem, 4vw, 1.5rem); }
-.face-enrollment-status { display: inline-flex; align-items: center; gap: 0.55rem; width: fit-content; padding: 0.45rem 0.7rem; color: #664500; background: var(--color-warning-soft); border: 1px solid #e8cf81; border-radius: 999px; font-size: 0.8rem; font-weight: 750; }
-.face-enrollment-status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-warning); }
-.face-enrollment-notice { padding: 1rem; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 10px; }
-.face-enrollment-notice h3 { margin: 0; color: var(--navy-primary); font-size: 1rem; line-height: 1.4; }
-.face-enrollment-notice p { margin: 0.55rem 0 0; color: var(--navy-text-muted); font-size: 0.9rem; line-height: 1.6; }
-.face-enrollment-guidance { margin: 0; color: var(--navy-text-muted); font-size: 0.88rem; line-height: 1.6; }
-.face-enrollment-footer { display: flex; justify-content: flex-end; padding-top: 0.2rem; }
-.face-enrollment-dismiss { min-width: 110px; min-height: 42px; }
-@media (max-width: 520px) {
-  .face-enrollment-title-group { align-items: flex-start; }
-  .face-enrollment-icon { width: 38px; height: 38px; }
-  .face-enrollment-footer, .face-enrollment-dismiss { width: 100%; }
+.face-enrollment-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(0.75rem, 2vw, 1.25rem); }
+.face-enrollment-layout { display: grid; grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.15fr); align-items: center; gap: clamp(1rem, 2.5vw, 2rem); width: min(100%, 840px); min-height: 100%; margin: 0 auto; }
+.face-enrollment-camera-column { display: grid; justify-items: center; align-content: center; gap: 0.55rem; min-width: 0; }
+.face-enrollment-camera-ring { display: grid; place-items: center; width: min(320px, 44vh, 78vw); aspect-ratio: 1; padding: 8px; border: 5px solid #aeb8c5; border-radius: 50%; background: var(--color-surface); transition: border-color 160ms ease, box-shadow 160ms ease; }
+.face-enrollment-ring-adjusting { border-color: #bd7a09; box-shadow: 0 0 0 4px rgba(189, 122, 9, 0.14); }
+.face-enrollment-ring-captured { border-color: #16794b; box-shadow: 0 0 0 4px rgba(22, 121, 75, 0.15); }
+.face-enrollment-ring-error { border-color: #b42318; box-shadow: 0 0 0 4px rgba(180, 35, 24, 0.14); }
+.face-enrollment-camera-stage { position: relative; display: grid; place-items: center; width: 100%; height: 100%; overflow: hidden; border-radius: 50%; background: #edf1f5; }
+.face-enrollment-camera-stage video { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.face-enrollment-camera-placeholder { display: grid; place-items: center; width: 100%; height: 100%; padding: 1.25rem; color: #4c5d70; background: radial-gradient(circle at 50% 44%, #fff 0, #f2f5f8 72%); font-size: 0.92rem; font-weight: 650; text-align: center; }
+.face-enrollment-preview-note { position: absolute; right: 0.4rem; bottom: 0.6rem; left: 0.4rem; padding: 0.4rem; color: #fff; background: rgba(7, 26, 51, 0.82); border-radius: 8px; font-size: 0.74rem; text-align: center; }
+.face-enrollment-state { min-height: 1.6rem; max-width: 100%; color: #334155; font-size: 0.98rem; font-weight: 750; line-height: 1.35; text-align: center; overflow-wrap: anywhere; }
+.face-enrollment-state-adjusting { color: #7a4d00; }
+.face-enrollment-state-captured { color: #11643e; }
+.face-enrollment-state-error { color: #a61b1b; }
+.face-enrollment-segments { display: grid; grid-template-columns: repeat(var(--enrollment-segment-count, 3), minmax(24px, 1fr)); gap: 0.38rem; width: min(100%, 280px); }
+.face-enrollment-segments span { height: 8px; border-radius: 99px; background: #d6dde5; transition: background-color 160ms ease; }
+.face-enrollment-segments .is-active { background: #bd7a09; }
+.face-enrollment-segments .is-complete { background: #16794b; }
+.face-enrollment-segments .is-error { background: #b42318; }
+.face-enrollment-progress-copy { color: var(--navy-text-muted); font-size: 0.78rem; font-weight: 650; }
+.face-enrollment-camera-test { min-height: 44px; padding: 0.4rem 0.65rem; color: #174a78; background: transparent; border: 0; border-radius: 7px; font-size: 0.78rem; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.face-enrollment-camera-test:hover:not(:disabled) { background: #eef4fa; }
+.face-enrollment-camera-test:disabled { color: #758396; cursor: not-allowed; }
+.face-enrollment-info-column { display: grid; align-content: center; gap: 0.8rem; min-width: 0; }
+.face-enrollment-status-row { display: grid; grid-template-columns: 1.4fr 0.75fr 1fr 0.55fr; gap: 0.45rem; padding: 0.65rem; background: #f3f6f9; border: 1px solid #d8e0e8; border-radius: 10px; }
+.face-enrollment-status-cell { display: grid; align-content: start; gap: 0.15rem; min-width: 0; }
+.face-enrollment-status-cell span { color: #536477; font-size: 0.68rem; font-weight: 750; letter-spacing: 0.035em; text-transform: uppercase; }
+.face-enrollment-status-cell strong { color: #18324d; font-size: 0.83rem; line-height: 1.25; overflow-wrap: anywhere; }
+.face-enrollment-status-cell small { color: #536477; font-size: 0.72rem; overflow-wrap: anywhere; }
+.face-enrollment-status-cell .status-good { color: #11643e; }
+.face-enrollment-status-cell .status-waiting { color: #7a4d00; }
+.face-enrollment-inline-notice, .face-enrollment-readiness, .face-enrollment-error, .face-enrollment-success { padding: 0.65rem 0.75rem; border-radius: 9px; font-size: 0.81rem; line-height: 1.45; }
+.face-enrollment-inline-notice { color: #664500; background: #fff7df; border: 1px solid #e7d49b; }
+.face-enrollment-readiness { color: #5a4a25; background: #fff9e9; border: 1px solid #ead9a9; }
+.face-enrollment-readiness.is-ready { color: #145b39; background: #edf8f1; border-color: #badcc8; }
+.face-enrollment-steps { display: grid; gap: 0.48rem; margin: 0; padding: 0; list-style: none; }
+.face-enrollment-steps li { display: flex; align-items: center; gap: 0.65rem; min-height: 42px; color: #58677a; }
+.face-enrollment-steps li > span { display: grid; place-items: center; flex: 0 0 auto; width: 30px; height: 30px; border: 1px solid #c7d0d9; border-radius: 50%; color: #536477; font-size: 0.78rem; font-weight: 800; }
+.face-enrollment-steps li.is-current > span { color: #664500; background: #fff5d7; border-color: #c89425; }
+.face-enrollment-steps li.is-complete > span { color: #fff; background: #16794b; border-color: #16794b; }
+.face-enrollment-steps li div { display: grid; gap: 0.05rem; }
+.face-enrollment-steps li strong { color: #22364a; font-size: 0.83rem; }
+.face-enrollment-steps li small { color: #5a6a7c; font-size: 0.75rem; line-height: 1.3; }
+.face-enrollment-details { color: #536477; font-size: 0.77rem; }
+.face-enrollment-details summary { display: flex; align-items: center; gap: 0.35rem; min-height: 40px; color: #43566a; font-weight: 700; cursor: pointer; }
+.face-enrollment-details summary span { color: #65768a; font-weight: 500; }
+.face-enrollment-details p { margin: 0.25rem 0 0; padding: 0.55rem 0.65rem; background: #f5f7f9; border-radius: 8px; line-height: 1.45; }
+.face-enrollment-error { color: #8e1b13; background: #fff0ee; border: 1px solid #efc0bc; }
+.face-enrollment-success { color: #145b39; background: #edf8f1; border: 1px solid #badcc8; }
+.face-enrollment-footer { position: sticky; bottom: 0; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1rem; flex: 0 0 auto; min-height: 78px; padding: 0.7rem clamp(1rem, 3vw, 1.5rem); background: var(--color-background); border-top: 1px solid var(--color-border); box-shadow: 0 -5px 16px rgba(17, 35, 54, 0.06); }
+.face-enrollment-action-help { color: #5a6878; font-size: 0.76rem; line-height: 1.35; }
+.face-enrollment-footer-actions { display: flex; align-items: center; gap: 0.55rem; }
+.face-enrollment-primary, .face-enrollment-dismiss { display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; min-width: 132px; min-height: 44px; padding: 0.55rem 0.9rem; border-radius: 9px; font-size: 0.85rem; font-weight: 750; }
+.face-enrollment-primary:disabled { color: #68778a; background: #e3e8ee; border-color: #cbd3dc; cursor: not-allowed; }
+.face-enrollment-dismiss { min-width: 86px; color: #18324d; background: #fff; border: 1px solid #bbc7d2; cursor: pointer; }
+.face-enrollment-dismiss:hover { background: #f2f5f8; }
+.face-enrollment-primary:focus-visible, .face-enrollment-dismiss:focus-visible, .face-enrollment-close:focus-visible, .face-enrollment-camera-test:focus-visible, .face-enrollment-details summary:focus-visible { outline: 3px solid #297bb5; outline-offset: 2px; }
+@media (max-width: 768px) {
+  .face-enrollment-dialog { width: min(100%, 560px); }
+  .face-enrollment-layout { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0.75rem; }
+  .face-enrollment-camera-column { gap: 0.35rem; }
+  .face-enrollment-camera-ring { width: min(300px, 36vh, 76vw); }
+  .face-enrollment-info-column { gap: 0.6rem; }
+  .face-enrollment-status-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .face-enrollment-person-cell { grid-column: 1 / -1; }
+  .face-enrollment-footer { grid-template-columns: 1fr; gap: 0.3rem; min-height: 104px; padding: 0.5rem 0.75rem; }
+  .face-enrollment-action-help { min-height: 1.1rem; }
+  .face-enrollment-footer-actions { display: grid; grid-template-columns: 1fr auto; }
+  .face-enrollment-primary { min-width: 0; }
+}
+@media (max-width: 460px) {
+  .face-enrollment-backdrop { padding: 0.4rem; }
+  .face-enrollment-dialog { width: 100%; min-width: 0; max-width: 100%; border-radius: 12px; }
+  .face-enrollment-header { min-height: 64px; padding: 0.55rem 0.75rem; }
+  .face-enrollment-icon { width: 36px; height: 36px; border-radius: 10px; }
+  .face-enrollment-content { padding: 0.65rem; }
+  .face-enrollment-camera-ring { width: min(280px, 33vh, 72vw); }
+  .face-enrollment-status-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .face-enrollment-person-cell { grid-column: 1 / -1; }
+  .face-enrollment-footer { min-height: 100px; padding: 0.45rem 0.65rem; }
+  .face-enrollment-dismiss { min-width: 74px; }
 }
 
 td {

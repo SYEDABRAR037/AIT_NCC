@@ -33,10 +33,26 @@ test('face enrollment camera and submission require an explicit local volunteer 
   assert.match(enrollment, /setSamples\(\(previous\) => \[\.\.\.previous, frame\]\)/);
   assert.match(enrollment, /attendance\/biometrics\/enroll/);
   assert.match(enrollment, /streamRef\.current\?\.getTracks\(\)\.forEach\(\(track\) => track\.stop\(\)\)/);
-  assert.match(enrollment, /This cadet must grant consent from their own account/);
-  assert.match(enrollment, /Local development and consenting volunteer testing only/);
+  assert.match(enrollment, /const close = useCallback\(\(\) => \{ setCaptureStarted\(false\); stopCamera\(\)/);
+  assert.match(enrollment, /cadet must grant consent from their own account/);
+  assert.match(enrollment, /Local development and volunteer testing only/);
   assert.match(enrollment, /Manual attendance remains available/);
   assert.doesNotMatch(enrollment, /faceapi|loadFromUri|detectAllFaces/);
+});
+
+test('enrollment dialog fits the viewport and keeps controls, progress, and keyboard access visible', () => {
+  assert.match(enrollment, /face-enrollment-layout/);
+  assert.match(enrollment, /face-enrollment-status-row/);
+  assert.match(enrollment, /face-enrollment-segments/);
+  assert.match(enrollment, /aria-live="polite" aria-atomic="true"/);
+  assert.match(enrollment, /event\.key === 'Escape'/);
+  assert.match(enrollment, /querySelectorAll<HTMLElement>/);
+  assert.match(enrollment, /Test camera \(preview only\)/);
+  assert.match(styles, /\.face-enrollment-dialog\s*\{[^}]*max-height:\s*92vh/s);
+  assert.match(styles, /\.face-enrollment-header\s*\{[^}]*position:\s*sticky/s);
+  assert.match(styles, /\.face-enrollment-footer\s*\{[^}]*position:\s*sticky/s);
+  assert.match(styles, /@media \(max-width: 768px\)\s*\{\s*\.face-enrollment-dialog[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(styles, /\.face-enrollment-primary[\s\S]*?min-height:\s*44px/);
 });
 
 test('cadet profile offers own enrollment only after consent and local readiness, and reports enrollment date', () => {
@@ -65,7 +81,7 @@ test('real scanner sends configured temporary frames only in explicit local mode
 test('disabled production enrollment state stays clear and does not promise recognition', () => {
   assert.match(enrollment, /Biometric Enrollment Unavailable/);
   assert.match(enrollment, /!localVolunteerUiEnabled/);
-  assert.match(enrollment, /Camera capture is disabled because the frontend local-volunteer flag is off/);
+  assert.match(enrollment, /Local camera capture is disabled in this build/);
   assert.match(enrollment, /The backend cannot reach the local face service/);
   assert.match(enrollment, /localServiceReady = statusData\?\.localReadiness\?\.reason === 'READY'/);
 });
