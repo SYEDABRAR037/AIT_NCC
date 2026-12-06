@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.active_liveness import active_challenges
 from app.gallery import galleries
-from app.main import app
+from app.main import active_liveness_mode, app
 from app.schemas import GalleryTemplate
 
 
@@ -20,6 +20,16 @@ LIVE_RESULT = {
 
 
 class ActiveLivenessApiTests(unittest.TestCase):
+    def test_active_liveness_defaults_off_but_modes_remain_configurable(self):
+        with patch.dict(os.environ, {"FACE_SERVICE_MODE": "local-volunteer"}, clear=True):
+            self.assertEqual(active_liveness_mode(), "off")
+        with patch.dict(os.environ, {"FACE_SERVICE_MODE": "local-volunteer", "ACTIVE_LIVENESS": "blink"}, clear=True):
+            self.assertEqual(active_liveness_mode(), "blink")
+        with patch.dict(os.environ, {"FACE_SERVICE_MODE": "local-volunteer", "ACTIVE_LIVENESS": "random"}, clear=True):
+            self.assertEqual(active_liveness_mode(), "random")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(active_liveness_mode(), "blink")
+
     def setUp(self):
         self.client = TestClient(app)
         self.session = "SYNTH-SESSION-ACTIVE"

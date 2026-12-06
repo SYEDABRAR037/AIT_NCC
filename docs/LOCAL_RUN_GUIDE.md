@@ -454,13 +454,16 @@ verdicts, scores, face dimensions, blur, round-trip duration, and vote state;
 they never contain images, embeddings, cadet names, or IDs. The `.local` folder
 is gitignored. Do not enable diagnostics on hosted environments.
 
-The scanner captures majority-vote frames 100 ms apart and polls for the next
-scan every 250 ms. It prompts the active liveness challenge after the server
-detects a centered face. The default `ACTIVE_LIVENESS=blink` requires a blink
-within two seconds after that prompt; `random` picks blink or a slight left/right
-turn; `off` disables only the active challenge and still requires the existing
-passive PAD. Keep `blink` for normal local volunteer checks. Set this value in
-the ignored backend and face-service local env files and restart both services.
+The scanner captures majority-vote frames 80 ms apart and polls for the next
+scan every 200 ms. It prompts the active liveness challenge after the server
+detects a centered face. The local default is `ACTIVE_LIVENESS=off`; mandatory
+passive PAD still runs. Set `ACTIVE_LIVENESS=blink` to add a blink challenge,
+or `random` to pick blink or a slight left/right turn. The confirmation remains
+visible for two seconds. Frame cadence is tuned to keep the three-frame capture
+window short; total recognition time depends on the local hardware and service
+latency, so use the scanner diagnostics for real-device measurement. Set the
+active mode in ignored backend and face-service local env files and restart both
+services.
 The face-service must have the checksum-verified `face_landmarker.task` and
 MediaPipe runtime or it fails closed. Face Landmarker is used only server-side;
 browser-reported blink results are never trusted.

@@ -22,7 +22,7 @@ import './CircularFaceScanner.css';
 import { stopMediaStreamTracks } from '../../utils/stopMediaStreamTracks.mjs';
 import { isLocalScannerReady, isLocalVolunteerUiEnabled, isLoopbackHost, localReadinessMessage } from '../../utils/localBiometricReadiness.mjs';
 import { useAuth } from '../../context/AuthContext';
-import { SCAN_FRAME_GAP_MS, SCAN_POLL_INTERVAL_MS } from '../../utils/scanCaptureTiming.mjs';
+import { appendLatestDiagnostics, LOCAL_DIAGNOSTIC_ROW_LIMIT, SCAN_FRAME_GAP_MS, SCAN_POLL_INTERVAL_MS, SUCCESS_CONFIRMATION_MS } from '../../utils/scanCaptureTiming.mjs';
 import { activeLivenessFailureMessage, activeLivenessPrompt, attendanceConfirmation, scannerFailureTitle } from '../../utils/activeLivenessUi.mjs';
 
 export type ScannerUiState =
@@ -192,6 +192,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [localGalleryReason, setLocalGalleryReason] = useState('');
   const [localGalleryBlockedCadets, setLocalGalleryBlockedCadets] = useState<Array<{ fullName: string; regimentalNumber: string; reason: string }>>([]);
   const [localDiagnostics, setLocalDiagnostics] = useState<LocalFrameDiagnostic[]>([]);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [activeChallengePrompt, setActiveChallengePrompt] = useState('');
   const scanInFlightRef = useRef(false);
 
@@ -209,7 +210,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const appendLocalFrameDiagnostic = (diagnostics: any, fallbackVerdict: string, roundTripMs: number, fallbackBlinkState: string) => {
     if (!showLocalDiagnostics) return;
     const row: LocalFrameDiagnostic = normalizeLocalFrameDiagnostic(diagnostics, fallbackVerdict, roundTripMs, fallbackBlinkState);
-    setLocalDiagnostics((previous) => [...previous.slice(-39), row]);
+    setLocalDiagnostics((previous) => appendLatestDiagnostics(previous, row, LOCAL_DIAGNOSTIC_ROW_LIMIT));
   };
   const configuredFrames = Number(import.meta.env.VITE_SCAN_CONFIRM_FRAMES || '3');
   const scanFrameCount = Number.isInteger(configuredFrames) && configuredFrames >= 3 && configuredFrames <= 9 && configuredFrames % 2 === 1 ? configuredFrames : 3;
@@ -379,7 +380,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     resetTimerRef.current = window.setTimeout(() => {
       setScannerState('READY_TO_SCAN');
       setActiveChallengePrompt('');
-    }, 2400);
+    }, SUCCESS_CONFIRMATION_MS);
   }, []);
 
   const handlePauseToggle = async () => {
@@ -580,6 +581,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
         if (showLocalDiagnostics && Array.isArray(data?.diagnostics)) {
           for (const diagnostic of data.diagnostics) appendLocalFrameDiagnostic(diagnostic, diagnostic?.verdict || data?.code || 'SCAN_FRAME', diagnostic?.roundTripMs || 0, activeChallengeId ? 'CHALLENGE_PASSED' : 'NOT_REQUIRED');
         }
+        let confirmationResetScheduled = false;
         if (response.ok && data?.success && data?.record?.cadet) {
           const cadet = data.record.cadet;
           const now = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -587,6 +589,8 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           setRecentScans((previous) => [{ id: cadet.regimentalNumber, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: now, method: 'FACE' }, ...previous.slice(0, 5)]);
           setManualFeedback(`${cadet.fullName} — ${cadet.regimentalNumber} — Marked Present`);
           setScannerState('SUCCESS');
+          scheduleAutoReady();
+          confirmationResetScheduled = true;
           if (soundEnabled) playSubtleSuccessTone();
           await refreshLiveData(); onSessionUpdated();
         } else if (data?.code === 'ALREADY_MARKED' || data?.duplicate) {
@@ -608,7 +612,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           setScanFailureTitle(scannerFailureTitle(data?.code || 'NO_MATCH'));
           setManualFeedback(data?.message || 'No confident identity match. Use manual attendance if needed.'); setScannerState('UNKNOWN_FACE');
         }
-        scheduleAutoReady();
+        if (!confirmationResetScheduled) scheduleAutoReady();
       } catch (error: any) {
         if (!frameDiagnosticRecorded) appendLocalFrameDiagnostic(error?.diagnostics, error?.code || 'SCAN_REQUEST_FAILED', 0, error?.code || 'CHALLENGE_FAILED');
         setScanFailureTitle(scannerFailureTitle(error?.code || 'SCAN_REQUEST_FAILED'));
@@ -655,7 +659,10 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <div className="circular-scanner-header-actions">
+            <button type="button" onClick={() => { stopCameraStream(); setManualDrawerOpen(true); }} className="btn-secondary btn-sm circular-scanner-manual-action">
+              <ClipboardCheck size={14} /> Switch to Manual
+            </button>
             <button type="button" onClick={() => void openFullscreen()} className="btn-secondary btn-sm" aria-label="Enter full-screen scanner mode">Full screen</button>
             <button
               type="button"
@@ -691,6 +698,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               onClick={() => { stopCameraStream(); onClose(); }}
               style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '0.3rem' }}
               aria-label="Close scanner"
+              title="Close scanner"
             >
               <X size={20} />
             </button>
@@ -701,7 +709,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           <div role="alertdialog" aria-modal="true" aria-labelledby="end-attendance-title" className="scanner-confirm-backdrop">
             <div className="scanner-confirm-card">
               <h3 id="end-attendance-title">End this attendance session?</h3>
-              <p>The server will close the session and finalize its report. The camera will stop after the server confirms closure.</p>
+              <p>The camera will stop immediately. The server will close the session and finalize its report.</p>
               <div className="scanner-confirm-actions">
                 <button type="button" className="btn-secondary" onClick={() => setConfirmEnd(false)} disabled={busyAction}>Continue attendance</button>
                 <button type="button" className="btn-primary" onClick={() => { setConfirmEnd(false); void handleEndSession(); }} disabled={busyAction}>{busyAction ? 'Closing…' : 'Confirm end attendance'}</button>
@@ -808,25 +816,26 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             </div>
 
             {showLocalDiagnostics && (
-              <section aria-label="Local scan diagnostics" style={{ width: 'min(100%, 760px)', margin: '0.75rem auto', padding: '0.75rem', background: '#101722', color: '#cbd5e1', border: '1px solid #334155', borderRadius: 8, fontSize: '0.75rem' }}>
-                <strong>Local diagnostics only · no frames or embeddings shown</strong>
-                <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', marginTop: 8, borderCollapse: 'collapse' }}>
-                  <thead><tr>{['Frame', 'Verdict', 'Detect', 'Face px', 'Blur', 'Live', 'Match', 'Margin', 'Round trip', 'Face seen → present', 'Confirm', 'Blink'].map((label) => <th key={label} scope="col" style={{ textAlign: 'left', padding: 4 }}>{label}</th>)}</tr></thead>
-                  <tbody>{localDiagnostics.map((row, index) => <tr key={`${index}-${row.verdict}`}>
-                    <td style={{ padding: 4 }}>{index + 1}</td><td style={{ padding: 4 }}>{row.verdict}</td>
-                    <td style={{ padding: 4 }}>{row.detectionScore?.toFixed(3) ?? '—'}</td>
-                    <td style={{ padding: 4 }}>{row.faceWidthPx ?? '—'}×{row.faceHeightPx ?? '—'}</td>
-                    <td style={{ padding: 4 }}>{row.blur?.toFixed(1) ?? '—'}</td><td style={{ padding: 4 }}>{row.livenessScore?.toFixed(3) ?? '—'}</td>
-                    <td style={{ padding: 4 }}>{row.bestMatchScore?.toFixed(3) ?? '—'}</td><td style={{ padding: 4 }}>{row.margin?.toFixed(3) ?? '—'}</td>
-                    <td style={{ padding: 4 }}>{row.roundTripMs} ms</td><td style={{ padding: 4 }}>{row.faceToPresentMs == null ? '—' : `${row.faceToPresentMs} ms`}</td><td style={{ padding: 4 }}>{row.confirmationState}</td><td style={{ padding: 4 }}>{row.blinkState}</td>
-                  </tr>)}</tbody>
-                </table></div>
+              <section className="scanner-diagnostics" aria-label="Local scan diagnostics">
+                <button type="button" className="scanner-diagnostics-toggle" aria-expanded={diagnosticsOpen} onClick={() => setDiagnosticsOpen((open) => !open)}>
+                  <span>Diagnostics</span><span>{diagnosticsOpen ? 'Hide' : `Show latest ${localDiagnostics.length}/${LOCAL_DIAGNOSTIC_ROW_LIMIT}`}</span>
+                </button>
+                {diagnosticsOpen && <div className="scanner-diagnostics-box" role="region" aria-label="Latest scan frame diagnostics">
+                  <strong>Local diagnostics only · no frames or embeddings shown</strong>
+                  <div className="scanner-diagnostics-table-wrap"><table style={{ width: '100%', marginTop: 8, borderCollapse: 'collapse' }}>
+                    <thead><tr>{['Frame', 'Verdict', 'Detect', 'Face px', 'Blur', 'Live', 'Match', 'Margin', 'Round trip', 'Face seen → present', 'Confirm', 'Blink'].map((label) => <th key={label} scope="col" style={{ textAlign: 'left', padding: 4 }}>{label}</th>)}</tr></thead>
+                    <tbody>{localDiagnostics.map((row, index) => <tr key={`${index}-${row.verdict}`}>
+                      <td style={{ padding: 4 }}>{index + 1}</td><td style={{ padding: 4 }}>{row.verdict}</td>
+                      <td style={{ padding: 4 }}>{row.detectionScore?.toFixed(3) ?? '—'}</td>
+                      <td style={{ padding: 4 }}>{row.faceWidthPx ?? '—'}×{row.faceHeightPx ?? '—'}</td>
+                      <td style={{ padding: 4 }}>{row.blur?.toFixed(1) ?? '—'}</td><td style={{ padding: 4 }}>{row.livenessScore?.toFixed(3) ?? '—'}</td>
+                      <td style={{ padding: 4 }}>{row.bestMatchScore?.toFixed(3) ?? '—'}</td><td style={{ padding: 4 }}>{row.margin?.toFixed(3) ?? '—'}</td>
+                      <td style={{ padding: 4 }}>{row.roundTripMs} ms</td><td style={{ padding: 4 }}>{row.faceToPresentMs == null ? '—' : `${row.faceToPresentMs} ms`}</td><td style={{ padding: 4 }}>{row.confirmationState}</td><td style={{ padding: 4 }}>{row.blinkState}</td>
+                    </tr>)}</tbody>
+                  </table></div>
+                </div>}
               </section>
             )}
-
-            <button type="button" className="btn-secondary btn-sm" onClick={() => { stopCameraStream(); setManualDrawerOpen(true); }}>
-              <ClipboardCheck size={14} /> Switch to Manual
-            </button>
 
             {cameras.length > 1 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>

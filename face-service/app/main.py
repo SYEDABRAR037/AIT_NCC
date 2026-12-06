@@ -17,7 +17,10 @@ MAX_FRAME_BYTES = 2 * 1024 * 1024
 
 
 def active_liveness_mode() -> str:
-    mode = os.getenv("ACTIVE_LIVENESS", "blink").strip().lower()
+    # Local volunteer scans default to passive PAD only; active challenges can
+    # be opted in. Outside local mode, retain blink as the fail-closed default.
+    default_mode = "off" if local_volunteer_mode() else "blink"
+    mode = os.getenv("ACTIVE_LIVENESS", default_mode).strip().lower()
     if mode not in {"blink", "random", "off"}:
         raise HTTPException(status_code=503, detail={"code": "ACTIVE_LIVENESS_CONFIG_INVALID"})
     return mode
