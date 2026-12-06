@@ -108,6 +108,8 @@ const SCANNER_COPY: Record<ScannerUiState, { heading: string; detail: string; ri
   },
 };
 
+const SUCCESS_CONFIRMATION_MS = 2000;
+
 function playSubtleSuccessTone(): void {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -150,6 +152,8 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [manualDrawerOpen, setManualDrawerOpen] = useState<boolean>(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState<boolean>(false);
+  const [cameraRestartRequired, setCameraRestartRequired] = useState<boolean>(false);
   const [roster, setRoster] = useState<RosterCadet[]>([]);
   const [rosterSearch, setRosterSearch] = useState<string>('');
   const [stats, setStats] = useState({
@@ -175,6 +179,19 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const localVolunteerMode = import.meta.env.DEV
     && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'
     && isLocalDevHost;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    const rootWasLocked = root.classList.contains('scanner-page-lock');
+    const bodyWasLocked = body.classList.contains('scanner-page-lock');
+    root.classList.add('scanner-page-lock');
+    body.classList.add('scanner-page-lock');
+    return () => {
+      if (!rootWasLocked) root.classList.remove('scanner-page-lock');
+      if (!bodyWasLocked) body.classList.remove('scanner-page-lock');
+    };
+  }, []);
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -226,6 +243,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
       });
       streamRef.current = stream;
       setCameraStream(stream);
+      setCameraRestartRequired(false);
       const devices = await navigator.mediaDevices.enumerateDevices();
       setCameras(devices.filter((d) => d.kind === 'videoinput'));
       setCameraError(null);
@@ -302,7 +320,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
     resetTimerRef.current = window.setTimeout(() => {
       setScannerState('READY_TO_SCAN');
-    }, 2400);
+    }, SUCCESS_CONFIRMATION_MS);
   }, []);
 
   const handlePauseToggle = async () => {
@@ -333,6 +351,8 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
 
   const handleEndSession = async () => {
     if (busyAction) return;
+    if (!window.confirm('End this attendance session? The camera will stop and the final report will open.')) return;
+    const cameraWasLive = Boolean(streamRef.current);
     setBusyAction(true);
     setManualFeedback('');
     try {
@@ -345,12 +365,21 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
         onOpenReport?.(session.id);
       } else {
         setManualFeedback(res.data?.message || `Attendance could not be ended (HTTP ${res.status}). Check the connection and retry.`);
+        setCameraRestartRequired(cameraWasLive);
       }
     } catch (error) {
       setManualFeedback(error instanceof Error ? `Attendance could not be ended: ${error.message}` : 'Attendance could not be ended. Check the connection and retry.');
+      setCameraRestartRequired(cameraWasLive);
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const handleRestartCamera = async () => {
+    setCameraRestartRequired(false);
+    setManualFeedback('');
+    await startCameraIfPermitted(providerCleared || (localVolunteerMode && localModelReady), selectedDeviceId || undefined);
+    if (!streamRef.current) setCameraRestartRequired(true);
   };
 
   const handleManualMark = async (cadet: RosterCadet) => {
@@ -499,7 +528,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <div className="circular-scanner-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
             <button
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}
@@ -518,6 +547,13 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             >
               {sessionStatus === 'PAUSED' ? <Play size={14} /> : <Pause size={14} />}
               <span>{sessionStatus === 'PAUSED' ? 'Resume' : 'Pause'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { stopCameraStream(); setManualDrawerOpen(true); }}
+              className="btn-secondary btn-sm circular-scanner-manual-action"
+            >
+              <ClipboardCheck size={14} /> Switch to Manual
             </button>
             <button
               type="button"
@@ -592,7 +628,11 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                         : '#f8fafc',
                 }}
               >
-                {copy.heading}
+                {scannerState === 'SUCCESS' && lastMatched?.verificationStatus === 'DEMO_SIMULATION_ONLY'
+                  ? 'Simulation preview — no attendance recorded'
+                  : scannerState === 'SUCCESS' && lastMatched
+                    ? `${lastMatched.regimentalNumber} — ${lastMatched.fullName} — Marked Present`
+                    : copy.heading}
               </div>
               <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: '#94a3b8' }}>
                 {localVolunteerMode ? 'Local volunteer only: server-side PAD and a 2-of-3 frame identity vote. Production biometric attendance remains disabled.' : copy.detail}
@@ -609,9 +649,11 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               <span className="circular-quality-pill">Session: {sessionStatus}</span>
             </div>
 
-            <button type="button" className="btn-secondary btn-sm" onClick={() => { stopCameraStream(); setManualDrawerOpen(true); }}>
-              <ClipboardCheck size={14} /> Switch to Manual
-            </button>
+            {cameraRestartRequired && (
+              <button type="button" className="btn-primary btn-sm" onClick={() => void handleRestartCamera()}>
+                <RefreshCw size={14} /> Restart camera
+              </button>
+            )}
 
             {cameras.length > 1 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
@@ -655,6 +697,28 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               </div>
             )}
 
+            <section className="scanner-diagnostics" aria-label="Scanner diagnostics">
+              <button
+                type="button"
+                className="scanner-diagnostics-toggle"
+                aria-expanded={diagnosticsOpen}
+                aria-controls="scanner-diagnostics-details"
+                onClick={() => setDiagnosticsOpen((open) => !open)}
+              >
+                <span>Diagnostics</span><span>{diagnosticsOpen ? 'Hide' : 'Show'}</span>
+              </button>
+              {diagnosticsOpen && (
+                <div id="scanner-diagnostics-details" className="scanner-diagnostics-box" role="region" aria-label="Scanner status details">
+                  <dl className="scanner-diagnostics-list">
+                    <div><dt>Camera</dt><dd>{cameraStream ? 'Live' : cameraError || 'Not started'}</dd></div>
+                    <div><dt>Session</dt><dd>{sessionStatus}</dd></div>
+                    <div><dt>Scanner state</dt><dd>{scannerState}</dd></div>
+                    <div><dt>Eligible roster loaded</dt><dd>{roster.length}</dd></div>
+                  </dl>
+                </div>
+              )}
+            </section>
+
             {isLocalDevHost && (
               <div style={{ borderTop: '1px solid #1e293b', paddingTop: '0.75rem', width: '100%', textAlign: 'center' }}>
                 <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginBottom: '0.45rem' }}>
@@ -692,7 +756,11 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             {lastMatched && (
               <div className="circular-panel-card" style={{ borderColor: '#166534', background: '#0e1b16' }}>
                 <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4ade80' }}>LATEST CONFIRMATION</div>
-                <div style={{ fontSize: '1rem', fontWeight: 700, marginTop: '0.2rem' }}>{lastMatched.fullName}</div>
+                <div style={{ fontSize: '1rem', fontWeight: 700, marginTop: '0.2rem' }}>
+                  {lastMatched.verificationStatus === 'DEMO_SIMULATION_ONLY'
+                    ? 'Simulation preview — no attendance recorded'
+                    : `${lastMatched.regimentalNumber} — ${lastMatched.fullName} — Marked Present`}
+                </div>
                 <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
                   {lastMatched.regimentalNumber} · {lastMatched.platoonName}
                 </div>
@@ -794,7 +862,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                 </div>
                 {recentScans.map((entry) => (
                   <div key={`${entry.id}-${entry.time}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', padding: '0.25rem 0', borderBottom: '1px solid #1e293b' }}>
-                    <span>{entry.fullName} ({entry.regimentalNumber})</span>
+                    <span>{entry.regimentalNumber} — {entry.fullName} — Marked Present</span>
                     <span style={{ color: '#86efac' }}>{entry.time} · {entry.method}</span>
                   </div>
                 ))}
