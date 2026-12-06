@@ -27,6 +27,7 @@ class VerdictResponse(StrictModel):
     verdict: Literal[
         "MATCH", "NO_MATCH", "NO_FACE", "MULTIPLE_FACES", "LOW_QUALITY",
         "SPOOF_SUSPECTED", "LIVENESS_FAILED", "GALLERY_EMPTY", "SERVICE_UNAVAILABLE", "MODEL_UNAVAILABLE",
+        "FACE_TOO_DARK", "FACE_TOO_FAR", "FACE_BLURRY", "FACE_TOO_BRIGHT",
     ]
     message: str
     matched_subject: Optional[str] = None
@@ -35,3 +36,12 @@ class VerdictResponse(StrictModel):
     embedding: Optional[list[float]] = None
     quality_score: Optional[float] = None
     liveness_score: Optional[float] = None
+    detection_score: Optional[float] = None
+    face_width_px: Optional[int] = None
+    face_height_px: Optional[int] = None
+    blur_metric: Optional[float] = None
+    mean_brightness: Optional[float] = None
+    face_area_ratio: Optional[float] = None
+    pose: Optional[Literal["FRONT", "LEFT", "RIGHT", "UP", "DOWN"]] = None
+    pose_yaw: Optional[float] = None
+    pose_pitch: Optional[float] = None

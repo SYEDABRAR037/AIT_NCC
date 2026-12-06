@@ -1,6 +1,7 @@
 import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertLocalMailSinkPolicy } from './localMailSinkPolicy';
 
 export interface RuntimeConfig {
   port: number;
@@ -117,6 +118,7 @@ export function validateSupabaseDatabaseUrlForPgAdapter(
 
 /** Validate required runtime settings without logging their values. */
 export function validateRuntimeConfig(env: Readonly<Record<string, string | undefined>>): RuntimeConfig {
+  assertLocalMailSinkPolicy(env);
   const jwtSecret = env.JWT_SECRET || '';
   const isPlaceholderSecret = /[<>]|placeholder|replace[_ -]?|generate[_ -]?|set[_ -]?me|your[_ -]/i.test(jwtSecret);
   if (jwtSecret.length < 32 || isPlaceholderSecret) {
