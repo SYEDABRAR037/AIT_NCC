@@ -32,6 +32,7 @@ import {
   heartbeatAttendanceScanner,
   pauseAttendanceScanner,
   releaseAttendanceScannerLease,
+  refreshAttendanceScannerGallery,
   recoverSessionNotifications,
   resumeAttendanceScanner,
   startAttendanceScanner,
@@ -90,6 +91,12 @@ router.post(
   '/sessions/:sessionId/start',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   startAttendanceScanner
+);
+
+router.post(
+  '/sessions/:sessionId/gallery/refresh',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  refreshAttendanceScannerGallery,
 );
 
 router.post(

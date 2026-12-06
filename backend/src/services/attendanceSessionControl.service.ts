@@ -77,7 +77,9 @@ export function isOperatorLockHeldByOther(params: {
   const { activeOperatorId, operatorLockExpiresAt, callerUserId } = params;
   const now = params.now ?? new Date();
   if (!activeOperatorId || activeOperatorId === callerUserId) return false;
-  if (!operatorLockExpiresAt) return true;
+  // A lock without an expiry is an abandoned legacy lease and must not block
+  // an otherwise authorized operator from taking control.
+  if (!operatorLockExpiresAt) return false;
   return operatorLockExpiresAt.getTime() > now.getTime();
 }
 

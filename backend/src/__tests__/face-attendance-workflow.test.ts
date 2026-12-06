@@ -385,6 +385,7 @@ async function runTests(): Promise<void> {
       if (where.id !== undefined && row.id !== where.id) return false;
       if (where.activeOperatorId !== undefined && row.activeOperatorId !== where.activeOperatorId) return false;
       if (where.operatorLeaseToken !== undefined && row.operatorLeaseToken !== where.operatorLeaseToken) return false;
+      if (Object.hasOwn(where, 'operatorLockExpiresAt') && where.operatorLockExpiresAt === null && row.operatorLockExpiresAt !== null) return false;
       if (where.status !== undefined) {
         if (typeof where.status === 'string' && row.status !== where.status) return false;
         if (typeof where.status === 'object' && where.status?.not !== undefined && row.status === where.status.not) return false;

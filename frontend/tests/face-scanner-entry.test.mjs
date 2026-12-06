@@ -49,7 +49,10 @@ test('manual modal exposes the scanner only after local readiness, and preserves
 });
 
 test('scanner reports empty gallery, held lease and loaded session template count', () => {
-  assert.match(scanner, /no enrolled faces in session/);
+  assert.match(scanner, /gallery\/refresh/);
+  assert.match(scanner, /localGalleryBlockedCadets\.map/);
+  assert.match(scanner, /no active face templates are loaded/i);
+  assert.match(scanner, /out-of-scope cadets are hidden/i);
   assert.match(scanner, /lock held by \$\{lockHolder\?\.fullName/);
   assert.match(scanner, /Session gallery: \{localGalleryTemplateCount\} enrolled template/);
   assert.match(scanner, /templateCount\) \|\| 0/);

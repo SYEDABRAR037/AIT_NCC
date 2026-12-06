@@ -188,6 +188,8 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [localModelReady, setLocalModelReady] = useState(false);
   const [localGalleryTemplateCount, setLocalGalleryTemplateCount] = useState(0);
   const [localGalleryState, setLocalGalleryState] = useState<'unknown' | 'empty' | 'loaded'>('unknown');
+  const [localGalleryReason, setLocalGalleryReason] = useState('');
+  const [localGalleryBlockedCadets, setLocalGalleryBlockedCadets] = useState<Array<{ fullName: string; regimentalNumber: string; reason: string }>>([]);
   const [localDiagnostics, setLocalDiagnostics] = useState<LocalFrameDiagnostic[]>([]);
   const [activeChallengePrompt, setActiveChallengePrompt] = useState('');
   const scanInFlightRef = useRef(false);
@@ -297,11 +299,15 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
         setLockHolder(startRes.data?.activeOperator || null);
         if (startRes.data?.code === 'SESSION_PAUSED') setSessionStatus('PAUSED');
       } else if (startRes.ok && startRes.data?.session?.status) {
+        setLockConflict(null);
+        setLockHolder(null);
         setSessionStatus(startRes.data.session.status);
         scannerAcquired = startRes.data.session.status === 'ACTIVE';
         setLocalModelReady(Boolean(startRes.data?.localVolunteerBiometric?.available));
         setLocalGalleryTemplateCount(Number(startRes.data?.localVolunteerBiometric?.templateCount) || 0);
         setLocalGalleryState(startRes.data?.localVolunteerBiometric?.available ? 'loaded' : 'empty');
+        setLocalGalleryReason(startRes.data?.localVolunteerBiometric?.reason || 'GALLERY_NOT_LOADED');
+        setLocalGalleryBlockedCadets(Array.isArray(startRes.data?.localVolunteerBiometric?.blockedCadets) ? startRes.data.localVolunteerBiometric.blockedCadets : []);
         if (startRes.data?.operatorLock?.leaseToken) {
           setLeaseToken(startRes.data.operatorLock.leaseToken);
         }
@@ -312,7 +318,22 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
       }
 
       await refreshLiveData();
-      const localGalleryAvailable = Boolean(startRes.data?.localVolunteerBiometric?.available);
+      let localGalleryAvailable = Boolean(startRes.data?.localVolunteerBiometric?.available);
+      const acquiredLeaseToken = startRes.data?.operatorLock?.leaseToken;
+      if (scannerAcquired && localVolunteerMode && !localGalleryAvailable && acquiredLeaseToken) {
+        const refreshedGallery = await safeApiFetch(`/api/attendance/sessions/${session.id}/gallery/refresh`, {
+          method: 'POST', body: JSON.stringify({ leaseToken: acquiredLeaseToken }),
+        });
+        if (active && refreshedGallery.ok) {
+          const gallery = refreshedGallery.data?.localVolunteerBiometric;
+          localGalleryAvailable = Boolean(gallery?.available);
+          setLocalModelReady(localGalleryAvailable);
+          setLocalGalleryTemplateCount(Number(gallery?.templateCount) || 0);
+          setLocalGalleryState(localGalleryAvailable ? 'loaded' : 'empty');
+          setLocalGalleryReason(gallery?.reason || 'GALLERY_LOAD_FAILED');
+          setLocalGalleryBlockedCadets(Array.isArray(gallery?.blockedCadets) ? gallery.blockedCadets : []);
+        }
+      }
       if (scannerAcquired && (cleared || (isLocalScannerReady({ localMode: localVolunteerMode, readiness }) && localGalleryAvailable))) {
         await startCameraIfPermitted(true);
       }
@@ -371,6 +392,8 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           setLocalModelReady(Boolean(res.data?.localVolunteerBiometric?.available));
           setLocalGalleryTemplateCount(Number(res.data?.localVolunteerBiometric?.templateCount) || 0);
           setLocalGalleryState(res.data?.localVolunteerBiometric?.available ? 'loaded' : 'empty');
+          setLocalGalleryReason(res.data?.localVolunteerBiometric?.reason || 'GALLERY_NOT_LOADED');
+          setLocalGalleryBlockedCadets(Array.isArray(res.data?.localVolunteerBiometric?.blockedCadets) ? res.data.localVolunteerBiometric.blockedCadets : []);
           if (res.data?.operatorLock?.leaseToken) setLeaseToken(res.data.operatorLock.leaseToken);
           await startCameraIfPermitted(providerCleared || (localVolunteerMode && Boolean(res.data?.localVolunteerBiometric?.available)), selectedDeviceId || undefined);
         }
@@ -706,9 +729,17 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                     )}
                     <div style={{ marginTop: '0.65rem', fontSize: '0.78rem', lineHeight: 1.45 }}>
                       {(providerCleared || (localVolunteerMode && localReadinessReason === 'READY'))
-                        ? cameraError || (localVolunteerMode && localGalleryState === 'empty' ? 'Local face service ready; no enrolled, consented cadet templates are loaded for this session. Open Senior Cadet Panel → My Cadets → Local face enrollment / consent status.' : 'Camera preview standing by')
+                        ? cameraError || (localVolunteerMode && localGalleryState === 'empty' ? (localGalleryBlockedCadets.length
+                          ? localGalleryBlockedCadets.map((cadet) => `${cadet.regimentalNumber} — ${cadet.fullName} ${cadet.reason}.`).join(' ')
+                          : localGalleryReason === 'NO_CADETS_IN_AUTHORIZED_SESSION_SCOPE'
+                            ? 'No eligible cadets are in this session’s platoon and your current assignment scope. Cadets outside that scope are intentionally hidden.'
+                            : localGalleryReason === 'LOCAL_KEYRING_UNAVAILABLE'
+                              ? 'The local encryption keyring is unavailable. Restore the same local keyring used during enrollment, then reopen the scanner.'
+                              : localGalleryReason === 'GALLERY_LOAD_FAILED'
+                                ? 'The local face service could not load the session gallery. Check the service health and retry.'
+                                : 'No active face templates are loaded for cadets in this authorized session roster. Check enrollment and consent status.') : 'Camera preview standing by')
                         : localVolunteerMode
-                          ? `Local biometric unavailable: ${localReadinessReason}${localReadinessReason === 'READY' && !localModelReady ? ' The session gallery has no enrolled, consented cadets in your authorized roster. Enroll a consenting cadet first.' : ''}`
+                          ? `Local biometric unavailable: ${localReadinessReason}${localReadinessReason === 'READY' && !localModelReady ? ' ' + (localGalleryBlockedCadets.length ? localGalleryBlockedCadets.map((cadet) => `${cadet.regimentalNumber} — ${cadet.fullName} ${cadet.reason}.`).join(' ') : localGalleryReason === 'NO_CADETS_IN_AUTHORIZED_SESSION_SCOPE' ? 'No eligible cadets are in this session’s platoon and your current assignment scope; out-of-scope cadets are hidden.' : 'No active face templates are loaded for this authorized session roster.') : ''}`
                           : 'Biometric recognition is disabled because production provider clearance is not enabled. Manual attendance remains available.'}
                     </div>
                   </div>
