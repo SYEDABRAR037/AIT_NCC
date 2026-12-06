@@ -14,7 +14,9 @@ import {
 import {
   computeSessionAttendanceReport,
   DEFAULT_OPERATOR_LOCK_TTL_MS,
+  formatScannerLeaseConflict,
   isPresentAttendanceStatus,
+  mayReleaseScannerLease,
 } from '../services/attendanceSessionControl.service';
 import { nccCalendarDayBounds } from '../services/nccCalendarDate.service';
 import { clearLocalGallery, isLocalBiometricVolunteerEnabled, replaceLocalGallery } from '../services/localFaceService.client';
@@ -119,12 +121,12 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
           return { status: 400 as const, code: 'SESSION_CLOSED', message: 'Cannot start scanner on a CLOSED session.' };
         }
         const holder = latest?.activeOperatorId
-          ? await tx.user.findUnique({ where: { id: latest.activeOperatorId }, select: { fullName: true, role: true } })
+          ? await tx.user.findUnique({ where: { id: latest.activeOperatorId }, select: { id: true, fullName: true, role: true } })
           : null;
         return {
           status: 409 as const,
           code: 'OPERATOR_LOCK_CONFLICT',
-          message: `Scanner is actively controlled by ${holder?.fullName || 'another operator'}.`,
+          message: formatScannerLeaseConflict(holder, latest?.operatorLockExpiresAt),
           activeOperator: holder || { id: latest?.activeOperatorId },
           lockExpiresAt: latest?.operatorLockExpiresAt,
         };
@@ -176,11 +178,56 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
     });
   } catch (error: any) {
     if (error?.code === 'P2034') {
-      res.status(409).json({ success: false, code: 'OPERATOR_LOCK_CONFLICT', message: 'Concurrent scanner lock acquisition conflict. Retry.' });
+      const sessionId = String(req.params.sessionId || '');
+      const scope = req.user ? await getAttendanceSessionAccessScope(req.user.role, req.user.id).catch(() => null) : null;
+      const current = scope ? await prisma.trainingSession.findFirst({ where: { id: sessionId, ...scope.where } , select: { activeOperatorId: true, operatorLockExpiresAt: true, targetPlatoon: true } }).catch(() => null) : null;
+      if (!current || !req.user || !(await drillInstructorMayAccessTarget(req.user.role, req.user.id, current.targetPlatoon).catch(() => false))) {
+        res.status(409).json({ success: false, code: 'OPERATOR_LOCK_CONFLICT', message: 'Scanner state changed during acquisition. Refresh session access and retry.' });
+        return;
+      }
+      const holder = current?.activeOperatorId
+        ? await prisma.user.findUnique({ where: { id: current.activeOperatorId }, select: { id: true, fullName: true, role: true } }).catch(() => null)
+        : null;
+      const expires = current?.operatorLockExpiresAt;
+      res.status(409).json({ success: false, code: 'OPERATOR_LOCK_CONFLICT', message: holder
+        ? formatScannerLeaseConflict(holder, expires)
+        : 'Scanner ownership changed during acquisition; retry to read the current lease.',
+      ...(holder ? { activeOperator: holder } : {}), ...(expires ? { lockExpiresAt: expires } : {}) });
       return;
     }
     console.error('startAttendanceScanner error:', error);
     res.status(500).json({ success: false, message: 'Failed to start attendance scanner.' });
+  }
+};
+
+/** Release only the current lease, and only by its owner or an ANO administrator. */
+export const releaseAttendanceScannerLease = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
+    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) {
+      res.status(403).json({ success: false, code: 'LEASE_RELEASE_FORBIDDEN', message: 'Only the lease owner or ANO/Admin may release scanner control.' }); return;
+    }
+    const sessionId = String(req.params.sessionId || '');
+    const result = await prisma.$transaction(async (tx) => {
+      const scope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
+      const session = await tx.trainingSession.findFirst({ where: { id: sessionId, ...scope.where }, select: { id: true, title: true, targetPlatoon: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true } });
+      if (!session) return { status: 404 as const, message: 'Attendance session not found in your current scope.' };
+      if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, session.targetPlatoon, tx))) return { status: 403 as const, message: 'Attendance session is outside your current assignment scope.' };
+      if (!session.activeOperatorId) return { status: 200 as const, released: false, message: 'No scanner lease is currently held.' };
+      if (!mayReleaseScannerLease(req.user!.role, req.user!.id, session.activeOperatorId)) return { status: 403 as const, message: 'Only the lease owner or ANO/Admin may release this scanner lease.' };
+      const changed = await tx.trainingSession.updateMany({
+        where: { id: sessionId, activeOperatorId: session.activeOperatorId, operatorLeaseToken: session.operatorLeaseToken },
+        data: { activeOperatorId: null, operatorLeaseToken: null, operatorLockedAt: null, operatorLockExpiresAt: null },
+      });
+      if (changed.count !== 1) return { status: 409 as const, message: 'Scanner lease changed before release; refresh session state and retry.' };
+      await tx.auditLog.create({ data: { actorId: req.user!.id, actorName: req.user!.fullName, action: 'ATTENDANCE_SCANNER_LEASE_RELEASED', targetType: 'TrainingSession', targetId: sessionId, details: `Scanner lease for "${session.title}" released by ${req.user!.fullName} (${req.user!.role}).` } });
+      return { status: 200 as const, released: true, message: 'Scanner lease released. The session remains open.' };
+    }, { isolationLevel: 'Serializable' });
+    res.status(result.status).json({ success: result.status === 200, ...result });
+  } catch (error: any) {
+    if (error?.code === 'P2034') { res.status(409).json({ success: false, code: 'LEASE_CHANGED', message: 'Scanner lease changed concurrently; refresh and retry.' }); return; }
+    console.error('releaseAttendanceScannerLease error:', error);
+    res.status(500).json({ success: false, message: 'Unable to release scanner lease.' });
   }
 };
 

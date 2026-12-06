@@ -8,7 +8,9 @@ import biometricRoutes from '../routes/biometric.routes';
 import { createMockBiometricProviderForTestHarness } from '../biometrics/mockProvider';
 import {
   computeSessionAttendanceReport,
+  formatScannerLeaseConflict,
   isOperatorLockHeldByOther,
+  mayReleaseScannerLease,
   resolveCadetWingCategory,
 } from '../services/attendanceSessionControl.service';
 import {
@@ -84,6 +86,13 @@ async function runTests(): Promise<void> {
     assert.equal(isOperatorLockHeldByOther({ activeOperatorId: 'op-1', operatorLockExpiresAt: future, callerUserId: 'op-2' }), true);
     assert.equal(isOperatorLockHeldByOther({ activeOperatorId: 'op-1', operatorLockExpiresAt: future, callerUserId: 'op-1' }), false);
     assert.equal(isOperatorLockHeldByOther({ activeOperatorId: 'op-1', operatorLockExpiresAt: past, callerUserId: 'op-2' }), false);
+    assert.equal(mayReleaseScannerLease('PLATOON_SENIOR', 'owner', 'owner'), true);
+    assert.equal(mayReleaseScannerLease('PLATOON_SENIOR', 'other', 'owner'), false);
+    assert.equal(mayReleaseScannerLease('ADMIN_ANO', 'admin', 'owner'), true);
+    assert.equal(mayReleaseScannerLease('DRILL_INSTRUCTOR', 'di', 'owner'), false);
+    const lockExpiry = new Date(Date.now() + 60_000);
+    assert.equal(formatScannerLeaseConflict({ fullName: 'Synthetic Senior', role: 'SENIOR' }, lockExpiry), `Scanner is held by Synthetic Senior (SENIOR); lease expires ${lockExpiry.toISOString()}.`);
+    assert.match(formatScannerLeaseConflict({ fullName: 'Synthetic Senior', role: 'SENIOR' }, past), /lease expired /);
     console.log('[PASS] Test 2: Single-operator concurrency lock enforcement and expiry');
   }
 

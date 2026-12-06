@@ -5,7 +5,7 @@ import { prisma } from '../db';
 import { canTransitionCampParticipantStatus } from '../services/workflowPolicy';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { Role, AccountStatus } from '@prisma/client';
-import { isCategoryEvidenceReference, parseCadetCategory } from '../services/cadetCategory.service';
+import { isCategoryEvidenceReference, parseCadetCategory, parseUniqueCadetIds } from '../services/cadetCategory.service';
 
 // 1. List Users with Search, Role, Status, and Platoon Filters
 export const listUsers = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -306,6 +306,48 @@ export const updateCadetCategory = async (req: AuthRequest, res: Response): Prom
   } catch (error) {
     console.error('updateCadetCategory error:', error);
     res.status(500).json({ success: false, message: 'Failed to update cadet category.' });
+  }
+};
+
+/** Bulk category assignment is still per-cadet audited and fails atomically. */
+export const updateCadetCategoriesBulk = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user || req.user.role !== 'ADMIN_ANO') {
+      res.status(403).json({ success: false, message: 'Only ANO/Admin may assign the NCC category.' });
+      return;
+    }
+    const ids = parseUniqueCadetIds(req.body?.cadetIds);
+    const category = parseCadetCategory(req.body?.cadetCategory);
+    const evidenceReference = req.body?.evidenceReference;
+    if (!ids) {
+      res.status(400).json({ success: false, message: 'Select between 1 and 200 unique cadet IDs.' });
+      return;
+    }
+    if (category === undefined || (category !== null && !isCategoryEvidenceReference(evidenceReference))) {
+      res.status(400).json({ success: false, message: 'Choose SW, SD, or Unclassified and provide a verified NCC record reference for SW/SD.' });
+      return;
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const users = await tx.user.findMany({ where: { id: { in: ids }, role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } }, select: { id: true, cadetCategory: true } });
+      if (users.length !== ids.length) return { kind: 'INVALID_SET' as const };
+      for (const user of users) {
+        await tx.user.update({ where: { id: user.id }, data: { cadetCategory: category } });
+        await tx.auditLog.create({ data: {
+          actorId: req.user!.id,
+          actorName: req.user!.fullName,
+          action: 'CADET_CATEGORY_UPDATED',
+          targetType: 'User',
+          targetId: user.id,
+          details: JSON.stringify({ previousCategory: user.cadetCategory, newCategory: category, evidenceReference: category === null ? null : String(evidenceReference).trim(), batchSize: users.length }),
+        } });
+      }
+      return { kind: 'UPDATED' as const, count: users.length };
+    });
+    if (result.kind === 'INVALID_SET') { res.status(409).json({ success: false, message: 'Every selected account must be an approved or active cadet. No changes were saved.' }); return; }
+    res.json({ success: true, updatedCount: result.count });
+  } catch (error) {
+    console.error('updateCadetCategoriesBulk error:', error);
+    res.status(500).json({ success: false, message: 'Bulk category assignment failed. No changes were confirmed.' });
   }
 };
 

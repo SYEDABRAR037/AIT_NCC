@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>NCC Local Health</title></head>
+<body><main><h1>NCC local services</h1><p id="updated">Checking status snapshot…</p><ul id="services"></ul><p>Model readiness is informational and does not authorize biometric attendance. No credentials are shown.</p></main>
+<script>
+fetch('/local-status.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(data=>{document.querySelector('#updated').textContent=`Updated: ${data.checkedAt}`;document.querySelector('#services').replaceChildren(...Object.entries(data.services).map(([name,value])=>{const li=document.createElement('li');li.textContent=`${name}: ${value}`;return li}))}).catch(()=>{document.querySelector('#updated').textContent='Run scripts/ncc-local-status.sh on the NCC PC to refresh status.'});
+</script></body></html>
