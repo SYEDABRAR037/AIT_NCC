@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, ShieldAlert, X } from 'lucide-react';
 import { getAuthToken, resolveApiUrl } from '../../utils/api';
+import { isLocalVolunteerUiEnabled } from '../../utils/localBiometricReadiness.mjs';
+import { localCameraContextError, localCameraErrorMessage } from '../../utils/localCameraErrors.mjs';
 
 interface FaceEnrollmentModalProps { cadetId: string; cadetName: string; onClose: () => void }
 
-const localVolunteerUiEnabled = import.meta.env.DEV
-  && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true';
+const localVolunteerUiEnabled = isLocalVolunteerUiEnabled({
+  development: import.meta.env.DEV,
+  flag: import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE,
+  hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+});
 
 const readinessMessages: Record<string, string> = {
   READY: 'Local face service and model are ready for volunteer testing. Production remains disabled.',
@@ -22,6 +27,8 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
   const streamRef = useRef<MediaStream | null>(null);
   const [statusData, setStatusData] = useState<any>(null);
   const [streamReady, setStreamReady] = useState(false);
+  const [previewReady, setPreviewReady] = useState(false);
+  const [previewOnly, setPreviewOnly] = useState(false);
   const [samples, setSamples] = useState<Blob[]>([]);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -39,21 +46,60 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
     };
   }, [cadetId]);
 
-  const startCamera = async () => {
+  const stopCamera = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setStreamReady(false);
+    setPreviewReady(false);
+    setPreviewOnly(false);
+  };
+
+  const startCamera = async (testOnly = false) => {
     setFeedback('');
+    const contextError = localCameraContextError({
+      secureContext: typeof window !== 'undefined' && window.isSecureContext,
+      hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+    });
+    if (contextError) { setFeedback(contextError); return; }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setFeedback('This browser does not provide camera access. Use a supported browser on localhost or HTTPS. Browser error: MediaDevicesUnavailable.');
+      return;
+    }
+    if (!testOnly && !hasConsent) {
+      setFeedback('No active cadet consent. The cadet must grant consent from their own account before enrollment capture.');
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 720 } }, audio: false });
       streamRef.current = stream;
-      if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play(); }
+      setPreviewOnly(testOnly);
       setStreamReady(true);
+      setPreviewReady(false);
+      const video = videoRef.current;
+      if (!video) {
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        setStreamReady(false);
+        setFeedback('The camera opened but the preview element is unavailable. Close and reopen the enrollment dialog.');
+        return;
+      }
+      video.srcObject = stream;
+      try { await video.play(); }
+      catch (error: any) {
+        setFeedback(`Camera access was granted, but the browser could not start video playback. Click Start again or check the browser media settings. Browser error: ${error?.name || 'UnknownError'}.`);
+      }
     } catch (error: any) {
-      setFeedback(error?.name === 'NotAllowedError' ? 'Camera permission was denied.' : 'Camera is unavailable on this device.');
+      setFeedback(localCameraErrorMessage(error));
     }
   };
 
   const captureFive = async () => {
+    if (!hasConsent) { setFeedback('No active cadet consent. The cadet must grant consent from their own account before enrollment capture.'); return; }
+    if (!localServiceReady) { setFeedback(readinessMessages[statusData?.localReadiness?.reason] || 'Local face service is not ready. Enrollment capture is unavailable.'); return; }
+    if (previewOnly) { setFeedback('This is a camera preview test only. Stop the test preview before starting enrollment capture.'); return; }
     const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) { setFeedback('Wait until the camera preview is ready.'); return; }
+    if (!video || !previewReady || !video.videoWidth || !video.videoHeight) { setFeedback('Wait until the live camera preview is ready.'); return; }
     setBusy(true); setFeedback('');
     try {
       const captured: Blob[] = [];
@@ -88,13 +134,13 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
       if (response.ok) {
         setSamples([]);
         setStatusData((current: any) => ({ ...current, enrollmentStatus: 'ENROLLED', enrollment: { ...current?.enrollment, status: 'ENROLLED', enrolledAt: data.enrolledAt } }));
-        streamRef.current?.getTracks().forEach((track) => track.stop()); setStreamReady(false);
+        stopCamera();
       }
     } catch { setFeedback('Enrollment service is unavailable. Manual attendance remains available.'); }
     finally { setBusy(false); }
   };
 
-  const close = () => { streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null; onClose(); };
+  const close = () => { stopCamera(); onClose(); };
   const hasConsent = Boolean(statusData?.hasActiveConsent);
   const localServiceReady = statusData?.localReadiness?.reason === 'READY';
 
@@ -110,12 +156,20 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
           {!localVolunteerUiEnabled ? <p className="face-enrollment-guidance">Camera capture is disabled because the frontend local-volunteer flag is off. Consent must be granted by the cadet while logged in to their own account. Manual attendance remains available.</p> : <>
             <p className="face-enrollment-guidance">Local development and consenting volunteer testing only. Production activation remains disabled. The selected cadet must have already granted their own consent from their account.</p>
             <p role="status" className="face-enrollment-guidance">{readinessMessages[statusData?.localReadiness?.reason] || 'Checking local face-service and model readiness…'}</p>
-            <div className="face-enrollment-camera"><video ref={videoRef} muted playsInline autoPlay aria-label="Local volunteer face enrollment camera" style={{ width: '100%', maxWidth: 360, aspectRatio: '1', objectFit: 'cover', borderRadius: '50%', border: '3px solid var(--navy-primary)' }} /></div>
+            <div className="face-enrollment-camera" style={{ position: 'relative' }}>
+              <video ref={videoRef} muted playsInline autoPlay onPlaying={() => setPreviewReady(true)} onError={() => setFeedback(localCameraErrorMessage({ name: 'MediaPlaybackError' }))} aria-label="Local volunteer face enrollment camera preview" style={{ display: streamReady ? 'block' : 'none', width: '100%', maxWidth: 360, aspectRatio: '1', objectFit: 'cover', borderRadius: '50%', border: '3px solid var(--navy-primary)' }} />
+              {!previewReady && <div role="status" aria-label="Camera preview status" style={{ width: 'min(80vw, 360px)', aspectRatio: '1', borderRadius: '50%', border: '3px dashed var(--navy-primary)', display: 'grid', placeItems: 'center', textAlign: 'center', padding: '2rem' }}>{streamReady ? 'Starting live preview…' : 'Camera preview is off'}</div>}
+              {previewOnly && previewReady && <p role="status">Preview-only camera test. No image is captured, uploaded, or saved.</p>}
+            </div>
             <div style={{ display: 'flex', gap: '.6rem', flexWrap: 'wrap' }}>
-              {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera()} disabled={!hasConsent || !localServiceReady || busy}><Camera size={15} /> Start local camera</button>}
-              {streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void captureFive()} disabled={busy}>Capture 5 samples {samples.length ? `(${samples.length}/5)` : ''}</button>}
+              {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera()} disabled={busy}><Camera size={15} /> Start local camera</button>}
+              {!streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void startCamera(true)} disabled={busy}><Camera size={15} /> Test camera (preview only)</button>}
+              {streamReady && <button type="button" className="btn-secondary btn-sm" onClick={() => void stopCamera()} disabled={busy}>Stop camera</button>}
+              {streamReady && !previewOnly && <button type="button" className="btn-secondary btn-sm" onClick={() => void captureFive()} disabled={busy || !previewReady || !hasConsent || !localServiceReady}>Capture 5 samples {samples.length ? `(${samples.length}/5)` : ''}</button>}
               {samples.length === 5 && <button type="button" className="btn-primary btn-sm" onClick={() => void submitEnrollment()} disabled={!hasConsent || !localServiceReady || busy}>Enroll {cadetName}</button>}
             </div>
+            {!hasConsent && <p role="status" className="face-enrollment-guidance">No active cadet consent. The test camera can preview only; enrollment capture requires the cadet’s own consent.</p>}
+            {hasConsent && !localServiceReady && <p role="status" className="face-enrollment-guidance">{readinessMessages[statusData?.localReadiness?.reason] || 'Local face service readiness is unavailable.'} Camera preview is allowed, but enrollment capture is disabled.</p>}
           </>}
           {feedback && <div role="status" className="face-enrollment-guidance">{feedback}</div>}
           <footer className="face-enrollment-footer"><button type="button" className="btn-primary face-enrollment-dismiss" onClick={close}>Close</button></footer>

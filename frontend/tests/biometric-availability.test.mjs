@@ -23,7 +23,8 @@ test('scanner remains camera-free and uses only the authorized manual attendance
 
 test('face enrollment camera and submission require an explicit local volunteer build and cadet consent', () => {
   assert.match(enrollment, /import\.meta\.env\.DEV/);
-  assert.match(enrollment, /VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'/);
+  assert.match(enrollment, /isLocalVolunteerUiEnabled\(/);
+  assert.match(localReadiness, /flag === 'true'/);
   assert.match(enrollment, /navigator\.mediaDevices\.getUserMedia/);
   assert.match(enrollment, /statusData\?\.hasActiveConsent/);
   assert.match(enrollment, /for \(let index = 0; index < 5; index\+\+\)/);
