@@ -414,10 +414,10 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           ...prev.slice(0, 5),
         ]);
         setScannerState(cadet.attendanceStatus === 'PRESENT' ? 'ALREADY_MARKED' : 'SUCCESS');
+        scheduleAutoReady();
         setManualFeedback(`${cadet.fullName} marked present manually.`);
         await refreshLiveData();
         onSessionUpdated();
-        scheduleAutoReady();
       } else {
         setManualFeedback(attendanceMarkFeedback({ status: res.status, data: res.data }));
         if (res.data?.code === 'ALREADY_MARKED') await refreshLiveData();
@@ -463,17 +463,18 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           setRecentScans((previous) => [{ id: cadet.id, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: now, method: 'FACE' }, ...previous.slice(0, 5)]);
           setManualFeedback(`${cadet.fullName} — Marked Present`);
           setScannerState('SUCCESS');
+          scheduleAutoReady();
           if (soundEnabled) playSubtleSuccessTone();
           await refreshLiveData(); onSessionUpdated();
         } else if (data?.code === 'ALREADY_MARKED' || data?.duplicate) {
           setScannerState('ALREADY_MARKED');
+          scheduleAutoReady();
           await refreshLiveData();
         } else if (data?.code === 'LIVENESS_FAILED') {
-          setManualFeedback('Liveness could not be confirmed. No attendance was written.'); setScannerState('LIVENESS_FAILURE');
+          setManualFeedback('Liveness could not be confirmed. No attendance was written.'); setScannerState('LIVENESS_FAILURE'); scheduleAutoReady();
         } else {
-          setManualFeedback(data?.message || 'No confident identity match. Use manual attendance if needed.'); setScannerState('UNKNOWN_FACE');
+          setManualFeedback(data?.message || 'No confident identity match. Use manual attendance if needed.'); setScannerState('UNKNOWN_FACE'); scheduleAutoReady();
         }
-        scheduleAutoReady();
       } catch (error) {
         setManualFeedback(error instanceof Error ? error.message : 'Face scan failed. Manual attendance remains available.');
         setScannerState('UNKNOWN_FACE'); scheduleAutoReady();
