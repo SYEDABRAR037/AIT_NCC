@@ -404,14 +404,15 @@ th {
 /* Compact, keyboard-accessible face enrollment dialog. */
 .face-enrollment-backdrop { z-index: 1600; overflow: hidden; padding: clamp(0.5rem, 2vw, 1.25rem); }
 .face-enrollment-dialog {
-  width: min(100%, 920px);
+  width: min(960px, calc(100vw - 32px));
   min-width: 0;
-  max-width: 100%;
+  max-width: min(960px, calc(100vw - 32px));
   height: min(92vh, 780px);
   max-height: 92vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overflow-x: hidden;
   padding: 0;
   color: var(--navy-text);
   background: var(--color-background);
@@ -443,7 +444,7 @@ th {
 .face-enrollment-header h2 { margin: 0.2rem 0 0; color: var(--navy-primary); font-size: clamp(1.05rem, 2vw, 1.3rem); line-height: 1.22; }
 .face-enrollment-close { display: inline-grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; color: var(--navy-text-muted); background: transparent; border: 1px solid var(--color-border); border-radius: 10px; cursor: pointer; }
 .face-enrollment-close:hover { color: var(--navy-primary); background: var(--color-surface); }
-.face-enrollment-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: clamp(0.75rem, 2vw, 1.25rem); }
+.face-enrollment-content { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: clamp(0.75rem, 2vw, 1.25rem); }
 .face-enrollment-layout { display: grid; grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.15fr); align-items: center; gap: clamp(1rem, 2.5vw, 2rem); width: min(100%, 840px); min-height: 100%; margin: 0 auto; }
 .face-enrollment-camera-column { display: grid; justify-items: center; align-content: center; gap: 0.55rem; min-width: 0; }
 .face-enrollment-camera-ring { display: grid; place-items: center; width: min(320px, 44vh, 78vw); aspect-ratio: 1; padding: 8px; border: 5px solid #aeb8c5; border-radius: 50%; background: var(--color-surface); transition: border-color 160ms ease, box-shadow 160ms ease; }
@@ -493,6 +494,9 @@ th {
 .face-enrollment-details p { margin: 0.25rem 0 0; padding: 0.55rem 0.65rem; background: #f5f7f9; border-radius: 8px; line-height: 1.45; }
 .face-enrollment-error { color: #8e1b13; background: #fff0ee; border: 1px solid #efc0bc; }
 .face-enrollment-success { color: #145b39; background: #edf8f1; border: 1px solid #badcc8; }
+.face-enrollment-success-confirmation { display: grid; gap: 0.4rem; padding: 1rem; text-align: center; border-width: 2px; }
+.face-enrollment-success-confirmation strong { color: #11643e; font-size: clamp(1.2rem, 3vw, 1.8rem); line-height: 1.2; overflow-wrap: anywhere; }
+.face-enrollment-success-confirmation span { color: #275940; font-size: 0.9rem; }
 .face-enrollment-footer { position: sticky; bottom: 0; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1rem; flex: 0 0 auto; min-height: 78px; padding: 0.7rem clamp(1rem, 3vw, 1.5rem); background: var(--color-background); border-top: 1px solid var(--color-border); box-shadow: 0 -5px 16px rgba(17, 35, 54, 0.06); }
 .face-enrollment-action-help { color: #5a6878; font-size: 0.76rem; line-height: 1.35; }
 .face-enrollment-footer-actions { display: flex; align-items: center; gap: 0.55rem; }
@@ -502,7 +506,6 @@ th {
 .face-enrollment-dismiss:hover { background: #f2f5f8; }
 .face-enrollment-primary:focus-visible, .face-enrollment-dismiss:focus-visible, .face-enrollment-close:focus-visible, .face-enrollment-camera-test:focus-visible, .face-enrollment-details summary:focus-visible { outline: 3px solid #297bb5; outline-offset: 2px; }
 @media (max-width: 768px) {
-  .face-enrollment-dialog { width: min(100%, 560px); }
   .face-enrollment-layout { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0.75rem; }
   .face-enrollment-camera-column { gap: 0.35rem; }
   .face-enrollment-camera-ring { width: min(300px, 36vh, 76vw); }
@@ -516,7 +519,7 @@ th {
 }
 @media (max-width: 460px) {
   .face-enrollment-backdrop { padding: 0.4rem; }
-  .face-enrollment-dialog { width: 100%; min-width: 0; max-width: 100%; border-radius: 12px; }
+  .face-enrollment-dialog { min-width: 0; border-radius: 12px; }
   .face-enrollment-header { min-height: 64px; padding: 0.55rem 0.75rem; }
   .face-enrollment-icon { width: 36px; height: 36px; border-radius: 10px; }
   .face-enrollment-content { padding: 0.65rem; }

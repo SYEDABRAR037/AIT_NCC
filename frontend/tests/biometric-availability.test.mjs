@@ -31,6 +31,8 @@ test('face enrollment camera and submission require an explicit local volunteer 
   assert.match(enrollment, /statusData\?\.hasActiveConsent/);
   assert.match(enrollment, /enroll\/analyze-sample/);
   assert.match(enrollment, /setSamples\(\(previous\) => \[\.\.\.previous, frame\]\)/);
+  assert.match(enrollment, /const stopCamera = useCallback\(\(\) => \{[\s\S]*?setPreviewOnly\(false\);\s*\}, \[\]\)/, 'stopping the camera retains already captured samples');
+  assert.match(enrollment, /samples\.length === sampleCount \? 'enroll' : 'start'/, 'captured samples remain available to Enroll after Stop camera');
   assert.match(enrollment, /attendance\/biometrics\/enroll/);
   assert.match(enrollment, /streamRef\.current\?\.getTracks\(\)\.forEach\(\(track\) => track\.stop\(\)\)/);
   assert.match(enrollment, /const close = useCallback\(\(\) => \{ setCaptureStarted\(false\); stopCamera\(\)/);
@@ -51,8 +53,20 @@ test('enrollment dialog fits the viewport and keeps controls, progress, and keyb
   assert.match(styles, /\.face-enrollment-dialog\s*\{[^}]*max-height:\s*92vh/s);
   assert.match(styles, /\.face-enrollment-header\s*\{[^}]*position:\s*sticky/s);
   assert.match(styles, /\.face-enrollment-footer\s*\{[^}]*position:\s*sticky/s);
-  assert.match(styles, /@media \(max-width: 768px\)\s*\{\s*\.face-enrollment-dialog[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(styles, /@media \(max-width: 768px\)\s*\{\s*\.face-enrollment-layout\s*\{\s*grid-template-columns:\s*minmax\(0, 1fr\)/);
   assert.match(styles, /\.face-enrollment-primary[\s\S]*?min-height:\s*44px/);
+  assert.match(styles, /width:\s*min\(960px, calc\(100vw - 32px\)\)/);
+  assert.match(styles, /max-width:\s*min\(960px, calc\(100vw - 32px\)\)/);
+  assert.match(styles, /\.face-enrollment-dialog\s*\{[^}]*overflow-x:\s*hidden/s);
+  assert.match(styles, /\.face-enrollment-content\s*\{[^}]*overflow-y:\s*auto/s);
+});
+
+test('successful enrollment displays the regimental confirmation, refreshes profile status, and closes automatically', () => {
+  assert.match(enrollment, /Face enrolled successfully — \{regimentalNumber/);
+  assert.match(enrollment, /window\.setTimeout\(close, 3500\)/);
+  assert.match(enrollment, /enrollmentStatus: 'ENROLLED'[\s\S]*?enrolledAt: data\.enrolledAt/);
+  assert.match(cadetBiometricCard, /Face attendance: \{enrollmentStatus === 'ENROLLED'/);
+  assert.match(cadetBiometricCard, /timeZone:\s*'Asia\/Kolkata'/);
 });
 
 test('cadet profile offers own enrollment only after consent and local readiness, and reports enrollment date', () => {
@@ -61,7 +75,7 @@ test('cadet profile offers own enrollment only after consent and local readiness
   assert.match(cadetBiometricCard, /hasConsent && enrollmentStatus !== 'ENROLLED' && localReadiness\?\.reason === 'READY'/);
   assert.match(cadetBiometricCard, /Enroll my face/);
   assert.match(cadetBiometricCard, /Face attendance: \{enrollmentStatus === 'ENROLLED'/);
-  assert.match(cadetBiometricCard, /toLocaleDateString\(\)/);
+  assert.match(cadetBiometricCard, /toLocaleDateString\('en-IN',\s*\{\s*timeZone:\s*'Asia\/Kolkata'\s*\}\)/);
   assert.match(cadetBiometricCard, /<FaceEnrollmentModal[\s\S]*?selfService/);
 });
 
@@ -76,6 +90,9 @@ test('real scanner sends configured temporary frames only in explicit local mode
   assert.match(circularScanner, /VITE_SCAN_CONFIRM_FRAMES/);
   assert.match(circularScanner, /majority confirmation across/);
   assert.match(circularScanner, /for \(let index = 0; index < scanFrameCount; index\+\+\)/);
+  assert.match(circularScanner, /attendanceConfirmation\(lastMatched\.regimentalNumber, lastMatched\.fullName\)/);
+  assert.match(circularScanner, /Face seen → present/);
+  assert.match(circularScanner, /setScannerState\('READY_TO_SCAN'\)/);
 });
 
 test('disabled production enrollment state stays clear and does not promise recognition', () => {

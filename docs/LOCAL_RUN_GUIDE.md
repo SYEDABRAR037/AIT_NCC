@@ -389,6 +389,29 @@ own explicit consent; a staff member cannot grant consent for them.
    displaying “REGIMENTAL NUMBER — NAME — Marked Present”.
    Test a duplicate scan, stop the session, and confirm all camera tracks stop.
 
+### Resetting synthetic local biometric enrollment
+
+Use this only when a synthetic `@ncc.local.test` cadet's local test enrollment
+needs to be reset. From the repository root, load the ignored disposable
+PostgreSQL 17 settings used in step 4, then run:
+
+```sh
+export ALLOW_DISPOSABLE_TEST_DB=true
+export NCC_DISPOSABLE_DB_CONFIRMATION=I_CONFIRMED_THIS_IS_AN_EMPTY_DISPOSABLE_TEST_DATABASE
+export DISPOSABLE_TEST_DATABASE_URL="$DATABASE_URL"
+cd backend
+PRISMA_DONT_LOAD_DOTENV=1 npm run cleanup:local-synthetic-biometric-templates
+```
+
+The script verifies the UUID-bound database name, matching role and URL,
+loopback host, port 55432, database owner, non-superuser role, and PostgreSQL
+17 version before writing. It only selects CADET accounts whose email ends
+with `@ncc.local.test`. It deletes those cadets' protected template rows,
+resets enrollment status to `NOT_ENROLLED`, preserves consent, and writes an
+audit log entry for each cadet that needed a reset. It prints aggregate counts
+only; it never prints template contents or encryption material. Do not point
+it at a hosted or non-disposable database.
+
 Do not use the local evaluation tool with cadet data. A volunteer manifest, if
 used, must remain outside the repository and contain only consented test data:
 

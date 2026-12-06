@@ -4,7 +4,7 @@ import { Response } from 'express';
 import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { attendanceCadetInScope } from '../services/attendanceScope';
-import { buildBiometricPayload, decryptBiometricPayload, encryptBiometricPayload, loadBiometricRuntimeConfig, SFACE_DESCRIPTOR_FORMAT } from '../services/biometricCrypto.service';
+import { buildBiometricPayload, decryptProtectedTemplateDescriptor, encryptBiometricPayload, isSyntheticBiometricTemplate, loadBiometricRuntimeConfig, SFACE_DESCRIPTOR_FORMAT } from '../services/biometricCrypto.service';
 import { isLocalBiometricVolunteerEnabled, isLocalScanDiagnosticsEnabled, postFrame, replaceLocalGallery } from '../services/localFaceService.client';
 import { configuredScanFrameCount, confirmScanFrames } from '../services/biometricConsensus.service';
 import { appendLocalFaceMetrics, LocalFaceMetric } from '../services/localFaceMetrics.service';
@@ -258,11 +258,15 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
 
       // Keep the duplicate scan in the serializable transaction so concurrent
       // enrollments cannot both pass a stale preflight read.
-      const otherTemplates = await tx.biometricTemplate.findMany({ where: { cadetId: { not: cadetId } }, select: { cadetId: true, descriptor: true } });
+      const otherTemplates = await tx.biometricTemplate.findMany({ where: { cadetId: { not: cadetId } }, select: { cadetId: true, descriptor: true, registeredBy: true } });
       for (const row of otherTemplates) {
-        let existing: number[];
-        try { existing = decryptBiometricPayload(row.descriptor, row.cadetId, keyring).descriptor; }
-        catch { throw Object.assign(new Error('EXISTING_TEMPLATE_UNREADABLE'), { code: 'EXISTING_TEMPLATE_UNREADABLE' }); }
+        // PostgreSQL integration fixtures are intentionally encrypted with a
+        // test-only key. They are not volunteer templates and must never block
+        // or participate in real volunteer duplicate matching.
+        if (isSyntheticBiometricTemplate(row)) continue;
+        const checked = decryptProtectedTemplateDescriptor(row.descriptor, row.cadetId, keyring);
+        if (!checked.ok) throw Object.assign(new Error(checked.code), { code: checked.code, keyId: checked.keyId });
+        const existing = checked.descriptor;
         if (cosine(descriptor, existing) >= Number(process.env.ENROLL_DUPLICATE_MIN ?? '0.68')) {
           throw Object.assign(new Error('POSSIBLE_DUPLICATE_FACE'), { code: 'POSSIBLE_DUPLICATE_FACE' });
         }
@@ -286,7 +290,16 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
       const status = error.code === 'ACTIVE_CADET_REQUIRED' ? 404 : 409;
       res.status(status).json({ success: false, code: error.code, message: error.code === 'POSSIBLE_DUPLICATE_FACE' ? 'This face may already be enrolled to another account. Ask an administrator to review.' : 'Authorization, cadet status, or consent changed before enrollment could be saved.' }); return;
     }
-    if (error?.code === 'EXISTING_TEMPLATE_UNREADABLE') { res.status(503).json({ success: false, code: error.code, message: 'Existing protected templates could not be checked safely.' }); return; }
+    if (error?.code === 'EXISTING_TEMPLATE_KEY_UNAVAILABLE') {
+      const keyId = typeof error.keyId === 'string' ? error.keyId : 'unknown';
+      res.status(503).json({ success: false, code: error.code, message: `A saved template uses key ID “${keyId}”, which this local backend does not have. Restore the matching local keyring, or use the guarded cleanup only if that template belongs to a synthetic test cadet. The saved template was kept and enrollment was not saved.` }); return;
+    }
+    if (error?.code === 'EXISTING_TEMPLATE_FORMAT_UNSUPPORTED') {
+      res.status(503).json({ success: false, code: error.code, message: 'A saved template uses an older or unsupported protected format. Restore its compatible local key/configuration or have an administrator review it; no template was changed.' }); return;
+    }
+    if (error?.code === 'EXISTING_TEMPLATE_INTEGRITY_FAILED') {
+      res.status(503).json({ success: false, code: error.code, message: 'A saved template failed its encryption integrity check. Verify the original local keyring; do not delete non-synthetic data. No template was changed.' }); return;
+    }
     console.error('enrollVolunteerFace failed:', error?.message || 'unknown');
     res.status(503).json({ success: false, code: 'ENROLLMENT_UNAVAILABLE', message: 'Face enrollment is currently unavailable. Use manual attendance.' });
   }

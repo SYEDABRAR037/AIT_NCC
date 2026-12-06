@@ -134,7 +134,7 @@ export const CadetBiometricStatusCard = React.memo(({ role = 'CADET', cadetId, c
 
       <div role="status" aria-live="polite" style={{ margin: '0.65rem 0', fontSize: '0.9rem', fontWeight: 700 }}>
         Face attendance: {enrollmentStatus === 'ENROLLED'
-          ? `Enrolled${enrolledAt ? ` · ${new Date(enrolledAt).toLocaleDateString()}` : ''}`
+          ? `Enrolled${enrolledAt ? ` · ${new Date(enrolledAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}` : ''}`
           : enrollmentStatus.replace(/_/g, ' ').toLowerCase()}
       </div>
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { localCameraContextError, localCameraErrorMessage } from '../src/utils/localCameraErrors.mjs';
+import { attendanceConfirmation } from '../src/utils/activeLivenessUi.mjs';
 
 const enrollment = readFileSync(new URL('../src/components/attendance/FaceEnrollmentModal.tsx', import.meta.url), 'utf8');
 const enrollmentCapture = readFileSync(new URL('../src/utils/faceEnrollmentCapture.mjs', import.meta.url), 'utf8');
@@ -25,9 +26,9 @@ test('insecure non-loopback contexts explain the HTTPS requirement', () => {
 
 test('modal reports the selected cadet and directs missing consent to the cadet account', () => {
   assert.match(enrollment, /if \(!testOnly && !hasConsent\)/);
-  assert.match(enrollment, /This cadet must grant consent from their own account/);
-  assert.match(enrollment, /Log in using regimental number/);
-  assert.match(enrollment, /aria-label="Selected cadet"/);
+  assert.match(enrollment, /The cadet must grant consent from their own account/);
+  assert.match(enrollment, /The cadet must grant consent from their own account\{regimentalNumber \? ` using \$\{regimentalNumber\}` : ''\}/);
+  assert.match(enrollment, /face-enrollment-person-cell/);
   assert.match(shell, /regimentalNumber=\{String\(enrollCadetTarget\.regimentalNumber/);
 });
 
@@ -38,7 +39,7 @@ test('guided enrollment auto-analyzes one frame and captures only the expected l
   assert.doesNotMatch(enrollment, /Turn slightly left|Turn slightly right|Tilt your chin/);
   assert.match(enrollment, /enroll\/analyze-sample/);
   assert.match(enrollment, /data\.accepted/);
-  assert.match(enrollment, /Guided capture progress: \{samples\.length\}\/\{sampleCount\}/);
+  assert.match(enrollment, /face-enrollment-progress-copy/);
   assert.match(enrollment, /previousCapture === null \|\| cadence.complete/);
   assert.doesNotMatch(enrollment, /Capture 5 samples/);
   for (const reason of ['FACE_TOO_DARK', 'FACE_BACKLIT', 'FACE_TOO_FAR', 'FACE_BLURRY', 'LIVENESS_FAILED', 'MULTIPLE_FACES']) assert.ok(enrollmentCapture.includes(reason));
@@ -47,7 +48,7 @@ test('guided enrollment auto-analyzes one frame and captures only the expected l
 test('preview-only camera check does not start guided analysis', () => {
   assert.match(enrollment, /Test camera \(preview only\)/);
   assert.match(enrollment, /previewOnly && previewReady/);
-  assert.match(enrollment, /No image is captured, uploaded, or saved/);
+  assert.match(enrollment, /Preview only — no samples captured/);
   assert.match(enrollment, /previewOnly \|\| !previewReady/);
   assert.match(enrollment, /setCaptureStarted\(!testOnly\)/);
 });
@@ -73,4 +74,8 @@ test('scanner confirmations include the verified cadet regimental number everywh
   assert.ok(scannerFile.includes('active-liveness/${encodeURIComponent(activeChallengeId)}/frame'));
   assert.ok(activeLivenessUi.includes("'Blink once'"));
   assert.ok(scannerFile.includes('activeChallengeId'));
+  assert.equal(attendanceConfirmation('MH24SDA100301', 'Synthetic Cadet One'), 'MH24SDA100301 — Synthetic Cadet One — Marked Present');
+  assert.match(scannerFile, /scannerState === 'SUCCESS' \? 'clamp\(1\.8rem, 4vw, 3\.2rem\)'/);
+  assert.match(scannerFile, /window\.setTimeout\(\(\) => \{\s*setScannerState\('READY_TO_SCAN'\)/);
+  assert.ok(scannerFile.includes('Face seen → present'));
 });

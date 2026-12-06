@@ -195,6 +195,12 @@ export const FaceEnrollmentModal = React.memo(({ cadetId, cadetName, regimentalN
   const close = useCallback(() => { setCaptureStarted(false); stopCamera(); onCloseRef.current(); }, [stopCamera]);
 
   useEffect(() => {
+    if (!doneEnrolled) return;
+    const timer = window.setTimeout(close, 3500);
+    return () => window.clearTimeout(timer);
+  }, [close, doneEnrolled]);
+
+  useEffect(() => {
     if (typeof document === 'undefined') return;
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeButtonRef.current?.focus();
@@ -314,7 +320,7 @@ export const FaceEnrollmentModal = React.memo(({ cadetId, cadetName, regimentalN
               </details>
 
               {feedbackIsError && <div className="face-enrollment-error" role="alert">{feedback}</div>}
-              {doneEnrolled && <div className="face-enrollment-success" role="status"><strong>Done, enrolled.</strong> {cadetName}’s protected local volunteer template was saved.</div>}
+              {doneEnrolled && <div className="face-enrollment-success face-enrollment-success-confirmation" role="status" aria-live="polite"><strong>Face enrolled successfully — {regimentalNumber || 'Regimental number unavailable'}</strong><span>{cadetName}’s protected volunteer template was saved. This dialog closes automatically.</span></div>}
             </section>
           </div>
         </div>
