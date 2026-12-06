@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from app.face_pipeline import FacePipelineError, anti_spoof_class_index, estimate_pose, expand_face_patch, quality_metrics
+from app.face_pipeline import FacePipelineError, anti_spoof_class_index, enrollment_quality_min, estimate_pose, expand_face_patch, quality_metrics
 
 
 class FacePipelineContractTests(unittest.TestCase):
@@ -54,6 +54,15 @@ class FacePipelineContractTests(unittest.TestCase):
         with self.assertRaises(FacePipelineError) as caught:
             quality_metrics(frame, np.array([50, 50, 100, 100, *([0] * 11)], dtype=np.float32))
         self.assertEqual(caught.exception.code, "FACE_BACKLIT")
+
+    def test_enrollment_quality_floor_is_separate_and_configurable(self) -> None:
+        from unittest.mock import patch
+        with patch.dict("os.environ", {"ENROLL_SAMPLE_QUALITY_MIN": "0.55"}):
+            self.assertEqual(enrollment_quality_min(), 0.55)
+        with patch.dict("os.environ", {"ENROLL_SAMPLE_QUALITY_MIN": "1.2"}):
+            with self.assertRaises(FacePipelineError) as caught:
+                enrollment_quality_min()
+        self.assertEqual(caught.exception.code, "ENROLL_QUALITY_CONFIG_INVALID")
 
     def test_yunet_landmark_pose_guidance_classifies_front_and_turn(self) -> None:
         front = np.zeros(15, dtype=np.float32)

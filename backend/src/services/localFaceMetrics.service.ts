@@ -15,6 +15,7 @@ export interface LocalFaceMetric {
   roundTripMs: number;
   faceToPresentMs?: number | null;
   confirmationState: string;
+  blinkState?: string | null;
 }
 
 const numberOrNull = (value: unknown): number | null => Number.isFinite(value) ? Number(value) : null;
@@ -36,6 +37,7 @@ export async function appendLocalFaceMetrics(metrics: LocalFaceMetric[], env = p
     livenessScore: numberOrNull(metric.livenessScore), bestMatchScore: numberOrNull(metric.bestMatchScore),
     margin: numberOrNull(metric.margin), roundTripMs: Math.max(0, Math.round(metric.roundTripMs)),
     ...(metric.faceToPresentMs !== undefined ? { faceToPresentMs: numberOrNull(metric.faceToPresentMs) } : {}),
+    ...(metric.blinkState !== undefined ? { blinkState: metric.blinkState } : {}),
   }));
   await appendFile(file, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, { mode: 0o600 });
   await chmod(file, 0o600);

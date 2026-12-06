@@ -33,6 +33,7 @@ class VerdictResponse(StrictModel):
     matched_subject: Optional[str] = None
     confidence: Optional[float] = None
     margin: Optional[float] = None
+    reason_code: Optional[str] = None
     embedding: Optional[list[float]] = None
     quality_score: Optional[float] = None
     liveness_score: Optional[float] = None

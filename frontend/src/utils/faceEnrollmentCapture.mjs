@@ -18,6 +18,8 @@ export function enrollmentFailureMessage(reason) {
     FACE_TOO_FAR: 'Too far: move closer until your face fills more of the circle.',
     FACE_BLURRY: 'Blurry: hold still and wait for the camera to focus.',
     FACE_TOO_BRIGHT: 'Too bright: move away from direct light or glare.',
+    FACE_QUALITY_SCORE_LOW: 'Sample quality is low. Face the light, avoid a bright window behind you, and re-enroll in better light.',
+    LOW_QUALITY: 'Sample quality is low. Face the light, avoid a bright window behind you, and re-enroll in better light.',
     TURNED_TOO_FAR: 'Turned too far: face straight toward the camera for this frontal sample.',
     LIVENESS_FAILED: 'Liveness failed: remain still and try again in person.',
     MULTIPLE_FACES: 'Multiple faces: make sure only the cadet is visible.',

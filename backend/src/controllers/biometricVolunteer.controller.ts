@@ -59,8 +59,40 @@ function logChallengeFailure(code: string, roundTripMs: number, diagnostics: any
     blur: diagnostics.blur_metric ?? diagnostics.blurMetric ?? null,
     livenessScore: diagnostics.liveness_score ?? diagnostics.livenessScore ?? null,
     bestMatchScore: null, margin: null, roundTripMs: Math.max(0, roundTripMs),
-    confirmationState: 'ACTIVE_CHALLENGE_REJECTED',
+    confirmationState: 'ACTIVE_CHALLENGE_REJECTED', blinkState: diagnostics.blink_state ?? code,
   }]).catch(() => undefined);
+}
+
+/** Local diagnostics allowlist. Never expose embeddings, face images, or identity data. */
+export function safeChallengeDiagnostics(diagnostics: any, verdict: string, roundTripMs: number, blinkState?: string) {
+  return {
+    verdict: String(diagnostics?.verdict || verdict),
+    detectionScore: Number.isFinite(diagnostics?.detection_score) ? diagnostics.detection_score : null,
+    faceWidthPx: Number.isFinite(diagnostics?.face_width_px) ? diagnostics.face_width_px : null,
+    faceHeightPx: Number.isFinite(diagnostics?.face_height_px) ? diagnostics.face_height_px : null,
+    blur: Number.isFinite(diagnostics?.blur_metric) ? diagnostics.blur_metric : null,
+    livenessScore: Number.isFinite(diagnostics?.liveness_score) ? diagnostics.liveness_score : null,
+    bestMatchScore: Number.isFinite(diagnostics?.confidence) ? diagnostics.confidence : null,
+    margin: Number.isFinite(diagnostics?.margin) ? diagnostics.margin : null,
+    roundTripMs: Math.max(0, Math.round(roundTripMs)),
+    confirmationState: String(diagnostics?.confirmation_state || (verdict.includes('STARTED') ? 'CHALLENGE_STARTED' : 'ACTIVE_CHALLENGE_REJECTED')),
+    blinkState: String(diagnostics?.blink_state || blinkState || 'NOT_STARTED'),
+  };
+}
+
+function enrollmentFailureMessage(code: string): string {
+  const messages: Record<string, string> = {
+    FACE_BACKLIT: "Face is too dark against the bright background. Face the light; don't sit with a window behind you. Re-enroll in better light.",
+    FACE_TOO_DARK: 'Face is too dark. Move to brighter, even lighting and re-enroll.',
+    FACE_TOO_FAR: 'Face is too far away. Move closer and re-enroll.',
+    FACE_BLURRY: 'The sample is blurry. Hold still, let the camera focus, and re-enroll.',
+    FACE_TOO_BRIGHT: 'The face is overexposed. Move away from glare and re-enroll.',
+    LOW_QUALITY: 'This sample quality is too low. Re-enroll in better light and hold still.',
+    LIVENESS_FAILED: 'Live-presence checks did not pass. Try again in steady lighting.',
+    MULTIPLE_FACES: 'More than one face is visible. Ensure only the cadet is in frame.',
+    NO_FACE: 'No face was detected. Center your face and re-enroll.',
+  };
+  return messages[code] || 'A sample did not pass the face quality checks. Re-enroll in better light.';
 }
 
 /** Active challenge issuance is server-controlled and bound to the current scanner lease. */
@@ -82,11 +114,16 @@ export const startVolunteerActiveLiveness = async (req: AuthRequest, res: Respon
       // server-clock point available for face-seen-to-persisted diagnostics.
       challengeStartedAt.set(challenge.challengeId, started);
     }
-    res.json({ success: true, challengeId: challenge.challengeId, action: challenge.action, windowMs: challenge.windowMs });
+    const diagnostics = safeChallengeDiagnostics(challenge.diagnostics, 'CHALLENGE_STARTED', performance.now() - started, 'PROMPTED');
+    void appendLocalFaceMetrics([diagnostics]).catch(() => undefined);
+    res.json({ success: true, challengeId: challenge.challengeId, action: challenge.action, windowMs: challenge.windowMs,
+      ...(isLocalScanDiagnosticsEnabled() ? { diagnostics } : {}) });
   } catch (error: any) {
     const code = String(error?.message || 'ACTIVE_LIVENESS_UNAVAILABLE');
     logChallengeFailure(code, performance.now() - started, error?.diagnostics);
-    res.status(error?.status || 503).json({ success: false, code, message: activeLivenessMessage(code) });
+    const diagnostics = safeChallengeDiagnostics(error?.diagnostics, code, performance.now() - started, code);
+    res.status(error?.status || 503).json({ success: false, code, message: activeLivenessMessage(code),
+      ...(isLocalScanDiagnosticsEnabled() ? { diagnostics } : {}) });
   }
 };
 
@@ -102,12 +139,16 @@ export const observeVolunteerActiveLiveness = async (req: AuthRequest, res: Resp
     const lease = await requireCurrentScannerLease(req);
     if (!lease) { res.status(409).json({ success: false, code: 'STALE_OPERATOR_LEASE', message: 'Scanner lease expired or belongs to another operator.' }); return; }
     const result = await postFrame(`/sessions/${encodeURIComponent(lease.sessionId)}/active-liveness/${encodeURIComponent(challengeId)}/frame`, file.buffer);
-    res.json({ success: true, state: result.state });
+    const diagnostics = safeChallengeDiagnostics(result.diagnostics, 'CHALLENGE_FRAME', performance.now() - started, result.state);
+    void appendLocalFaceMetrics([diagnostics]).catch(() => undefined);
+    res.json({ success: true, state: result.state, ...(isLocalScanDiagnosticsEnabled() ? { diagnostics } : {}) });
   } catch (error: any) {
     const code = String(error?.message || 'ACTIVE_LIVENESS_UNAVAILABLE');
     challengeStartedAt.delete(challengeId);
     logChallengeFailure(code, performance.now() - started, error?.diagnostics);
-    res.status(error?.status || 422).json({ success: false, code, message: activeLivenessMessage(code) });
+    const diagnostics = safeChallengeDiagnostics(error?.diagnostics, code, performance.now() - started, code);
+    res.status(error?.status || 422).json({ success: false, code, message: activeLivenessMessage(code),
+      ...(isLocalScanDiagnosticsEnabled() ? { diagnostics } : {}) });
   }
 };
 
@@ -127,6 +168,11 @@ function activeLivenessMessage(code: string): string {
     FACE_TOO_DARK: 'The face is too dark. Move to brighter, even lighting.',
     FACE_TOO_FAR: 'Move closer until the face is large enough in the circle.',
     FACE_BLURRY: 'Hold still and wait for the camera to focus.',
+    NO_FACE: 'No face was detected. Center your face in the circle.',
+    LOW_QUALITY: 'Face image quality is too low. Improve the lighting and hold still.',
+    FACE_QUALITY_SCORE_LOW: 'Sample quality is too low. Re-enroll in better light.',
+    MATCH_SCORE_LOW: 'Match score low: the best identity score was below the configured minimum. Improve lighting and focus; thresholds were not reduced.',
+    MATCH_MARGIN_LOW: 'Match ambiguous: the score margin was below the configured minimum.',
   };
   return messages[code] || 'Active liveness verification failed. No attendance was recorded.';
 }
@@ -145,6 +191,14 @@ export const safeEnrollmentDiagnostics = (result: any) => ({
   poseYaw: Number.isFinite(result?.pose_yaw) ? result.pose_yaw : null,
   posePitch: Number.isFinite(result?.pose_pitch) ? result.pose_pitch : null,
 });
+
+export function summarizeEnrollmentSampleQuality(results: Array<{ quality_score: number }>): { qualityScore: number; sampleQualityScores: number[] } {
+  if (!results.length || results.some((result) => !Number.isFinite(result.quality_score) || result.quality_score < 0 || result.quality_score > 1)) {
+    throw new Error('ENROLLMENT_SAMPLE_QUALITY_INVALID');
+  }
+  const sampleQualityScores = results.map((result) => Number(result.quality_score.toFixed(6)));
+  return { sampleQualityScores, qualityScore: sampleQualityScores.reduce((sum, score) => sum + score, 0) / sampleQualityScores.length };
+}
 
 /** One-frame, local-only capture guidance. Embeddings and image bytes never leave this backend response. */
 export const analyzeVolunteerEnrollmentSample = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -175,9 +229,9 @@ export const analyzeVolunteerEnrollmentSample = async (req: AuthRequest, res: Re
       const result = await postFrame('/enroll/analyze', frame.buffer);
       const diagnostics = safeEnrollmentDiagnostics(result);
       const accepted = result.verdict === 'MATCH';
-      res.json({ success: true, accepted, reason: accepted ? null : result.verdict, sampleCount, ...diagnostics });
+      res.json({ success: true, accepted, reason: accepted ? null : result.verdict, message: accepted ? undefined : enrollmentFailureMessage(result.verdict), sampleCount, ...diagnostics });
     } catch (error: any) {
-      const knownFailureCodes = new Set(['FACE_TOO_DARK', 'FACE_BACKLIT', 'FACE_TOO_FAR', 'FACE_BLURRY', 'FACE_TOO_BRIGHT', 'MULTIPLE_FACES', 'NO_FACE', 'LIVENESS_FAILED', 'MODEL_UNAVAILABLE', 'MODEL_MISSING', 'MODEL_CHECKSUM_INVALID', 'IMAGE_DECODE_FAILED']);
+      const knownFailureCodes = new Set(['FACE_TOO_DARK', 'FACE_BACKLIT', 'FACE_TOO_FAR', 'FACE_BLURRY', 'FACE_TOO_BRIGHT', 'LOW_QUALITY', 'MULTIPLE_FACES', 'NO_FACE', 'LIVENESS_FAILED', 'MODEL_UNAVAILABLE', 'MODEL_MISSING', 'MODEL_CHECKSUM_INVALID', 'IMAGE_DECODE_FAILED']);
       const reason = knownFailureCodes.has(error?.message) ? error.message : 'FACE_SERVICE_UNAVAILABLE';
       const diagnostics = safeEnrollmentDiagnostics({ ...error?.diagnostics, verdict: reason });
       res.json({ success: true, accepted: false, reason, ...diagnostics });
@@ -213,7 +267,8 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
     for (const [sampleIndex, frame] of frames.entries()) {
       const result = await postFrame('/enroll/analyze', frame.buffer);
       if (result.verdict !== 'MATCH' || !Array.isArray(result.embedding) || result.embedding.length !== 128 || !Number.isFinite(result.quality_score)) {
-        res.status(422).json({ success: false, code: result.verdict || 'ENROLLMENT_ANALYSIS_FAILED', message: 'A sample failed face quality or liveness checks.' }); return;
+        const code = String(result.verdict || 'ENROLLMENT_ANALYSIS_FAILED');
+        res.status(422).json({ success: false, code, message: enrollmentFailureMessage(code) }); return;
       }
       if (!isExpectedEnrollmentPose(sampleIndex, result.pose, sampleCount)) {
         res.status(422).json({ success: false, code: 'ENROLLMENT_POSE_MISMATCH', message: `Sample ${sampleIndex + 1} must be captured looking straight at the camera.` }); return;
@@ -235,7 +290,7 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
     payload.captureStatus = 'SERVER_VERIFIED';
     payload.consent = { purpose: consent.purpose, policyVersion: consent.policyVersion, consentedAt: consent.consentedAt.toISOString(), subjectId: cadetId, recordedById: req.user.id, recordedByRole: req.user.role };
     const encrypted = encryptBiometricPayload(payload, cadetId, keyring);
-    const qualityScore = analyzed.reduce((sum, result) => sum + Number(result.quality_score), 0) / analyzed.length;
+    const { qualityScore, sampleQualityScores } = summarizeEnrollmentSampleQuality(analyzed);
     const enrolledAt = new Date();
     await prisma.$transaction(async (tx) => {
       // Recheck current authorization and the cadet-authored consent at the
@@ -278,8 +333,8 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
       });
       await tx.biometricEnrollment.upsert({
         where: { cadetId },
-        create: { cadetId, consentGrantId: consent.id, status: 'ENROLLED', encryptedTemplate: encrypted, providerId: 'local-yunet-sface-minifasnet', qualityScore, enrolledByUserId: req.user!.id, enrolledAt },
-        update: { consentGrantId: consent.id, status: 'ENROLLED', encryptedTemplate: encrypted, providerId: 'local-yunet-sface-minifasnet', qualityScore, enrolledByUserId: req.user!.id, enrolledAt, revokedAt: null, failureReason: null },
+        create: { cadetId, consentGrantId: consent.id, status: 'ENROLLED', encryptedTemplate: encrypted, providerId: 'local-yunet-sface-minifasnet', qualityScore, sampleQualityScores, enrolledByUserId: req.user!.id, enrolledAt },
+        update: { consentGrantId: consent.id, status: 'ENROLLED', encryptedTemplate: encrypted, providerId: 'local-yunet-sface-minifasnet', qualityScore, sampleQualityScores, enrolledByUserId: req.user!.id, enrolledAt, revokedAt: null, failureReason: null },
       });
       await tx.auditLog.create({ data: { actorId: req.user!.id, actorName: req.user!.fullName, action: 'BIOMETRIC_FACE_ENROLLED_LOCAL_VOLUNTEER', targetType: 'BiometricTemplate', targetId: cadetId, details: JSON.stringify({ consentId: consent.id, sampleCount, providerId: 'local-yunet-sface-minifasnet', rawFramesPersisted: false }) } });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
@@ -345,13 +400,13 @@ export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Respons
       try {
         const decision = await postFrame(`/sessions/${encodeURIComponent(sessionId)}/verify`, frame.buffer,
           activeChallengeId ? { 'x-active-challenge-id': activeChallengeId } : {});
-        decisions.push(decision);
+        decisions.push({ ...decision, activeFailure: decision.reason_code });
         if (firstFaceSeenAt === null && Number.isFinite(decision.face_width_px) && decision.face_width_px > 0) firstFaceSeenAt = performance.now();
         frameMetrics.push({ verdict: String(decision.verdict || 'UNKNOWN'), detectionScore: decision.detection_score ?? null,
           faceWidthPx: decision.face_width_px ?? null, faceHeightPx: decision.face_height_px ?? null,
           blur: decision.blur_metric ?? null, livenessScore: decision.liveness_score ?? null,
           bestMatchScore: decision.confidence ?? null, margin: decision.margin ?? null,
-          roundTripMs: Date.now() - startedAt, confirmationState: 'AWAITING_FRAME_VOTES' });
+          roundTripMs: Date.now() - startedAt, confirmationState: 'AWAITING_FRAME_VOTES', blinkState: activeChallengeId ? 'CHALLENGE_PASSED' : 'NOT_REQUIRED' });
       } catch (error: any) {
         const diagnostic = error?.diagnostics || {};
         if (firstFaceSeenAt === null && Number.isFinite(diagnostic.face_width_px) && diagnostic.face_width_px > 0) firstFaceSeenAt = performance.now();
@@ -368,7 +423,7 @@ export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Respons
           faceWidthPx: diagnostic.face_width_px ?? null, faceHeightPx: diagnostic.face_height_px ?? null,
           blur: diagnostic.blur_metric ?? null, livenessScore: diagnostic.liveness_score ?? null,
           bestMatchScore: diagnostic.confidence ?? null, margin: diagnostic.margin ?? null,
-          roundTripMs: Date.now() - startedAt, confirmationState: 'FRAME_REJECTED' });
+          roundTripMs: Date.now() - startedAt, confirmationState: 'FRAME_REJECTED', blinkState: diagnostic.blink_state || (activeChallengeId ? 'CHALLENGE_FAILED' : 'NOT_REQUIRED') });
       }
     }
     const winner = confirmScanFrames(decisions);
@@ -383,10 +438,10 @@ export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Respons
       try { await appendLocalFaceMetrics(frameMetrics); } catch { /* local diagnostic storage must not affect attendance writes */ }
       const codes = decisions.map((decision) => decision.verdict);
       const activeFailures = decisions.map((decision) => decision.activeFailure);
-      const activeCode = ['BLINK_NOT_DETECTED', 'ACTIVE_CHALLENGE_REQUIRED', 'FACE_CHANGED_DURING_CHALLENGE', 'SPOOF_SUSPECTED', 'NOT_ENROLLED', 'MULTIPLE_FACES', 'FACE_NOT_CENTERED', 'FACE_BACKLIT', 'FACE_TOO_DARK', 'FACE_TOO_FAR', 'FACE_BLURRY'].find((value) => activeFailures.includes(value));
-      const noRecognizedIdentity = codes.includes('GALLERY_EMPTY') || decisions.every((decision) => decision.verdict === 'NO_MATCH');
+      const activeCode = ['BLINK_NOT_DETECTED', 'ACTIVE_CHALLENGE_REQUIRED', 'ACTIVE_LIVENESS_UNAVAILABLE', 'BLINK_TOO_EARLY', 'FACE_CHANGED_DURING_CHALLENGE', 'SPOOF_SUSPECTED', 'NOT_ENROLLED', 'NO_FACE', 'MULTIPLE_FACES', 'FACE_NOT_CENTERED', 'FACE_BACKLIT', 'FACE_TOO_DARK', 'FACE_TOO_FAR', 'FACE_BLURRY', 'LOW_QUALITY', 'MATCH_SCORE_LOW', 'MATCH_MARGIN_LOW'].find((value) => activeFailures.includes(value));
+      const noRecognizedIdentity = codes.includes('GALLERY_EMPTY') || codes.includes('NOT_ENROLLED');
       const code = activeCode || (noRecognizedIdentity ? 'NOT_ENROLLED' : codes.includes('SPOOF_SUSPECTED') ? 'LIVENESS_FAILED' : codes.includes('LOW_QUALITY') ? 'LOW_QUALITY' : 'NO_2_OF_3_MATCH');
-      res.status(422).json({ success: false, code, message: activeCode ? activeLivenessMessage(activeCode) : code === 'NOT_ENROLLED' ? 'No enrolled match was found in this session.' : code === 'LIVENESS_FAILED' ? 'Spoof suspected. No attendance was recorded.' : `No unambiguous majority match across ${expectedFrames} frames. Retry or use manual attendance.`, ...(safeDiagnostics ? { diagnostics: safeDiagnostics } : {}) }); return;
+      res.status(422).json({ success: false, code, message: activeCode ? activeLivenessMessage(activeCode) : code === 'NOT_ENROLLED' ? 'No enrolled match was found in this session.' : code === 'LIVENESS_FAILED' ? 'Spoof suspected. No attendance was recorded.' : code === 'LOW_QUALITY' ? activeLivenessMessage(decisions.find((decision) => decision.verdict === 'LOW_QUALITY')?.reason_code || 'LOW_QUALITY') : `No unambiguous majority match across ${expectedFrames} frames. Retry or use manual attendance.`, ...(safeDiagnostics ? { diagnostics: safeDiagnostics } : {}) }); return;
     }
     const cadetId = winner.subjectId;
     if (!attendanceCadetInScope(scope.authorizedCadetIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }

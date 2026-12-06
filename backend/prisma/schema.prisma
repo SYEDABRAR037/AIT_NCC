@@ -791,6 +791,7 @@ model BiometricEnrollment {
   encryptedTemplate String?
   providerId        String?
   qualityScore      Float?
+  sampleQualityScores Json?   // Numeric per-sample quality only; never image data or embeddings.
   enrolledByUserId  String?
   enrolledAt        DateTime?
   revokedAt         DateTime?

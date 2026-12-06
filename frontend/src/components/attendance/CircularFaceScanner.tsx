@@ -17,13 +17,13 @@ import {
 } from 'lucide-react';
 import { getApiBaseUrl, getAuthToken, resolveApiUrl, safeApiFetch } from '../../utils/api';
 import { attendanceMarkFeedback } from '../../utils/nccAttendanceUtils.mjs';
-import { shouldShowLocalScanDiagnostics } from '../../utils/localScanDiagnostics.mjs';
+import { normalizeLocalFrameDiagnostic, shouldShowLocalScanDiagnostics } from '../../utils/localScanDiagnostics.mjs';
 import './CircularFaceScanner.css';
 import { stopMediaStreamTracks } from '../../utils/stopMediaStreamTracks.mjs';
 import { isLocalScannerReady, isLocalVolunteerUiEnabled, isLoopbackHost, localReadinessMessage } from '../../utils/localBiometricReadiness.mjs';
 import { useAuth } from '../../context/AuthContext';
 import { SCAN_FRAME_GAP_MS, SCAN_POLL_INTERVAL_MS } from '../../utils/scanCaptureTiming.mjs';
-import { activeLivenessFailureMessage, activeLivenessPrompt, attendanceConfirmation } from '../../utils/activeLivenessUi.mjs';
+import { activeLivenessFailureMessage, activeLivenessPrompt, attendanceConfirmation, scannerFailureTitle } from '../../utils/activeLivenessUi.mjs';
 
 export type ScannerUiState =
   | 'INITIALIZING'
@@ -67,7 +67,7 @@ interface RecentScanEntry {
 interface LocalFrameDiagnostic {
   verdict: string; detectionScore: number | null; faceWidthPx: number | null; faceHeightPx: number | null;
   blur: number | null; livenessScore: number | null; bestMatchScore: number | null; margin: number | null;
-  roundTripMs: number; faceToPresentMs?: number | null; confirmationState: string;
+  roundTripMs: number; faceToPresentMs?: number | null; confirmationState: string; blinkState: string;
 }
 
 interface CircularFaceScannerProps {
@@ -183,6 +183,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [recentScans, setRecentScans] = useState<RecentScanEntry[]>([]);
   const [busyAction, setBusyAction] = useState<boolean>(false);
   const [manualFeedback, setManualFeedback] = useState<string>('');
+  const [scanFailureTitle, setScanFailureTitle] = useState<string>('');
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreenError, setFullscreenError] = useState('');
   const [localModelReady, setLocalModelReady] = useState(false);
@@ -205,6 +206,11 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     apiBaseUrl: getApiBaseUrl(),
     pageHostname: typeof window !== 'undefined' ? window.location.hostname : '',
   });
+  const appendLocalFrameDiagnostic = (diagnostics: any, fallbackVerdict: string, roundTripMs: number, fallbackBlinkState: string) => {
+    if (!showLocalDiagnostics) return;
+    const row: LocalFrameDiagnostic = normalizeLocalFrameDiagnostic(diagnostics, fallbackVerdict, roundTripMs, fallbackBlinkState);
+    setLocalDiagnostics((previous) => [...previous.slice(-39), row]);
+  };
   const configuredFrames = Number(import.meta.env.VITE_SCAN_CONFIRM_FRAMES || '3');
   const scanFrameCount = Number.isInteger(configuredFrames) && configuredFrames >= 3 && configuredFrames <= 9 && configuredFrames % 2 === 1 ? configuredFrames : 3;
 
@@ -507,6 +513,8 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
       if (scanInFlightRef.current || busyAction || scannerState !== 'READY_TO_SCAN' || !video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
       scanInFlightRef.current = true;
       setScannerState('FACE_DETECTED');
+      setScanFailureTitle('');
+      let frameDiagnosticRecorded = false;
       try {
         const captureFrame = async (): Promise<Blob> => {
           const canvas = document.createElement('canvas');
@@ -521,11 +529,16 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           if (!leaseToken) throw new Error('Scanner lease is unavailable. Reopen the active session to acquire scanner control.');
           form.append('leaseToken', leaseToken);
           form.append('frame', frame, 'challenge.jpg');
+          frameDiagnosticRecorded = false;
+          const startedAt = performance.now();
           const response = await fetch(resolveApiUrl(path), {
             method: 'POST', headers: { Authorization: `Bearer ${getAuthToken() || ''}` }, body: form,
           });
           const data = await response.json().catch(() => ({}));
-          if (!response.ok || !data?.success) throw Object.assign(new Error(data?.message || 'Active liveness verification failed.'), { code: data?.code || 'ACTIVE_LIVENESS_UNAVAILABLE' });
+          const code = String(data?.code || data?.diagnostics?.verdict || 'ACTIVE_LIVENESS_UNAVAILABLE');
+          appendLocalFrameDiagnostic(data?.diagnostics, code, performance.now() - startedAt, data?.state || (path.endsWith('/start') ? 'PROMPTED' : 'WAITING_FOR_BLINK'));
+          frameDiagnosticRecorded = true;
+          if (!response.ok || !data?.success) throw Object.assign(new Error(data?.message || 'Active liveness verification failed.'), { code, diagnostics: data?.diagnostics });
           return data;
         };
         setActiveChallengePrompt('Checking one centered, live face…');
@@ -564,7 +577,9 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           throw new Error('Face verification service returned an invalid response. Use manual attendance and check the service.');
         }
         const data = await response.json();
-        if (showLocalDiagnostics && Array.isArray(data?.diagnostics)) setLocalDiagnostics(data.diagnostics);
+        if (showLocalDiagnostics && Array.isArray(data?.diagnostics)) {
+          for (const diagnostic of data.diagnostics) appendLocalFrameDiagnostic(diagnostic, diagnostic?.verdict || data?.code || 'SCAN_FRAME', diagnostic?.roundTripMs || 0, activeChallengeId ? 'CHALLENGE_PASSED' : 'NOT_REQUIRED');
+        }
         if (response.ok && data?.success && data?.record?.cadet) {
           const cadet = data.record.cadet;
           const now = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -578,18 +593,25 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           setScannerState('ALREADY_MARKED');
           await refreshLiveData();
         } else if (['LIVENESS_FAILED', 'SPOOF_SUSPECTED', 'BLINK_NOT_DETECTED', 'BLINK_TOO_EARLY'].includes(data?.code)) {
+          setScanFailureTitle(scannerFailureTitle(data?.code));
           setManualFeedback(data?.message || 'Spoof suspected or blink not detected. No attendance was written.'); setScannerState('LIVENESS_FAILURE');
         } else if (data?.code === 'FACE_CHANGED_DURING_CHALLENGE') {
+          setScanFailureTitle(scannerFailureTitle(data?.code));
           setManualFeedback(data?.message || 'Face changed during challenge. One cadet must stay centered.'); setScannerState('UNKNOWN_FACE');
         } else if (data?.code === 'MULTIPLE_FACES') {
+          setScanFailureTitle(scannerFailureTitle(data?.code));
           setManualFeedback(data?.message || 'Multiple faces detected. Scan one cadet at a time.'); setScannerState('UNKNOWN_FACE');
         } else if (data?.code === 'NOT_ENROLLED') {
+          setScanFailureTitle(scannerFailureTitle(data?.code));
           setManualFeedback(data?.message || 'This face is not enrolled. Use manual attendance.'); setScannerState('UNKNOWN_FACE');
         } else {
+          setScanFailureTitle(scannerFailureTitle(data?.code || 'NO_MATCH'));
           setManualFeedback(data?.message || 'No confident identity match. Use manual attendance if needed.'); setScannerState('UNKNOWN_FACE');
         }
         scheduleAutoReady();
       } catch (error: any) {
+        if (!frameDiagnosticRecorded) appendLocalFrameDiagnostic(error?.diagnostics, error?.code || 'SCAN_REQUEST_FAILED', 0, error?.code || 'CHALLENGE_FAILED');
+        setScanFailureTitle(scannerFailureTitle(error?.code || 'SCAN_REQUEST_FAILED'));
         setManualFeedback(activeLivenessFailureMessage(error?.code) || (error instanceof TypeError
           ? 'Face service or network is unavailable. Check the service and use manual attendance.'
           : error instanceof Error ? error.message : 'Face scan failed. Manual attendance remains available.'));
@@ -762,7 +784,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                         : '#f8fafc',
                 }}
               >
-                {scannerState === 'SUCCESS' && lastMatched ? attendanceConfirmation(lastMatched.regimentalNumber, lastMatched.fullName) : copy.heading}
+                {scannerState === 'SUCCESS' && lastMatched ? attendanceConfirmation(lastMatched.regimentalNumber, lastMatched.fullName) : (scannerState === 'UNKNOWN_FACE' || scannerState === 'LIVENESS_FAILURE') && scanFailureTitle ? scanFailureTitle : copy.heading}
               </div>
               {activeChallengePrompt && <p data-testid="active-liveness-prompt" aria-live="assertive" style={{ margin: '0.45rem 0 0', color: '#fcd34d', fontWeight: 800, fontSize: '1.25rem' }}>{activeChallengePrompt}</p>}
               <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: '#94a3b8' }}>
@@ -789,14 +811,14 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               <section aria-label="Local scan diagnostics" style={{ width: 'min(100%, 760px)', margin: '0.75rem auto', padding: '0.75rem', background: '#101722', color: '#cbd5e1', border: '1px solid #334155', borderRadius: 8, fontSize: '0.75rem' }}>
                 <strong>Local diagnostics only · no frames or embeddings shown</strong>
                 <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', marginTop: 8, borderCollapse: 'collapse' }}>
-                  <thead><tr>{['Frame', 'Verdict', 'Detect', 'Face px', 'Blur', 'Live', 'Match', 'Margin', 'Round trip', 'Face seen → present', 'Confirm'].map((label) => <th key={label} scope="col" style={{ textAlign: 'left', padding: 4 }}>{label}</th>)}</tr></thead>
+                  <thead><tr>{['Frame', 'Verdict', 'Detect', 'Face px', 'Blur', 'Live', 'Match', 'Margin', 'Round trip', 'Face seen → present', 'Confirm', 'Blink'].map((label) => <th key={label} scope="col" style={{ textAlign: 'left', padding: 4 }}>{label}</th>)}</tr></thead>
                   <tbody>{localDiagnostics.map((row, index) => <tr key={`${index}-${row.verdict}`}>
                     <td style={{ padding: 4 }}>{index + 1}</td><td style={{ padding: 4 }}>{row.verdict}</td>
                     <td style={{ padding: 4 }}>{row.detectionScore?.toFixed(3) ?? '—'}</td>
                     <td style={{ padding: 4 }}>{row.faceWidthPx ?? '—'}×{row.faceHeightPx ?? '—'}</td>
                     <td style={{ padding: 4 }}>{row.blur?.toFixed(1) ?? '—'}</td><td style={{ padding: 4 }}>{row.livenessScore?.toFixed(3) ?? '—'}</td>
                     <td style={{ padding: 4 }}>{row.bestMatchScore?.toFixed(3) ?? '—'}</td><td style={{ padding: 4 }}>{row.margin?.toFixed(3) ?? '—'}</td>
-                    <td style={{ padding: 4 }}>{row.roundTripMs} ms</td><td style={{ padding: 4 }}>{row.faceToPresentMs == null ? '—' : `${row.faceToPresentMs} ms`}</td><td style={{ padding: 4 }}>{row.confirmationState}</td>
+                    <td style={{ padding: 4 }}>{row.roundTripMs} ms</td><td style={{ padding: 4 }}>{row.faceToPresentMs == null ? '—' : `${row.faceToPresentMs} ms`}</td><td style={{ padding: 4 }}>{row.confirmationState}</td><td style={{ padding: 4 }}>{row.blinkState}</td>
                   </tr>)}</tbody>
                 </table></div>
               </section>

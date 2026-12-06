@@ -482,6 +482,18 @@ frontend env. The backend requires a strict majority on the same identity.
 Thresholds `LIVENESS_MIN`, `MATCH_MIN`, `MARGIN_MIN`, and `MIN_FACE_PX` are
 explained, with a supervised spoof checklist, in
 [`face-service/docs/LOCAL_SPOOF_CHECK.md`](../face-service/docs/LOCAL_SPOOF_CHECK.md).
+Enrollment records now retain only numeric per-sample quality scores (not
+frames or embeddings) in `BiometricEnrollment.sampleQualityScores`. The
+additive migration `20261206120000_enrollment_sample_quality` must be applied
+to the disposable local database before using this branch. The enrollment-only
+`ENROLL_SAMPLE_QUALITY_MIN` defaults to `0.50` on the 0–1 heuristic quality
+score; it is a conservative review gate, not an empirically calibrated accuracy
+threshold. Existing enrollment remains accepted only when the frame passes the
+hard brightness/backlight, blur, face-size and PAD gates. Keep `LIVENESS_MIN`,
+`MATCH_MIN`, and `MARGIN_MIN` unchanged until controlled volunteer measurements
+support any adjustment. Cadet One's legacy aggregate quality was `0.5833`; no
+per-sample values were retained for that enrollment, so re-enrollment in even
+front lighting is needed to obtain three comparable individual measurements.
 After a volunteer test, summarize metrics with:
 
 ```bash

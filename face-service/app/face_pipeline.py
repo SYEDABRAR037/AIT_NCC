@@ -39,7 +39,7 @@ def quality_metrics(frame: np.ndarray, face: np.ndarray, min_face_px: int = 80) 
     score = min(1.0, max(0.0, min(blur / 180.0, 1.0) * 0.45 + min(brightness / 100.0, (255 - brightness) / 70.0, 1.0) * 0.35 + min(face_ratio / 0.18, 1.0) * 0.20))
     diagnostics = {"face_width_px": x2 - x, "face_height_px": y2 - y, "blur_metric": blur,
                    "mean_brightness": brightness, "face_area_ratio": face_ratio,
-                   "background_brightness": background_brightness}
+                   "background_brightness": background_brightness, "quality_score": score}
     if min(x2 - x, y2 - y) < min_face_px or face_ratio < 0.025:
         raise FacePipelineError("FACE_TOO_FAR", "Move closer to the camera.", diagnostics)
     if blur < 25:
@@ -52,6 +52,17 @@ def quality_metrics(frame: np.ndarray, face: np.ndarray, min_face_px: int = 80) 
         raise FacePipelineError("FACE_TOO_BRIGHT", "The face is overexposed.", diagnostics)
     return {"score": score, "blurVariance": blur, "meanBrightness": brightness,
             "backgroundBrightness": background_brightness, "faceAreaRatio": face_ratio}
+
+
+def enrollment_quality_min() -> float:
+    """Local enrollment-only score floor; distinct from PAD and match thresholds."""
+    try:
+        value = float(os.getenv("ENROLL_SAMPLE_QUALITY_MIN", "0.50"))
+    except ValueError as error:
+        raise FacePipelineError("ENROLL_QUALITY_CONFIG_INVALID", "ENROLL_SAMPLE_QUALITY_MIN must be numeric.") from error
+    if not 0.0 <= value <= 1.0:
+        raise FacePipelineError("ENROLL_QUALITY_CONFIG_INVALID", "ENROLL_SAMPLE_QUALITY_MIN must be between zero and one.")
+    return value
 
 
 def estimate_pose(face: np.ndarray) -> dict[str, float | str]:
@@ -185,7 +196,11 @@ class FacePipeline:
         min_face_px = int(os.getenv("MIN_FACE_PX", "80"))
         if min_face_px < 40 or min_face_px > 512:
             raise FacePipelineError("THRESHOLD_CONFIG_INVALID", "MIN_FACE_PX must be between 40 and 512.")
-        quality = quality_metrics(frame, face, min_face_px)
+        try:
+            quality = quality_metrics(frame, face, min_face_px)
+        except FacePipelineError as error:
+            error.diagnostics.setdefault("detection_score", float(face[14]))
+            raise
         aligned = self._recognizer.alignCrop(frame, face)
         vector = np.asarray(self._recognizer.feature(aligned), dtype=np.float32).reshape(-1)
         if vector.size != 128 or not np.isfinite(vector).all():
