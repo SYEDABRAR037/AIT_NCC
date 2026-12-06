@@ -566,6 +566,16 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               <Square size={13} />
               <span>End Attendance</span>
             </button>
+            {cameraRestartRequired && (
+              <button
+                type="button"
+                className="btn-primary btn-sm circular-scanner-restart-action"
+                data-testid="restart-camera-mobile"
+                onClick={() => void handleRestartCamera()}
+              >
+                <RefreshCw size={14} /> Restart camera
+              </button>
+            )}
             <button
               type="button"
               onClick={() => { stopCameraStream(); onClose(); }}
@@ -651,7 +661,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             </div>
 
             {cameraRestartRequired && (
-              <button type="button" className="btn-primary btn-sm" onClick={() => void handleRestartCamera()}>
+              <button type="button" className="btn-primary btn-sm circular-scanner-restart-action-desktop" onClick={() => void handleRestartCamera()}>
                 <RefreshCw size={14} /> Restart camera
               </button>
             )}

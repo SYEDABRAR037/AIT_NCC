@@ -60,17 +60,11 @@ body.scanner-page-lock {
   overflow: hidden;
 }
 
-@media (max-width: 900px) {
-  .circular-scanner-body {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
-    overflow-x: hidden;
-  }
-}
-
 .circular-scanner-header-actions { justify-content: flex-end; gap: 0.35rem !important; }
 .circular-scanner-header-actions .btn-sm { min-height: 40px; }
 .circular-scanner-manual-action { background: #14532d; border-color: #16a34a; color: #f0fdf4; }
+.circular-scanner-restart-action { display: none; }
+.circular-scanner-restart-action-desktop { display: inline-flex; }
 
 .circular-viewport-stage {
   min-width: 0;
@@ -261,9 +255,31 @@ body.scanner-page-lock {
 @media (max-width: 900px) {
   .circular-scanner-shell { max-width: none; }
   .circular-scanner-header { align-items: flex-start; }
-  .circular-scanner-body { overflow-y: auto; overflow-x: hidden; }
-  .circular-viewport-stage { height: auto; min-height: min-content; overflow: visible; }
-  .circular-side-panel { height: auto; overflow: visible; }
+  .circular-scanner-body {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+    overflow: hidden;
+    overflow-x: hidden;
+    padding: 0.45rem;
+  }
+  .circular-viewport-stage {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    justify-content: flex-start;
+  }
+  .circular-side-panel {
+    flex: 0 0 auto;
+    height: auto;
+    max-height: min(34vh, 300px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    gap: 0.45rem;
+  }
 }
 
 @media (max-width: 600px) {
@@ -271,5 +287,12 @@ body.scanner-page-lock {
   .circular-scanner-header-actions { justify-content: flex-start; width: 100%; }
   .circular-scanner-header-actions .btn-sm { min-height: 44px; padding: 0.35rem 0.45rem; font-size: 0.72rem; }
   .circular-scanner-body { padding: 0.35rem; }
+  .circular-scanner-header-actions { gap: 0.3rem !important; }
+  .circular-side-panel { max-height: clamp(138px, 24vh, 220px); }
   .circular-ring-wrapper { width: clamp(190px, 62vw, 250px); }
+}
+
+@media (max-width: 900px) {
+  .circular-scanner-restart-action { display: inline-flex; flex: 0 0 auto; }
+  .circular-scanner-restart-action-desktop { display: none; }
 }
