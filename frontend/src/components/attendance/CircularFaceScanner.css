@@ -24,6 +24,23 @@
   flex-direction: column;
 }
 
+.circular-scanner-shell:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  border-radius: 0;
+  overflow-y: auto;
+}
+
+.scanner-https-note { padding: 0.55rem 1.35rem; background: #3b2f13; color: #fde68a; font-size: 0.85rem; }
+.scanner-confirm-backdrop { position: fixed; inset: 0; z-index: 9600; display: grid; place-items: center; padding: 1rem; background: rgba(0,0,0,.72); }
+.scanner-confirm-card { width: min(100%, 32rem); padding: 1.25rem; border: 1px solid #475569; border-radius: 12px; background: #111822; color: #f8fafc; box-shadow: 0 20px 60px #0009; }
+.scanner-confirm-card p { color: #cbd5e1; line-height: 1.5; }
+.scanner-confirm-actions { display: flex; justify-content: flex-end; gap: .6rem; flex-wrap: wrap; }
+.scanner-remaining-list { max-height: 9rem; overflow: auto; display: grid; gap: .35rem; color: #e2e8f0; font-size: .82rem; }
+.scanner-remaining-list div { display: flex; justify-content: space-between; gap: .5rem; }
+.scanner-remaining-list span { color: #94a3b8; }
+
 .circular-scanner-header {
   display: flex;
   justify-content: space-between;

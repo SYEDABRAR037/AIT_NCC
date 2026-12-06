@@ -1,5 +1,6 @@
 import nodemailer, { Transporter } from 'nodemailer';
 import { escapeHtml } from '../utils/html';
+import { isLocalMailSinkRecipient, resolveLocalMailSinkConfig } from '../localMailSinkPolicy';
 
 interface SendOtpEmailParams {
   recipientEmail: string;
@@ -9,8 +10,25 @@ interface SendOtpEmailParams {
 }
 
 let transporter: Transporter | null = null;
+let localMailSinkTransporter: Transporter | null = null;
+
+const getLocalMailSinkTransporter = (host: string, port: number): Transporter => {
+  if (!localMailSinkTransporter) {
+    localMailSinkTransporter = nodemailer.createTransport({
+      host,
+      port,
+      secure: false,
+      ignoreTLS: true,
+      connectionTimeout: 2000,
+      greetingTimeout: 2000,
+      socketTimeout: 3000,
+    });
+  }
+  return localMailSinkTransporter;
+};
 
 export const getEmailProviderReadiness = () => {
+  const localSink = resolveLocalMailSinkConfig(process.env);
   const hasValue = (value?: string) => Boolean(value?.trim() && !/^your_.*$/i.test(value.trim()));
   const brevoConfigured = hasValue(process.env.BREVO_API_KEY)
     && hasValue(process.env.BREVO_SENDER_EMAIL);
@@ -20,7 +38,7 @@ export const getEmailProviderReadiness = () => {
     && hasValue(process.env.SMTP_USER || process.env.SMTP_FROM_EMAIL)
     && hasValue(process.env.SMTP_PASSWORD || process.env.GMAIL_APP_PASSWORD || process.env.MAIL_PASSWORD)
     && hasValue(process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER);
-  return { ready: brevoConfigured || relayConfigured || smtpConfigured, brevoConfigured, relayConfigured, smtpConfigured };
+  return { ready: Boolean(localSink) || brevoConfigured || relayConfigured || smtpConfigured, brevoConfigured, relayConfigured, smtpConfigured, localSinkConfigured: Boolean(localSink) };
 };
 
 export const getTransporter = (): Transporter => {
@@ -111,6 +129,27 @@ export const sendOtpEmail = async ({
   // Fail-closed test isolation: prevent any external HTTP relay or SMTP call during tests
   if (process.env.NODE_ENV === 'test' || process.env.PURE_MOCK_TEST === 'true') {
     return { success: true, messageId: `mock-email-${Date.now()}` };
+  }
+
+  // When opted in, route only fake local test accounts to Mailpit. Policy is
+  // re-evaluated per send so changing the environment cannot bypass the gate.
+  const localSink = resolveLocalMailSinkConfig(process.env);
+  if (localSink) {
+    if (!isLocalMailSinkRecipient(recipientEmail)) {
+      return { success: false, error: 'The local mail sink only accepts @ncc.local.test recipients.' };
+    }
+    try {
+      const info = await getLocalMailSinkTransporter(localSink.host, localSink.port).sendMail({
+        from: localSink.from,
+        to: recipientEmail,
+        subject: `NCC AIT Pune — ${purpose === 'registration' ? 'Verify your email' : purpose === 'login' ? 'Login verification code' : 'Account Recovery — One-Time Password (OTP)'}`,
+        text: `Dear ${cadetName || 'Cadet'},\n\nYour NCC verification OTP is:\n\n${otp}\n\nThis OTP is valid for 60 seconds only.\n\nRegards,\nNCC AIT Pune Local Test`,
+        html: `<p>Dear ${escapeHtml(cadetName || 'Cadet')},</p><p>Your NCC verification OTP is:</p><strong>${escapeHtml(otp)}</strong><p>This OTP is valid for 60 seconds only.</p>`,
+      });
+      return { success: true, messageId: info.messageId };
+    } catch {
+      return { success: false, error: 'Local mail sink is unavailable.' };
+    }
   }
 
   const { email: mailFrom, name: mailFromName } = resolveMailSender();

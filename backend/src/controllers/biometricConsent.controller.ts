@@ -4,6 +4,7 @@ import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { attendanceCadetInScope } from '../services/attendanceScope';
 import { getAuthorizedCadetIds } from './attendance.controller';
+import { getLocalFaceReadiness } from '../services/localFaceService.client';
 import {
   BiometricPolicyError,
   computePolicyTextHash,
@@ -18,10 +19,12 @@ export const BIOMETRIC_CONSENT_POLICY_HASH = computePolicyTextHash(BIOMETRIC_CON
 const ENROLLMENT_STATUS_VALUES = ['NOT_ENROLLED', 'PENDING', 'ENROLLED', 'REVOKED', 'FAILED'] as const;
 
 export const getBiometricPolicyNotice = async (_req: AuthRequest, res: Response): Promise<void> => {
+  const localReadiness = await getLocalFaceReadiness();
   res.json({
     success: true,
     providerCleared: false,
     biometricEnabled: false,
+    localReadiness,
     purpose: 'ATTENDANCE_1_TO_1',
     policyVersion: BIOMETRIC_CONSENT_POLICY_VERSION,
     policyText: BIOMETRIC_CONSENT_POLICY_TEXT,
@@ -212,12 +215,14 @@ export const getBiometricEnrollmentStatus = async (req: AuthRequest, res: Respon
     const rawStatus = enrollment?.status || 'NOT_ENROLLED';
     const enrollmentStatus = ENROLLMENT_STATUS_VALUES.includes(rawStatus as any) ? rawStatus : 'NOT_ENROLLED';
     const hasActiveConsent = Boolean(latestConsent && !latestConsent.revokedAt);
+    const localReadiness = await getLocalFaceReadiness();
 
     res.json({
       success: true,
       cadetId: requestedCadetId,
       biometricEnabled: false,
       providerCleared: false,
+      localReadiness,
       enrollmentStatus,
       hasActiveConsent,
       consent: latestConsent,

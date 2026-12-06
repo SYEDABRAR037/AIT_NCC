@@ -46,7 +46,7 @@ const app = express();
 const { port: PORT } = validateRuntimeConfig(process.env);
 
 const emailReadiness = getEmailProviderReadiness();
-console.info(`[OTP DELIVERY] Email provider configuration: ${emailReadiness.ready ? 'configured' : 'missing required settings'} (brevo=${emailReadiness.brevoConfigured}, relay=${emailReadiness.relayConfigured}, smtp=${emailReadiness.smtpConfigured}).`);
+console.info(`[OTP DELIVERY] Email provider configuration: ${emailReadiness.ready ? 'configured' : 'missing required settings'} (localSink=${emailReadiness.localSinkConfigured}, brevo=${emailReadiness.brevoConfigured}, relay=${emailReadiness.relayConfigured}, smtp=${emailReadiness.smtpConfigured}).`);
 const smsReadiness = getOtpSmsProviderReadiness();
 console.info(`[OTP DELIVERY] SMS providers configured: ${[
   smsReadiness.fast2smsConfigured ? 'Fast2SMS' : '',
@@ -146,13 +146,18 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   });
 });
 
-const server = app.listen(PORT, () => {
+const onListening = () => {
   console.log(`[NCC COMMAND SERVER] Running on port ${PORT}`);
   void processNotificationDeliveries();
   const notificationTimer = setInterval(() => { void processNotificationDeliveries(); }, 15_000);
   notificationTimer.unref();
   startAttendanceNotificationWorker();
-});
+};
+// Local single-PC installations may explicitly bind backend APIs to loopback;
+// production defaults retain the existing listener behavior.
+const server = process.env.NCC_LOCAL_BIND_LOOPBACK === 'true'
+  ? app.listen(PORT, '127.0.0.1', onListening)
+  : app.listen(PORT, onListening);
 
 // Graceful shutdown handling for container and process managers (Render, Koyeb, Docker)
 const handleShutdown = (signal: string) => {

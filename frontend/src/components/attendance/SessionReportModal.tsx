@@ -215,8 +215,8 @@ export const SessionReportModal: React.FC<SessionReportModalProps> = ({ sessionI
                 <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--navy-primary)' }}>{report.swSd?.seniorDivision?.present ?? 0}</div>
               </div>
               <div className="institutional-card">
-                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--navy-text-muted)' }}>UNCLASSIFIED CADETS</div>
-                <div style={{ fontSize: '1.4rem', fontWeight: 800, color: report.swSd?.complete ? 'var(--color-success)' : 'var(--color-error)' }}>{report.swSd?.unclassified ?? report.totals.totalRoster}</div>
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--navy-text-muted)' }}>UNCLASSIFIED ROSTER / PRESENT</div>
+                <div style={{ fontSize: '1.4rem', fontWeight: 800, color: report.swSd?.complete ? 'var(--color-success)' : 'var(--color-error)' }}>{report.swSd?.unclassified ?? report.totals.totalRoster} / {report.swSd?.unclassifiedPresent ?? 0}</div>
               </div>
               <div role="status" className="institutional-card" style={{ color: report.swSd?.complete ? 'var(--color-success)' : 'var(--color-error)' }}>
                 {report.swSd?.complete ? 'SW/SD totals cover the full roster.' : 'SW/SD totals are partial until every cadet has an administrator-verified classification.'}

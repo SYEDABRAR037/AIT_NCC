@@ -71,6 +71,16 @@ export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> =
 
   const enrollmentStatus = statusData?.enrollmentStatus || 'NOT_ENROLLED';
   const hasConsent = Boolean(statusData?.hasActiveConsent);
+  const localReadiness = statusData?.localReadiness;
+  const readinessLabel: Record<string, string> = {
+    READY: 'Local volunteer mode ready; production remains disabled.',
+    FLAG_OFF: 'Local biometric opt-in flags are off.',
+    HOSTED_RUNTIME_BLOCKED: 'Local volunteer mode is blocked on hosted runtimes.',
+    SERVICE_CONFIG_INVALID: 'Local face-service URL or shared-secret configuration is invalid.',
+    FACE_SERVICE_UNREACHABLE: 'Local face service is unreachable.',
+    MODEL_ARTIFACTS_NOT_CLEARED: 'Local model artifacts are not marked cleared for volunteer testing.',
+    MODEL_MISSING: 'Local face-service models are missing or not ready.',
+  };
 
   return (
     <div className="institutional-card" style={{ borderLeft: '4px solid var(--navy-primary)' }}>
@@ -104,7 +114,10 @@ export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> =
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: 'var(--navy-primary)', margin: '0.75rem 0' }}>
         <ShieldAlert size={16} />
         <span>
-          Camera enrollment status: <strong>{statusData?.providerCleared ? 'Provider Cleared' : 'Disabled pending biometric model & PAD clearance'}</strong>.
+          Camera enrollment status: <strong>{localReadiness?.localVolunteerEnabled
+            ? readinessLabel[localReadiness.reason] || 'Local readiness unavailable.'
+            : readinessLabel[localReadiness?.reason] || 'Production biometric attendance remains disabled.'}</strong>
+          {hasConsent && <span> Consent is recorded; consent alone does not create an enrollment. Staff enrollment appears in the local Senior Cadet panel when local mode is enabled.</span>}.
         </span>
       </div>
 
