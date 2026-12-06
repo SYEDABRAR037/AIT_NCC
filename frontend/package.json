@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && node ./scripts/generate-redirects.cjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:enrollment-modal-stability": "node tests/cadet-enrollment-modal-stability.test.mjs"
   },
   "dependencies": {
     "@vladmandic/face-api": "^1.7.15",
@@ -31,6 +32,7 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "react-test-renderer": "^19.3.0",
     "typescript": "~5.7.2",
     "vite": "^6.2.0"
   }
