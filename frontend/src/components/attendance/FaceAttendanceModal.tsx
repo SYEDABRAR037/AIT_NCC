@@ -63,6 +63,17 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   const localScannerReady = isLocalScannerReady({ localMode: localVolunteerMode, readiness: localReadiness });
 
   useEffect(() => {
+    const htmlOverflow = document.documentElement.style.overflow;
+    const bodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = htmlOverflow;
+      document.body.style.overflow = bodyOverflow;
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     if (localDevelopmentUi && !localVolunteerMode) {
       setLocalReadiness({ reason: 'FLAG_OFF', modelReady: false });
@@ -191,19 +202,26 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
     <div
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
-      style={{ position: 'fixed', inset: 0, zIndex: 1400, display: 'grid', placeItems: 'center', padding: '1rem', background: 'rgba(5, 17, 31, 0.82)' }}
+      style={{ position: 'fixed', inset: 0, zIndex: 1400, display: 'grid', placeItems: 'center', padding: '1rem', overflow: 'hidden', background: 'rgba(5, 17, 31, 0.82)' }}
     >
-      <section role="dialog" aria-modal="true" aria-labelledby="attendance-scanner-title" style={{ width: 'min(100%, 760px)', maxHeight: '92vh', overflow: 'auto', padding: '1.25rem', color: 'var(--color-background)', background: 'var(--navy-primary)', border: '1px solid var(--navy-border)', borderRadius: '14px' }}>
-        <header style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start' }}>
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="attendance-scanner-title"
+        data-testid="manual-attendance-dialog"
+        style={{ width: 'min(100%, 760px)', maxHeight: '92vh', minHeight: 0, overflow: 'hidden', padding: 0, display: 'flex', flexDirection: 'column', color: 'var(--color-background)', background: 'var(--navy-primary)', border: '1px solid var(--navy-border)', borderRadius: '14px', boxSizing: 'border-box' }}
+      >
+        <header data-testid="manual-attendance-header" style={{ flex: '0 0 auto', display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', padding: '1.25rem 1.25rem 0.75rem', borderBottom: '1px solid var(--navy-border)' }}>
           <div>
-            <h2 id="attendance-scanner-title" style={{ margin: 0 }}>Attendance session</h2>
+            <h2 id="attendance-scanner-title" style={{ margin: 0, color: 'var(--color-background)' }}>Attendance session</h2>
             <p style={{ margin: '0.35rem 0 0', color: 'var(--color-disabled)' }}>{session.title} · {session.activity}</p>
             <p style={{ margin: '0.25rem 0 0', color: 'var(--color-disabled)', fontSize: '0.82rem' }}>{session.targetPlatoon || 'Unit Contingent'} · {new Date(session.date).toLocaleDateString()}</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close attendance session panel" className="btn-secondary btn-sm"><X size={18} /></button>
+          <button type="button" onClick={onClose} aria-label="Close attendance session panel" className="btn-secondary btn-sm" style={{ flex: '0 0 auto', minWidth: 44, minHeight: 44, display: 'grid', placeItems: 'center' }}><X size={18} /></button>
         </header>
 
-        <div role="status" style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', margin: '1rem 0', padding: '0.85rem', border: '1px solid rgba(245, 158, 11, 0.5)', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)' }}>
+        <div data-testid="manual-attendance-scroll-body" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch', padding: '0.9rem 1.25rem 1rem', boxSizing: 'border-box' }}>
+        <div role="status" style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', margin: '0 0 1rem', padding: '0.85rem', border: '1px solid rgba(245, 158, 11, 0.5)', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)' }}>
           <AlertTriangle size={20} aria-hidden="true" />
           <div>
             <strong>{localDevelopmentUi ? (localScannerReady ? 'Local volunteer scanner ready' : 'Local face scanner unavailable') : 'Biometric verification unavailable'}</strong>
@@ -242,7 +260,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
         {loadingRoster && <p role="status"><Clock size={15} /> Loading authorized roster…</p>}
         {rosterError && <p role="alert" style={{ color: 'var(--color-error)' }}>{rosterError}</p>}
         {!loadingRoster && !rosterError && (
-          <div style={{ display: 'grid', gap: '0.45rem', maxHeight: '34vh', overflowY: 'auto' }}>
+          <div style={{ display: 'grid', gap: '0.45rem' }}>
             {filteredCadets.map((cadet) => {
               const present = cadet.attendanceStatus === 'PRESENT' || cadet.attendanceStatus === 'MANUAL_PRESENT';
               const marking = markingCadetId === cadet.id;
@@ -273,7 +291,8 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
             <span>Absent: <strong>{closedSummary.absent}</strong></span>
           </div>
         )}
-        <footer style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', marginTop: '1rem', paddingTop: '0.8rem', borderTop: '1px solid var(--navy-border)' }}>
+        </div>
+        <footer data-testid="manual-attendance-footer" style={{ flex: '0 0 auto', display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', marginTop: 0, padding: '0.8rem 1.25rem max(0.8rem, env(safe-area-inset-bottom))', borderTop: '1px solid var(--navy-border)', background: 'var(--navy-primary)' }}>
           {!sessionClosed && <button type="button" onClick={() => setEndConfirmationOpen(true)} className="btn-secondary btn-sm">End session</button>}
           <button type="button" onClick={onClose} className="btn-primary btn-sm">Close</button>
         </footer>
