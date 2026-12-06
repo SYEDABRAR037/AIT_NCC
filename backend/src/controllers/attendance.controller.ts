@@ -13,7 +13,7 @@ import {
   getSessionNotificationAuditLedger,
   maskPhoneNumber,
 } from '../services/attendanceNotification.service';
-import { clearLocalGallery, isLocalBiometricVolunteerEnabled } from '../services/localFaceService.client';
+import { clearLocalGallery, isLocalBiometricVolunteerEnabled, isLocalScanDiagnosticsEnabled } from '../services/localFaceService.client';
 import { appendLocalFaceMetrics, faceSeenToPresentMs } from '../services/localFaceMetrics.service';
 
 type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string; firstFaceSeenAt?: number; localDiagnostics?: any[] };
@@ -860,8 +860,9 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
     // dispatcher, and only after the attendance/audit transaction commits.
     enqueuePersistedAttendanceNotifications(notificationIds);
 
+    let faceToPresentMs: number | undefined;
     if (biometricProof?.firstFaceSeenAt !== undefined) {
-      const faceToPresentMs = faceSeenToPresentMs(biometricProof.firstFaceSeenAt);
+      faceToPresentMs = faceSeenToPresentMs(biometricProof.firstFaceSeenAt);
       if (biometricProof.localDiagnostics?.length) {
         biometricProof.localDiagnostics[0].faceToPresentMs = faceToPresentMs;
         try { await appendLocalFaceMetrics(biometricProof.localDiagnostics); } catch { /* local diagnostic storage cannot affect committed attendance */ }
@@ -879,6 +880,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       presentCount,
       simulationOnly,
       notifications: status === 'PRESENT' && !simulationOnly ? { sms: 'QUEUED', whatsapp: 'QUEUED' } : undefined,
+      ...(faceToPresentMs !== undefined && isLocalScanDiagnosticsEnabled() ? { faceToPresentMs } : {}),
       ...(biometricProof?.localDiagnostics ? { diagnostics: biometricProof.localDiagnostics } : {}),
     });
   } catch (error: any) {

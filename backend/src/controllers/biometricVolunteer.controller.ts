@@ -397,11 +397,14 @@ export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Respons
     if (challengeFirstSeenAt !== undefined) firstFaceSeenAt = challengeFirstSeenAt;
     for (const frame of frames) {
       const startedAt = Date.now();
+      // Use the submission time of the first frame whose server-side result
+      // contains a face. This includes inference and persistence time.
+      const frameSubmittedAt = performance.now();
       try {
         const decision = await postFrame(`/sessions/${encodeURIComponent(sessionId)}/verify`, frame.buffer,
           activeChallengeId ? { 'x-active-challenge-id': activeChallengeId } : {});
         decisions.push({ ...decision, activeFailure: decision.reason_code });
-        if (firstFaceSeenAt === null && Number.isFinite(decision.face_width_px) && decision.face_width_px > 0) firstFaceSeenAt = performance.now();
+        if (firstFaceSeenAt === null && Number.isFinite(decision.face_width_px) && decision.face_width_px > 0) firstFaceSeenAt = frameSubmittedAt;
         frameMetrics.push({ verdict: String(decision.verdict || 'UNKNOWN'), detectionScore: decision.detection_score ?? null,
           faceWidthPx: decision.face_width_px ?? null, faceHeightPx: decision.face_height_px ?? null,
           blur: decision.blur_metric ?? null, livenessScore: decision.liveness_score ?? null,
@@ -409,7 +412,7 @@ export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Respons
           roundTripMs: Date.now() - startedAt, confirmationState: 'AWAITING_FRAME_VOTES', blinkState: activeChallengeId ? 'CHALLENGE_PASSED' : 'NOT_REQUIRED' });
       } catch (error: any) {
         const diagnostic = error?.diagnostics || {};
-        if (firstFaceSeenAt === null && Number.isFinite(diagnostic.face_width_px) && diagnostic.face_width_px > 0) firstFaceSeenAt = performance.now();
+        if (firstFaceSeenAt === null && Number.isFinite(diagnostic.face_width_px) && diagnostic.face_width_px > 0) firstFaceSeenAt = frameSubmittedAt;
         const verdict = error?.message === 'NO_FACE' ? 'NO_FACE'
           : error?.message === 'MULTIPLE_FACES' ? 'MULTIPLE_FACES'
             : error?.message === 'SPOOF_SUSPECTED' ? 'SPOOF_SUSPECTED'

@@ -11,6 +11,15 @@
   overflow: hidden;
 }
 
+html.scanner-page-lock,
+body.scanner-page-lock {
+  height: 100% !important;
+  overflow: hidden !important;
+  overscroll-behavior: none;
+}
+
+body.scanner-page-lock { min-height: 0 !important; }
+
 .circular-scanner-shell {
   width: 100%;
   max-width: 1120px;
@@ -268,6 +277,7 @@
 .scanner-diagnostics-toggle span:last-child { color: #94a3b8; }
 
 .scanner-diagnostics-box {
+  box-sizing: border-box;
   height: 200px;
   max-height: 200px;
   overflow: auto;

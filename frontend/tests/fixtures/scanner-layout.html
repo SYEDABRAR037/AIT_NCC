@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scanner layout fixture</title>
+    <link rel="stylesheet" href="/src/styles/index.css" />
+    <link rel="stylesheet" href="/src/components/attendance/CircularFaceScanner.css" />
+    <style>
+      html, body { width: 100%; margin: 0; background: #070b12; }
+      body { min-height: 100vh; overflow-x: hidden; }
+      .fixture-background { height: 1600px; }
+      .fixture-counter { min-height: 48px; padding: .5rem; color: #f8fafc; background: #0c1118; text-align: center; }
+    </style>
+  </head>
+  <body>
+    <div class="fixture-background" aria-hidden="true"></div>
+    <div class="circular-scanner-backdrop" role="dialog" aria-label="Attendance Scanner Station">
+      <main class="circular-scanner-shell">
+        <header class="circular-scanner-header">
+          <div>
+            <div style="font-size:.72rem;color:#86efac;font-weight:700">NCC ATTENDANCE STATION · ACTIVE</div>
+            <h2 style="margin:.15rem 0 0;color:#f8fafc">Unit Fall-in</h2>
+            <div style="font-size:.78rem;color:#94a3b8">Training Parade · Unit Contingent</div>
+          </div>
+          <div class="circular-scanner-header-actions">
+            <button class="btn-secondary btn-sm circular-scanner-manual-action">Switch to Manual</button>
+            <button class="btn-primary btn-sm" style="background:#b91c1c">End Attendance</button>
+            <button class="btn-secondary btn-sm" aria-label="Close scanner">X</button>
+          </div>
+        </header>
+        <div class="circular-scanner-body">
+          <section class="circular-viewport-stage">
+            <div class="circular-ring-wrapper">
+              <div class="circular-ring-border state-success"></div>
+              <div class="circular-camera-mask"><div class="fixture-counter">Live camera</div></div>
+            </div>
+            <div style="max-width:460px;text-align:center;font-size:clamp(1.8rem,4vw,3.2rem);font-weight:800;color:#4ade80">
+              MH24SDA100301 — Cadet One — Marked Present
+            </div>
+            <div style="font-size:1.2rem;color:#86efac">Face seen → attendance saved: 1842 ms (1.84 s)</div>
+            <div class="circular-quality-pills"><span class="circular-quality-pill ok">Camera: Live</span><span class="circular-quality-pill">Session: ACTIVE</span></div>
+            <section class="scanner-diagnostics" aria-label="Local scan diagnostics">
+              <button id="diagnostics-toggle" type="button" class="scanner-diagnostics-toggle" aria-expanded="false"><span>Diagnostics</span><span>Show latest 5/5</span></button>
+              <div id="diagnostics-box" class="scanner-diagnostics-box" hidden>
+                <strong>Local diagnostics only · no frames or embeddings shown</strong>
+                <div class="scanner-diagnostics-table-wrap"><table style="width:100%;margin-top:8px;border-collapse:collapse"><tbody>
+                  <tr data-testid="diagnostic-row"><td>Frame 1</td><td>MATCH</td></tr>
+                  <tr data-testid="diagnostic-row"><td>Frame 2</td><td>MATCH</td></tr>
+                  <tr data-testid="diagnostic-row"><td>Frame 3</td><td>MATCH</td></tr>
+                  <tr data-testid="diagnostic-row"><td>Frame 4</td><td>FACE_DETECTED</td></tr>
+                  <tr data-testid="diagnostic-row"><td>Frame 5</td><td>MATCH</td></tr>
+                </tbody></table></div>
+              </div>
+            </section>
+          </section>
+          <aside class="circular-side-panel">
+            <div class="circular-panel-card"><div class="circular-stat-grid">
+              <div class="circular-stat-box">EXPECTED<br /><strong>3</strong></div>
+              <div class="circular-stat-box">PRESENT<br /><strong>1</strong></div>
+              <div class="circular-stat-box">REMAINING<br /><strong>2</strong></div>
+            </div></div>
+            <div class="circular-panel-card">LATEST CONFIRMATION</div>
+            <div class="circular-panel-card">REMAINING CADETS</div>
+          </aside>
+        </div>
+      </main>
+    </div>
+    <script>
+      document.querySelector('#diagnostics-toggle').addEventListener('click', (event) => {
+        const box = document.querySelector('#diagnostics-box');
+        box.hidden = !box.hidden;
+        event.currentTarget.setAttribute('aria-expanded', String(!box.hidden));
+      });
+      document.documentElement.classList.add('scanner-page-lock');
+      document.body.classList.add('scanner-page-lock');
+    </script>
+  </body>
+</html>

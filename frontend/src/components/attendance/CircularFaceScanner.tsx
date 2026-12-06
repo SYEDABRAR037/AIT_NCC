@@ -179,12 +179,14 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     platoonName: string;
     time: string;
     verificationStatus: string;
+    faceToPresentMs: number | null;
   } | null>(null);
   const [recentScans, setRecentScans] = useState<RecentScanEntry[]>([]);
   const [busyAction, setBusyAction] = useState<boolean>(false);
   const [manualFeedback, setManualFeedback] = useState<string>('');
   const [scanFailureTitle, setScanFailureTitle] = useState<string>('');
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [cameraRestartRequired, setCameraRestartRequired] = useState(false);
   const [fullscreenError, setFullscreenError] = useState('');
   const [localModelReady, setLocalModelReady] = useState(false);
   const [localGalleryTemplateCount, setLocalGalleryTemplateCount] = useState(0);
@@ -207,6 +209,20 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     apiBaseUrl: getApiBaseUrl(),
     pageHostname: typeof window !== 'undefined' ? window.location.hostname : '',
   });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    const rootAlreadyLocked = root.classList.contains('scanner-page-lock');
+    const bodyAlreadyLocked = body.classList.contains('scanner-page-lock');
+    root.classList.add('scanner-page-lock');
+    body.classList.add('scanner-page-lock');
+    return () => {
+      if (!rootAlreadyLocked) root.classList.remove('scanner-page-lock');
+      if (!bodyAlreadyLocked) body.classList.remove('scanner-page-lock');
+    };
+  }, []);
+
   const appendLocalFrameDiagnostic = (diagnostics: any, fallbackVerdict: string, roundTripMs: number, fallbackBlinkState: string) => {
     if (!showLocalDiagnostics) return;
     const row: LocalFrameDiagnostic = normalizeLocalFrameDiagnostic(diagnostics, fallbackVerdict, roundTripMs, fallbackBlinkState);
@@ -380,6 +396,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     resetTimerRef.current = window.setTimeout(() => {
       setScannerState('READY_TO_SCAN');
       setActiveChallengePrompt('');
+      setLastMatched(null);
     }, SUCCESS_CONFIRMATION_MS);
   }, []);
 
@@ -427,10 +444,36 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
         onClose();
         onOpenReport?.(session.id);
       } else {
+        setCameraRestartRequired(true);
         setManualFeedback(res.data?.message || `Attendance could not be ended (HTTP ${res.status}). Check the connection and retry.`);
+        try { await refreshLiveData(); } catch {
+          setManualFeedback((message) => `${message} Session state could not be refreshed; verify the session before restarting the camera.`);
+        }
       }
     } catch (error) {
+      setCameraRestartRequired(true);
       setManualFeedback(error instanceof Error ? `Attendance could not be ended: ${error.message}` : 'Attendance could not be ended. Check the connection and retry.');
+      try { await refreshLiveData(); } catch {
+        setManualFeedback((message) => `${message} Session state could not be refreshed; verify the session before restarting the camera.`);
+      }
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleRestartCamera = async () => {
+    if (busyAction) return;
+    if (sessionStatus !== 'ACTIVE') {
+      setManualFeedback('The session is not active. Resume it before restarting the camera.');
+      return;
+    }
+    setBusyAction(true);
+    setCameraError(null);
+    setManualFeedback('');
+    try {
+      await startCameraIfPermitted(providerCleared || (localVolunteerMode && localModelReady), selectedDeviceId || undefined);
+      if (streamRef.current) setCameraRestartRequired(false);
+      else setCameraRestartRequired(true);
     } finally {
       setBusyAction(false);
     }
@@ -486,6 +529,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           platoonName: cadet.platoonName || 'Assigned Platoon',
           time: nowStr,
           verificationStatus: 'MANUAL_VERIFIED',
+          faceToPresentMs: null,
         });
         setRecentScans((prev) => [
           { id: cadet.id, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: nowStr, method: 'MANUAL' },
@@ -584,10 +628,13 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
         let confirmationResetScheduled = false;
         if (response.ok && data?.success && data?.record?.cadet) {
           const cadet = data.record.cadet;
+          const faceToPresentMs = Number.isFinite(data?.faceToPresentMs)
+            ? Number(data.faceToPresentMs)
+            : (Array.isArray(data?.diagnostics) ? data.diagnostics.find((row: any) => Number.isFinite(row?.faceToPresentMs))?.faceToPresentMs ?? null : null);
           const now = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          setLastMatched({ fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || 'Assigned Platoon', time: now, verificationStatus: 'SERVER_VERIFIED' });
+          setLastMatched({ fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || 'Assigned Platoon', time: now, verificationStatus: 'SERVER_VERIFIED', faceToPresentMs });
           setRecentScans((previous) => [{ id: cadet.regimentalNumber, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: now, method: 'FACE' }, ...previous.slice(0, 5)]);
-          setManualFeedback(`${cadet.fullName} — ${cadet.regimentalNumber} — Marked Present`);
+          setManualFeedback('');
           setScannerState('SUCCESS');
           scheduleAutoReady();
           confirmationResetScheduled = true;
@@ -734,7 +781,12 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             <button type="button" className="btn-secondary btn-sm" onClick={() => void releaseScannerLease()} disabled={busyAction}>Release my scanner lease</button>
           </div>
         )}
-        {manualFeedback && <div role="status" aria-live="polite" style={{ background: '#17202e', color: '#e2e8f0', padding: '0.65rem 1.35rem', fontSize: '0.84rem' }}>{manualFeedback}</div>}
+        {manualFeedback && <div role="status" aria-live="polite" style={{ background: '#17202e', color: '#e2e8f0', padding: '0.65rem 1.35rem', fontSize: '0.84rem' }}>
+          {manualFeedback}
+          {cameraRestartRequired && <button type="button" className="btn-secondary btn-sm" style={{ marginLeft: '0.7rem' }} onClick={() => void handleRestartCamera()} disabled={busyAction || sessionStatus !== 'ACTIVE'} title={sessionStatus !== 'ACTIVE' ? 'Resume the session before restarting the camera.' : 'Restart the scanner camera'}>
+            {busyAction ? 'Restarting camera…' : 'Restart camera'}
+          </button>}
+        </div>}
         {fullscreenError && <div role="status" style={{ padding: '0.4rem 1.35rem', color: '#fcd34d' }}>{fullscreenError}</div>}
         {!window.isSecureContext && !isLocalDevHost && <div role="note" className="scanner-https-note">Camera access from another device requires HTTPS. Open this page through the college PC’s HTTPS address or use manual attendance.</div>}
 
@@ -794,6 +846,11 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               >
                 {scannerState === 'SUCCESS' && lastMatched ? attendanceConfirmation(lastMatched.regimentalNumber, lastMatched.fullName) : (scannerState === 'UNKNOWN_FACE' || scannerState === 'LIVENESS_FAILURE') && scanFailureTitle ? scanFailureTitle : copy.heading}
               </div>
+              {scannerState === 'SUCCESS' && lastMatched && <div data-testid="face-seen-to-present" aria-live="polite" style={{ marginTop: '0.3rem', color: '#86efac', fontWeight: 700, fontSize: 'clamp(1rem, 2vw, 1.35rem)' }}>
+                {lastMatched.faceToPresentMs === null
+                  ? 'Face seen → attendance saved: timing unavailable (enable local diagnostics)'
+                  : `Face seen → attendance saved: ${lastMatched.faceToPresentMs} ms (${(lastMatched.faceToPresentMs / 1000).toFixed(2)} s)`}
+              </div>}
               {activeChallengePrompt && <p data-testid="active-liveness-prompt" aria-live="assertive" style={{ margin: '0.45rem 0 0', color: '#fcd34d', fontWeight: 800, fontSize: '1.25rem' }}>{activeChallengePrompt}</p>}
               <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: '#94a3b8' }}>
                 {localVolunteerMode ? `Local volunteer only: server-side PAD and majority confirmation across ${scanFrameCount} frames. Production biometric attendance remains disabled.` : copy.detail}
@@ -917,6 +974,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               <div className="circular-panel-card" style={{ borderColor: '#166534', background: '#0e1b16' }}>
                 <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4ade80' }}>LATEST CONFIRMATION</div>
                 <div style={{ fontSize: '1rem', fontWeight: 700, marginTop: '0.2rem' }}>{attendanceConfirmation(lastMatched.regimentalNumber, lastMatched.fullName)}</div>
+                {lastMatched.faceToPresentMs !== null && <div style={{ fontSize: '0.82rem', color: '#86efac', marginTop: '0.2rem' }}>{lastMatched.faceToPresentMs} ms ({(lastMatched.faceToPresentMs / 1000).toFixed(2)} s) face seen → saved</div>}
                 <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
                   {lastMatched.regimentalNumber} · {lastMatched.platoonName}
                 </div>
