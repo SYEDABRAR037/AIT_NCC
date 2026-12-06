@@ -48,8 +48,9 @@ async function run(): Promise<void> {
   // MOCK: guard/controller tests use synthetic requests and Prisma stubs;
   // no camera frames, face service, or database connection is used.
   const enrollDenied = response();
-  await enrollVolunteerFace({ user: { id: 'SYNTH-CADET', role: 'CADET' }, body: { cadetId: 'SYNTH-CADET' }, files: [] } as any, enrollDenied as any);
-  assert.equal(enrollDenied.statusCode, 403, 'cadets cannot use staff-mediated enrollment');
+  await enrollVolunteerFace({ user: { id: 'SYNTH-CADET', role: 'CADET' }, body: { cadetId: 'SYNTH-OTHER-CADET' }, files: [] } as any, enrollDenied as any);
+  assert.equal(enrollDenied.statusCode, 403, 'cadets cannot enroll another account');
+  assert.equal(enrollDenied.body.code, 'BIOMETRIC_SUBJECT_MISMATCH');
   const scanDenied = response();
   await scanVolunteerFaceAttendance({ user: { id: 'SYNTH-CADET', role: 'CADET' }, params: { sessionId: 'SYNTH-SESSION' }, files: [] } as any, scanDenied as any);
   assert.equal(scanDenied.statusCode, 403, 'cadets cannot operate attendance scanning');
@@ -118,7 +119,7 @@ async function run(): Promise<void> {
 
   console.log('[PASS] MOCK 2-of-3 consensus rejects split, single, and non-match votes.');
   console.log('[PASS] AES-256-GCM stores and reads a server-generated SFace descriptor without exposing plaintext.');
-  console.log('[PASS] MOCK authorization denies cadet scanning/enrollment and staff enrollment without cadet-authored consent.');
+  console.log('[PASS] MOCK authorization denies cadet scanning and cross-account enrollment; staff enrollment still requires cadet-authored consent.');
 }
 
 void run().catch((error) => { console.error(error); process.exitCode = 1; });

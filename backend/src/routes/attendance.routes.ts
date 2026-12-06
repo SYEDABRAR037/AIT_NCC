@@ -247,7 +247,7 @@ router.post(
 // Biometric Enrollment (Store 128-d face descriptors)
 router.post(
   '/biometrics/enroll/analyze-sample',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  requireRole(['CADET', 'PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
   denyUnclearedBiometricProvider,
   biometricSample,
   analyzeVolunteerEnrollmentSample
@@ -255,7 +255,7 @@ router.post(
 
 router.post(
   '/biometrics/enroll',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  requireRole(['CADET', 'PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
   denyUnclearedBiometricProvider,
   biometricFrames,
   enrollVolunteerFace

@@ -16,6 +16,16 @@ type UploadedFrame = { buffer: Buffer; mimetype: string; size: number };
 const challengeStartedAt = new Map<string, number>();
 const framesFrom = (req: AuthRequest): UploadedFrame[] => Array.isArray(req.files) ? req.files as UploadedFrame[] : [];
 const isOperator = (role: string) => ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(role);
+const isCadetSelfEnrollment = (role: string) => role === 'CADET';
+
+function enrollmentSubjectId(req: AuthRequest): string | null {
+  if (!req.user) return null;
+  if (isCadetSelfEnrollment(req.user.role)) {
+    const suppliedId = typeof req.body?.cadetId === 'string' ? req.body.cadetId.trim() : '';
+    return suppliedId && suppliedId !== req.user.id ? null : req.user.id;
+  }
+  return isOperator(req.user.role) ? String(req.body?.cadetId || '').trim() || null : null;
+}
 const cosine = (left: number[], right: number[]) => {
   let dot = 0; let a = 0; let b = 0;
   for (let i = 0; i < 128; i++) { dot += left[i] * right[i]; a += left[i] ** 2; b += right[i] ** 2; }
@@ -140,16 +150,19 @@ export const safeEnrollmentDiagnostics = (result: any) => ({
 export const analyzeVolunteerEnrollmentSample = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!isOperator(req.user.role)) { res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return; }
+    if (!isOperator(req.user.role) && !isCadetSelfEnrollment(req.user.role)) { res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return; }
     if (!isLocalBiometricVolunteerEnabled()) { res.status(503).json({ success: false, code: 'LOCAL_VOLUNTEER_MODE_REQUIRED' }); return; }
     const sampleCount = configuredEnrollmentSampleCount();
     const frame = (req as AuthRequest & { file?: UploadedFrame }).file;
-    const cadetId = String(req.body?.cadetId || '').trim();
+    const cadetId = enrollmentSubjectId(req);
+    if (isCadetSelfEnrollment(req.user.role) && !cadetId) { res.status(403).json({ success: false, code: 'BIOMETRIC_SUBJECT_MISMATCH', message: 'Cadets may enroll only their own face.' }); return; }
     if (!frame || frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024 || !cadetId) {
       res.status(400).json({ success: false, code: 'ENROLLMENT_SAMPLE_REQUIRED' }); return;
     }
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
-    if (!attendanceCadetInScope(authorizedIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
+    if (!isCadetSelfEnrollment(req.user.role)) {
+      const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
+      if (!attendanceCadetInScope(authorizedIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
+    }
     const cadet = await prisma.user.findFirst({ where: { id: cadetId, role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } }, select: { id: true } });
     if (!cadet) { res.status(404).json({ success: false, code: 'ACTIVE_CADET_REQUIRED' }); return; }
     const consent = await prisma.biometricConsent.findFirst({
@@ -179,15 +192,18 @@ export const analyzeVolunteerEnrollmentSample = async (req: AuthRequest, res: Re
 export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!isOperator(req.user.role)) { res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return; }
+    if (!isOperator(req.user.role) && !isCadetSelfEnrollment(req.user.role)) { res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return; }
     const sampleCount = configuredEnrollmentSampleCount();
-    const cadetId = String(req.body?.cadetId || '').trim();
+    const cadetId = enrollmentSubjectId(req);
+    if (isCadetSelfEnrollment(req.user.role) && !cadetId) { res.status(403).json({ success: false, code: 'BIOMETRIC_SUBJECT_MISMATCH', message: 'Cadets may enroll only their own face.' }); return; }
     const frames = framesFrom(req);
     if (!cadetId || frames.length !== sampleCount || frames.some((frame) => frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024)) {
       res.status(400).json({ success: false, code: 'ENROLLMENT_SAMPLES_REQUIRED', message: `Capture ${sampleCount} valid JPEG samples for the selected cadet.` }); return;
     }
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
-    if (!attendanceCadetInScope(authorizedIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
+    if (!isCadetSelfEnrollment(req.user.role)) {
+      const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
+      if (!attendanceCadetInScope(authorizedIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
+    }
     const cadet = await prisma.user.findFirst({ where: { id: cadetId, role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } }, select: { id: true, fullName: true } });
     if (!cadet) { res.status(404).json({ success: false, code: 'ACTIVE_CADET_REQUIRED' }); return; }
     const consent = await prisma.biometricConsent.findFirst({ where: { subjectCadetId: cadetId, purpose: 'ATTENDANCE_1_TO_1', providerType: 'SUBJECT', revokedAt: null }, orderBy: { consentedAt: 'desc' } });
@@ -224,9 +240,13 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
     await prisma.$transaction(async (tx) => {
       // Recheck current authorization and the cadet-authored consent at the
       // final write boundary. Revocation during camera capture must win.
-      const currentScope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
-      if (!attendanceCadetInScope(currentScope.authorizedCadetIds, cadetId)) {
-        throw Object.assign(new Error('CADET_OUT_OF_SCOPE'), { code: 'CADET_OUT_OF_SCOPE' });
+      if (isCadetSelfEnrollment(req.user!.role)) {
+        if (cadetId !== req.user!.id) throw Object.assign(new Error('BIOMETRIC_SUBJECT_MISMATCH'), { code: 'BIOMETRIC_SUBJECT_MISMATCH' });
+      } else {
+        const currentScope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
+        if (!attendanceCadetInScope(currentScope.authorizedCadetIds, cadetId)) {
+          throw Object.assign(new Error('CADET_OUT_OF_SCOPE'), { code: 'CADET_OUT_OF_SCOPE' });
+        }
       }
       const currentCadet = await tx.user.findFirst({ where: { id: cadetId, role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } }, select: { id: true } });
       if (!currentCadet) throw Object.assign(new Error('ACTIVE_CADET_REQUIRED'), { code: 'ACTIVE_CADET_REQUIRED' });
@@ -262,7 +282,7 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
       res.status(201).json({ success: true, cadetId, enrollmentStatus: 'ENROLLED', sampleCount, enrolledAt, qualityScore, rawFramesPersisted: false, localVolunteerOnly: true });
   } catch (error: any) {
     if (error?.code === 'P2034' || error?.code === 'P2002') { res.status(409).json({ success: false, code: 'ENROLLMENT_CONCURRENT_UPDATE' }); return; }
-    if (error?.code === 'POSSIBLE_DUPLICATE_FACE' || error?.code === 'ACTIVE_SUBJECT_CONSENT_REQUIRED' || error?.code === 'CADET_OUT_OF_SCOPE' || error?.code === 'ACTIVE_CADET_REQUIRED') {
+    if (error?.code === 'POSSIBLE_DUPLICATE_FACE' || error?.code === 'ACTIVE_SUBJECT_CONSENT_REQUIRED' || error?.code === 'CADET_OUT_OF_SCOPE' || error?.code === 'ACTIVE_CADET_REQUIRED' || error?.code === 'BIOMETRIC_SUBJECT_MISMATCH') {
       const status = error.code === 'ACTIVE_CADET_REQUIRED' ? 404 : 409;
       res.status(status).json({ success: false, code: error.code, message: error.code === 'POSSIBLE_DUPLICATE_FACE' ? 'This face may already be enrolled to another account. Ask an administrator to review.' : 'Authorization, cadet status, or consent changed before enrollment could be saved.' }); return;
     }

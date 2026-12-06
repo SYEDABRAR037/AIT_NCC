@@ -6,6 +6,8 @@ const scanner = readFileSync(new URL('../src/components/attendance/FaceAttendanc
 const circularScanner = readFileSync(new URL('../src/components/attendance/CircularFaceScanner.tsx', import.meta.url), 'utf8');
 const localReadiness = readFileSync(new URL('../src/utils/localBiometricReadiness.mjs', import.meta.url), 'utf8');
 const enrollment = readFileSync(new URL('../src/components/attendance/FaceEnrollmentModal.tsx', import.meta.url), 'utf8');
+const cadetBiometricCard = readFileSync(new URL('../src/components/attendance/CadetBiometricStatusCard.tsx', import.meta.url), 'utf8');
+const cadetProfile = readFileSync(new URL('../src/components/shells/CadetProfileView.tsx', import.meta.url), 'utf8');
 const joinNcc = readFileSync(new URL('../src/components/home/JoinNCC.tsx', import.meta.url), 'utf8');
 const adminDirectory = readFileSync(new URL('../src/components/shells/RoleShellView.tsx', import.meta.url), 'utf8');
 const accountSecurity = readFileSync(new URL('../src/components/shells/AccountSecurityView.tsx', import.meta.url), 'utf8');
@@ -35,6 +37,16 @@ test('face enrollment camera and submission require an explicit local volunteer 
   assert.match(enrollment, /Local development and consenting volunteer testing only/);
   assert.match(enrollment, /Manual attendance remains available/);
   assert.doesNotMatch(enrollment, /faceapi|loadFromUri|detectAllFaces/);
+});
+
+test('cadet profile offers own enrollment only after consent and local readiness, and reports enrollment date', () => {
+  assert.match(cadetProfile, /auth\.user\?\.role === 'CADET' && String\(auth\.user\?\.id\) === String\(displayUser\?\.id\)/);
+  assert.match(cadetProfile, /cadetId=\{String\(auth\.user\.id\)\}/);
+  assert.match(cadetBiometricCard, /hasConsent && enrollmentStatus !== 'ENROLLED' && localReadiness\?\.reason === 'READY'/);
+  assert.match(cadetBiometricCard, /Enroll my face/);
+  assert.match(cadetBiometricCard, /Face attendance: \{enrollmentStatus === 'ENROLLED'/);
+  assert.match(cadetBiometricCard, /toLocaleDateString\(\)/);
+  assert.match(cadetBiometricCard, /<FaceEnrollmentModal[\s\S]*?selfService/);
 });
 
 test('real scanner sends configured temporary frames only in explicit local mode and keeps a manual fallback', () => {

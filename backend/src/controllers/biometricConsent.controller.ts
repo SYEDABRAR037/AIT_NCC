@@ -137,7 +137,7 @@ export const recordBiometricConsent = async (req: AuthRequest, res: Response): P
 
     res.status(201).json({
       success: true,
-      message: 'Explicit biometric consent recorded. Face capture remains disabled until provider security clearance is completed.',
+      message: 'Explicit biometric consent recorded. Face capture is available only in explicitly opted-in local volunteer mode; production remains disabled.',
       consent: {
         id: created.consent.id,
         purpose: created.consent.purpose,

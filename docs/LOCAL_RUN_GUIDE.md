@@ -368,11 +368,18 @@ own explicit consent; a staff member cannot grant consent for them.
    before using the camera so manual fallback is independently checked.
 2. **Enrollment second.** As the consenting volunteer, sign in to their own
    cadet account, open Profile, and use the voluntary biometric consent card
-   to grant consent. In the Senior Cadet Panel open Face
-   Enrollment, select only that authorized volunteer, confirm identity, and
-   capture the configured 3–5 frontal samples automatically. Verify the
-   displayed status and that raw images were not stored. Revoke consent
-   afterward and confirm the template is removed.
+   to review and grant consent. Once local readiness is `READY`, choose
+   **Enroll my face** in that same profile section; camera access and capture
+   stay unavailable before active consent. The cadet's authenticated account
+   is the only enrollment subject, regardless of any client-supplied ID. The
+   Senior Cadet Panel's **My Cadets → Local face enrollment / consent status**
+   remains an assisted fallback, but staff cannot grant consent. Either route
+   uses the same configured 3–5 frontal auto-captured samples, quality and
+   passive-liveness checks, encrypted template storage, and server-side
+   duplicate-face check. After success, the profile shows **Face attendance:
+   Enrolled** and the enrollment date; the next attendance session loads the
+   enrolled, consented template automatically. Revoke consent from the cadet
+   profile afterward and confirm the template is removed.
 3. **Scanner third.** Open an active local test session as an authorized
    operator and acquire the scanner lease. The volunteer may then scan. Confirm
    the backend prompts **Blink once** after detecting a centered, live face.

@@ -5,7 +5,7 @@ import { isLocalVolunteerUiEnabled } from '../../utils/localBiometricReadiness.m
 import { localCameraContextError, localCameraErrorMessage } from '../../utils/localCameraErrors.mjs';
 import { enrollmentCaptureProgress, enrollmentFailureMessage, enrollmentHoldProgress, enrollmentPoses, enrollmentSampleCount, ENROLLMENT_SAMPLE_INTERVAL_MS } from '../../utils/faceEnrollmentCapture.mjs';
 
-interface FaceEnrollmentModalProps { cadetId: string; cadetName: string; regimentalNumber: string; onClose: () => void }
+interface FaceEnrollmentModalProps { cadetId: string; cadetName: string; regimentalNumber: string; selfService?: boolean; onClose: () => void }
 
 const localVolunteerUiEnabled = isLocalVolunteerUiEnabled({
   development: import.meta.env.DEV,
@@ -24,7 +24,7 @@ const readinessMessages: Record<string, string> = {
   ACTIVE_LIVENESS_UNAVAILABLE: 'The server-side blink detector is missing or unavailable. Check the Face Landmarker model and MediaPipe installation.',
 };
 
-export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetId, cadetName, regimentalNumber, onClose }) => {
+export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetId, cadetName, regimentalNumber, selfService = false, onClose }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastSampleCaptureAtRef = useRef<number | null>(null);
@@ -194,7 +194,7 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
     <div className="modal-backdrop face-enrollment-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <section className="institutional-modal-card face-enrollment-dialog" role="dialog" aria-modal="true" aria-labelledby="face-enrollment-title">
         <header className="face-enrollment-header">
-          <div className="face-enrollment-title-group"><span className="face-enrollment-icon"><ShieldAlert size={22} /></span><div><span className="face-enrollment-eyebrow">FACE ENROLLMENT</span><h2 id="face-enrollment-title">{localVolunteerUiEnabled ? 'Local Volunteer Enrollment' : 'Biometric Enrollment Unavailable'}</h2></div></div>
+          <div className="face-enrollment-title-group"><span className="face-enrollment-icon"><ShieldAlert size={22} /></span><div><span className="face-enrollment-eyebrow">FACE ENROLLMENT</span><h2 id="face-enrollment-title">{!localVolunteerUiEnabled ? 'Biometric Enrollment Unavailable' : selfService ? 'Face attendance enrollment' : 'Local Volunteer Enrollment'}</h2></div></div>
           <button type="button" className="face-enrollment-close" onClick={close} aria-label="Close face enrollment"><X size={19} /></button>
         </header>
         <div className="face-enrollment-content">
@@ -202,7 +202,7 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
             <div style={{ fontSize: '1.35rem', fontWeight: 800 }}>{cadetName}</div>
             <div style={{ fontSize: '1.1rem', fontWeight: 700, marginTop: '.2rem' }}>Regimental number: {regimentalNumber || 'Not available'}</div>
           </div>
-          <div className="face-enrollment-notice"><h3>{cadetName}</h3><p>Cadet ID: {cadetId}</p><p>Enrollment status: <strong>{statusData?.enrollmentStatus || 'Loading'}</strong></p><p>Consent: <strong>{hasConsent ? 'Active subject consent recorded' : 'No active consent'}</strong></p><p>Guided samples required: <strong>{sampleCount}</strong></p></div>
+          <div className="face-enrollment-notice"><h3>{selfService ? 'Your account' : cadetName}</h3>{!selfService && <p>Cadet ID: {cadetId}</p>}<p>Enrollment status: <strong>{statusData?.enrollmentStatus || 'Loading'}</strong></p><p>Consent: <strong>{hasConsent ? 'Active subject consent recorded' : 'No active consent'}</strong></p><p>Guided samples required: <strong>{sampleCount}</strong></p></div>
           {!hasConsent && <p role="status" className="face-enrollment-guidance"><strong>This cadet must grant consent from their own account.</strong> Log in using regimental number <strong>{regimentalNumber || 'not available'}</strong> and grant biometric consent there. The staff panel cannot grant consent for the cadet.</p>}
           {!localVolunteerUiEnabled ? <p className="face-enrollment-guidance">Camera capture is disabled because the frontend local-volunteer flag is off. Consent must be granted by the cadet while logged in to their own account. Manual attendance remains available.</p> : <>
             <p className="face-enrollment-guidance">Local development and consenting volunteer testing only. Production activation remains disabled. The selected cadet must have already granted their own consent from their account.</p>
@@ -222,7 +222,7 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
                   <div style={{ height: '100%', width: `${enrollmentCaptureProgress(samples.length, sampleCount, captureHoldProgress)}%`, background: '#16794b', transition: 'width 100ms linear' }} />
                 </div>
               </div>}
-              {samples.length === sampleCount && <button type="button" className="btn-primary btn-sm" onClick={() => void submitEnrollment()} disabled={!hasConsent || !localServiceReady || busy}>Enroll {cadetName}</button>}
+              {samples.length === sampleCount && <button type="button" className="btn-primary btn-sm" onClick={() => void submitEnrollment()} disabled={!hasConsent || !localServiceReady || busy}>{selfService ? 'Enroll my face' : `Enroll ${cadetName}`}</button>}
             </div>
             {hasConsent && !localServiceReady && <p role="status" className="face-enrollment-guidance">{readinessMessages[statusData?.localReadiness?.reason] || 'Local face service readiness is unavailable.'} Camera preview is allowed, but enrollment capture is disabled.</p>}
           </>}
