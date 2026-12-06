@@ -70,10 +70,10 @@ class FacePipelineContractTests(unittest.TestCase):
         self.assertEqual(estimate_pose(turned)["pose"], "TURNED_TOO_FAR")
         up = front.copy()
         up[9] = 45
-        self.assertEqual(estimate_pose(up)["pose"], "UP")
+        self.assertEqual(estimate_pose(up)["pose"], "FRONT")
         down = front.copy()
         down[9] = 60
-        self.assertEqual(estimate_pose(down)["pose"], "DOWN")
+        self.assertEqual(estimate_pose(down)["pose"], "FRONT")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ export function localReadinessMessage(reason) {
     FACE_SERVICE_UNREACHABLE: 'The backend cannot reach the local face service.',
     MODEL_ARTIFACTS_NOT_CLEARED: 'The face-service model artifacts have not passed the local integrity check.',
     MODEL_MISSING: 'The face-service models are missing or not ready.',
+    ACTIVE_LIVENESS_UNAVAILABLE: 'The face-service models are ready, but the server-side blink detector is missing or unavailable.',
     BACKEND_UNAVAILABLE: 'The local backend could not return biometric readiness. Confirm it is running and retry.',
     READY: 'Local face service and models are ready. Session gallery and scanner-lease status are checked when the scanner opens.',
   };

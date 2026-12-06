@@ -339,12 +339,14 @@ session open. ANO/Admin can release another operator's lease from the conflict
 banner. Only the current owner or ANO/Admin is authorized to release it.
 
 Guided enrollment uses `ENROLL_SAMPLE_COUNT` in the ignored root
-`.env.local`. It defaults to `3` and accepts only `3`, `4`, or `5`. The ordered
-poses are front, slight left, slight right; `4` adds up; `5` adds down. Restart
-the backend after changing it. The consent-status response sends the active
-count to the frontend, so the progress bar, prompts, and backend enforcement
-stay aligned. Auto-capture needs a live pose/quality/liveness pass held for
-500 ms; it does not bypass any server check.
+`.env.local`. It defaults to `3` and accepts only `3`, `4`, or `5`. Every
+sample is frontal: face the camera, stay centered, and keep still. The first
+sample is captured as soon as quality and passive liveness pass; later samples
+are spaced about one second apart. The consent-status response provides the
+configured count, and the backend independently enforces that many FRONT
+samples. Restart the backend after changing the count. Duplicate-face checks,
+subject consent, quality, and passive-liveness checks still apply to every
+enrollment.
 
 Buttons prefixed **Simulation only** exercise display states only. They do not
 run face recognition, mark attendance, or show a simulated identity as a real
@@ -368,12 +370,16 @@ own explicit consent; a staff member cannot grant consent for them.
    cadet account, open Profile, and use the voluntary biometric consent card
    to grant consent. In the Senior Cadet Panel open Face
    Enrollment, select only that authorized volunteer, confirm identity, and
-   capture five samples. Verify the displayed status and that raw images were
-   not stored. Revoke consent afterward and confirm the template is removed.
+   capture the configured 3–5 frontal samples automatically. Verify the
+   displayed status and that raw images were not stored. Revoke consent
+   afterward and confirm the template is removed.
 3. **Scanner third.** Open an active local test session as an authorized
    operator and acquire the scanner lease. The volunteer may then scan. Confirm
-   the backend requires 2 matching decisions out of 3, records the result via
-   the canonical attendance writer, and displays “Cadet Name — Marked Present”.
+   the backend prompts **Blink once** after detecting a centered, live face.
+   Blink within about two seconds; only then does it require 2 matching
+   recognition decisions out of 3. The server verifies the same face throughout
+   the challenge and records the result via the canonical attendance writer,
+   displaying “REGIMENTAL NUMBER — NAME — Marked Present”.
    Test a duplicate scan, stop the session, and confirm all camera tracks stop.
 
 Do not use the local evaluation tool with cadet data. A volunteer manifest, if
@@ -419,11 +425,27 @@ they never contain images, embeddings, cadet names, or IDs. The `.local` folder
 is gitignored. Do not enable diagnostics on hosted environments.
 
 The scanner captures majority-vote frames 100 ms apart and polls for the next
-scan every 250 ms. Local diagnostics include the backend-measured time from
-the first returned face-detection result in the scan batch through the
-persisted PRESENT write. After a consenting volunteer has tried the scanner,
-the summary command reports p50/p95 for both frame round-trip and face-seen-to-
-present samples. No webcam result is assumed from these configured timings.
+scan every 250 ms. It prompts the active liveness challenge after the server
+detects a centered face. The default `ACTIVE_LIVENESS=blink` requires a blink
+within two seconds after that prompt; `random` picks blink or a slight left/right
+turn; `off` disables only the active challenge and still requires the existing
+passive PAD. Keep `blink` for normal local volunteer checks. Set this value in
+the ignored backend and face-service local env files and restart both services.
+The face-service must have the checksum-verified `face_landmarker.task` and
+MediaPipe runtime or it fails closed. Face Landmarker is used only server-side;
+browser-reported blink results are never trusted.
+
+An active blink prompt is an additional check, not proof against video replay:
+a blink challenge alone does not stop a replayed video that contains a blink.
+Test replay and printed/screen photos under supervision and treat any accepted
+spoof as a stop-work blocker. Passive PAD remains mandatory on the challenge
+and recognition frames.
+
+Local diagnostics include the backend-measured time from the first successful
+challenge face detection through the persisted PRESENT write. After a
+consenting volunteer has tried the scanner, the summary command reports p50/p95
+for frame round-trip and face-seen-to-present samples. No webcam result is
+assumed from these configured timings.
 
 `SCAN_CONFIRM_FRAMES` must be the same odd value (3 to 9) in the backend and
 frontend env. The backend requires a strict majority on the same identity.
@@ -439,3 +461,16 @@ python3 scripts/summarize-scan-metrics.py backend/.local/scan-metrics.jsonl
 A printed photo, screen photo, or replay producing any `MATCH` is a stop-work
 blocker. Existing synthetic model smoke tests are not a substitute for those
 volunteer trials; no real-device accuracy conclusion is claimed.
+
+
+### Active blink model and licensing notes
+
+The blink detector uses pinned MediaPipe Face Landmarker task assets. The
+upstream MediaPipe Face Mesh V2 model card states Apache-2.0; this is evidence
+for the documented model, not a complete legal determination for every bundled
+asset. The task bundle is checksum-pinned by `face-service/scripts/download_models.py`
+and downloaded locally rather than committed. Model training-data provenance,
+the exact task-bundle packaging/licensing scope, and NCC institutional approval
+remain unresolved and gate any production use. Reference: [Face Landmarker
+documentation](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker?tab=Python),
+[Face Mesh V2 model card](https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Face%20Mesh%20V2.pdf).

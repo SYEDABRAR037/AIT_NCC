@@ -1,18 +1,14 @@
 export const ENROLLMENT_POSES = [
-  { key: 'FRONT', label: 'Look straight ahead' },
-  { key: 'LEFT', label: 'Turn slightly left' },
-  { key: 'RIGHT', label: 'Turn slightly right' },
-  { key: 'UP', label: 'Tilt your chin slightly up' },
-  { key: 'DOWN', label: 'Tilt your chin slightly down' },
+  { key: 'FRONT', label: 'Look straight at the camera' },
 ];
-export const ENROLLMENT_CAPTURE_HOLD_MS = 500;
+export const ENROLLMENT_SAMPLE_INTERVAL_MS = 1000;
 
 export function enrollmentSampleCount(value) {
   return Number.isInteger(value) && value >= 3 && value <= 5 ? value : 3;
 }
 
 export function enrollmentPoses(count) {
-  return ENROLLMENT_POSES.slice(0, enrollmentSampleCount(count));
+  return Array.from({ length: enrollmentSampleCount(count) }, () => ENROLLMENT_POSES[0]);
 }
 
 export function enrollmentFailureMessage(reason) {
@@ -22,7 +18,7 @@ export function enrollmentFailureMessage(reason) {
     FACE_TOO_FAR: 'Too far: move closer until your face fills more of the circle.',
     FACE_BLURRY: 'Blurry: hold still and wait for the camera to focus.',
     FACE_TOO_BRIGHT: 'Too bright: move away from direct light or glare.',
-    TURNED_TOO_FAR: 'Turned too far: face the camera and turn only slightly for this pose.',
+    TURNED_TOO_FAR: 'Turned too far: face straight toward the camera for this frontal sample.',
     LIVENESS_FAILED: 'Liveness failed: remain still and try again in person.',
     MULTIPLE_FACES: 'Multiple faces: make sure only the cadet is visible.',
     NO_FACE: 'No face detected: center the face in the circle.',
@@ -37,6 +33,6 @@ export function enrollmentCaptureProgress(samplesCaptured, count, holdPercent = 
 }
 
 export function enrollmentHoldProgress(startedAt, now) {
-  const heldFor = Math.max(0, now - startedAt);
-  return { percent: Math.min(100, Math.round(heldFor / ENROLLMENT_CAPTURE_HOLD_MS * 100)), complete: heldFor >= ENROLLMENT_CAPTURE_HOLD_MS };
+  const elapsed = Math.max(0, now - startedAt);
+  return { percent: Math.min(100, Math.round(elapsed / ENROLLMENT_SAMPLE_INTERVAL_MS * 100)), complete: elapsed >= ENROLLMENT_SAMPLE_INTERVAL_MS };
 }

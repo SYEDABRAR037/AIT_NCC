@@ -3,7 +3,7 @@ import { Camera, ShieldAlert, X } from 'lucide-react';
 import { getAuthToken, resolveApiUrl } from '../../utils/api';
 import { isLocalVolunteerUiEnabled } from '../../utils/localBiometricReadiness.mjs';
 import { localCameraContextError, localCameraErrorMessage } from '../../utils/localCameraErrors.mjs';
-import { enrollmentCaptureProgress, enrollmentFailureMessage, enrollmentHoldProgress, enrollmentPoses, enrollmentSampleCount } from '../../utils/faceEnrollmentCapture.mjs';
+import { enrollmentCaptureProgress, enrollmentFailureMessage, enrollmentHoldProgress, enrollmentPoses, enrollmentSampleCount, ENROLLMENT_SAMPLE_INTERVAL_MS } from '../../utils/faceEnrollmentCapture.mjs';
 
 interface FaceEnrollmentModalProps { cadetId: string; cadetName: string; regimentalNumber: string; onClose: () => void }
 
@@ -21,11 +21,13 @@ const readinessMessages: Record<string, string> = {
   FACE_SERVICE_UNREACHABLE: 'The backend cannot reach the local face service.',
   MODEL_ARTIFACTS_NOT_CLEARED: 'Local model artifacts are not marked cleared for volunteer testing.',
   MODEL_MISSING: 'The local face service is running, but one or more model files are missing or not ready.',
+  ACTIVE_LIVENESS_UNAVAILABLE: 'The server-side blink detector is missing or unavailable. Check the Face Landmarker model and MediaPipe installation.',
 };
 
 export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetId, cadetName, regimentalNumber, onClose }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const lastSampleCaptureAtRef = useRef<number | null>(null);
   const [statusData, setStatusData] = useState<any>(null);
   const [streamReady, setStreamReady] = useState(false);
   const [previewReady, setPreviewReady] = useState(false);
@@ -58,7 +60,6 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
     if (!captureStarted || previewOnly || !previewReady || !hasConsent || !localServiceReady || samples.length >= sampleCount) return;
     let active = true;
     let timer: number | undefined;
-    let validPoseSince: number | null = null;
     const analyzeCurrentFrame = async () => {
       const video = videoRef.current;
       if (!active) return;
@@ -80,37 +81,33 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
         const data = await response.json().catch(() => ({}));
         if (!active) return;
         if (!response.ok || !data?.success) {
-          validPoseSince = null;
           setCaptureHoldProgress(0);
           setFeedback(data?.code === 'ACTIVE_SUBJECT_CONSENT_REQUIRED'
             ? `Consent is missing. The cadet must grant it from their own account using regimental number ${regimentalNumber || 'not available'}.`
             : data?.message || `Sample analysis failed (${data?.code || response.status}).`);
         } else if (!data.accepted) {
-          validPoseSince = null;
           setCaptureHoldProgress(0);
           setFeedback(enrollmentFailureMessage(data.reason || data.verdict || 'UNKNOWN'));
         } else {
           const expected = poses[samples.length];
           if (data.pose !== expected.key) {
-            validPoseSince = null;
             setCaptureHoldProgress(0);
-            const poseNames: Record<string, string> = { FRONT: 'front', LEFT: 'slightly left', RIGHT: 'slightly right', UP: 'slightly up', DOWN: 'slightly down', TURNED_TOO_FAR: 'turned too far' };
-            setFeedback(data.pose === 'TURNED_TOO_FAR' ? enrollmentFailureMessage('TURNED_TOO_FAR') : `Face is live, but turned ${poseNames[data.pose] || 'in an unrecognized direction'}. ${expected.label} for sample ${samples.length + 1}/${sampleCount}.`);
+            setFeedback(data.pose === 'TURNED_TOO_FAR' ? enrollmentFailureMessage('TURNED_TOO_FAR') : `Keep facing forward for sample ${samples.length + 1}/${sampleCount}.`);
           } else {
             const now = Date.now();
-            validPoseSince ??= now;
-            const hold = enrollmentHoldProgress(validPoseSince, now);
-            setCaptureHoldProgress(hold.percent);
-            if (hold.complete) {
+            const previousCapture = lastSampleCaptureAtRef.current;
+            const cadence = previousCapture === null ? { percent: 100, complete: true } : enrollmentHoldProgress(previousCapture, now);
+            setCaptureHoldProgress(cadence.percent);
+            if (previousCapture === null || cadence.complete) {
               setSamples((previous) => [...previous, frame]);
-              validPoseSince = null;
+              lastSampleCaptureAtRef.current = now;
               setCaptureHoldProgress(0);
-              setFeedback(samples.length + 1 < sampleCount ? `Sample ${samples.length + 1}/${sampleCount} captured. Next: ${poses[samples.length + 1].label}.` : 'All samples passed. Review and enroll to finish.');
-            } else setFeedback(`Good position — hold for ${Math.max(0, 500 - (now - validPoseSince))} ms.`);
+              setFeedback(samples.length + 1 < sampleCount ? `Frontal sample ${samples.length + 1}/${sampleCount} captured. Keep facing forward; next sample in about one second.` : 'All frontal samples passed. Review and enroll to finish.');
+            } else setFeedback(`Good frontal frame. Next sample in about ${Math.ceil((ENROLLMENT_SAMPLE_INTERVAL_MS - (now - previousCapture)) / 100) / 10} seconds.`);
           }
         }
       } catch (error) {
-        if (active) { validPoseSince = null; setCaptureHoldProgress(0); setFeedback(error instanceof Error ? error.message : 'Local face-service sample analysis failed.'); }
+        if (active) { setCaptureHoldProgress(0); setFeedback(error instanceof Error ? error.message : 'Local face-service sample analysis failed.'); }
       }
       if (active) timer = window.setTimeout(analyzeCurrentFrame, 120);
     };

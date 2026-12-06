@@ -1,6 +1,6 @@
 export interface EnrollmentPose { key: string; label: string }
 export const ENROLLMENT_POSES: EnrollmentPose[];
-export const ENROLLMENT_CAPTURE_HOLD_MS: number;
+export const ENROLLMENT_SAMPLE_INTERVAL_MS: number;
 export function enrollmentSampleCount(value: unknown): number;
 export function enrollmentPoses(count: number): EnrollmentPose[];
 export function enrollmentFailureMessage(reason: string): string;

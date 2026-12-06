@@ -23,6 +23,7 @@ import { stopMediaStreamTracks } from '../../utils/stopMediaStreamTracks.mjs';
 import { isLocalScannerReady, isLocalVolunteerUiEnabled, isLoopbackHost, localReadinessMessage } from '../../utils/localBiometricReadiness.mjs';
 import { useAuth } from '../../context/AuthContext';
 import { SCAN_FRAME_GAP_MS, SCAN_POLL_INTERVAL_MS } from '../../utils/scanCaptureTiming.mjs';
+import { activeLivenessFailureMessage, activeLivenessPrompt, attendanceConfirmation } from '../../utils/activeLivenessUi.mjs';
 
 export type ScannerUiState =
   | 'INITIALIZING'
@@ -188,6 +189,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
   const [localGalleryTemplateCount, setLocalGalleryTemplateCount] = useState(0);
   const [localGalleryState, setLocalGalleryState] = useState<'unknown' | 'empty' | 'loaded'>('unknown');
   const [localDiagnostics, setLocalDiagnostics] = useState<LocalFrameDiagnostic[]>([]);
+  const [activeChallengePrompt, setActiveChallengePrompt] = useState('');
   const scanInFlightRef = useRef(false);
 
   const localVolunteerMode = isLocalVolunteerUiEnabled({
@@ -349,6 +351,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
     resetTimerRef.current = window.setTimeout(() => {
       setScannerState('READY_TO_SCAN');
+      setActiveChallengePrompt('');
     }, 2400);
   }, []);
 
@@ -482,20 +485,53 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
       scanInFlightRef.current = true;
       setScannerState('FACE_DETECTED');
       try {
-        const captured: Blob[] = [];
-        for (let index = 0; index < scanFrameCount; index++) {
+        const captureFrame = async (): Promise<Blob> => {
           const canvas = document.createElement('canvas');
           canvas.width = video.videoWidth; canvas.height = video.videoHeight;
           const context = canvas.getContext('2d');
           if (!context || !canvas.width || !canvas.height) throw new Error('Camera frame is not ready.');
           context.drawImage(video, 0, 0, canvas.width, canvas.height);
-          captured.push(await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Unable to capture scan frame.')), 'image/jpeg', 0.88)));
+          return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Unable to capture scan frame.')), 'image/jpeg', 0.88));
+        };
+        const postChallengeFrame = async (path: string, frame: Blob) => {
+          const form = new FormData();
+          if (!leaseToken) throw new Error('Scanner lease is unavailable. Reopen the active session to acquire scanner control.');
+          form.append('leaseToken', leaseToken);
+          form.append('frame', frame, 'challenge.jpg');
+          const response = await fetch(resolveApiUrl(path), {
+            method: 'POST', headers: { Authorization: `Bearer ${getAuthToken() || ''}` }, body: form,
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || !data?.success) throw Object.assign(new Error(data?.message || 'Active liveness verification failed.'), { code: data?.code || 'ACTIVE_LIVENESS_UNAVAILABLE' });
+          return data;
+        };
+        setActiveChallengePrompt('Checking one centered, live face…');
+        const initialFrame = await captureFrame();
+        const challenge = await postChallengeFrame(`/api/attendance/sessions/${session.id}/active-liveness/start`, initialFrame);
+        let activeChallengeId: string | undefined = challenge.action === 'OFF' ? undefined : challenge.challengeId;
+        if (activeChallengeId) {
+          const action = activeLivenessPrompt(challenge.action);
+          setActiveChallengePrompt(action);
+          const deadline = performance.now() + Math.min(Number(challenge.windowMs) || 2000, 2000);
+          let passed = false;
+          while (performance.now() <= deadline) {
+            const challengeFrame = await captureFrame();
+            const result = await postChallengeFrame(`/api/attendance/sessions/${session.id}/active-liveness/${encodeURIComponent(activeChallengeId)}/frame`, challengeFrame);
+            if (result.state === 'CHALLENGE_PASSED') { passed = true; break; }
+            await new Promise((resolve) => window.setTimeout(resolve, 70));
+          }
+          if (!passed) throw Object.assign(new Error('No blink detected in time. Please try again.'), { code: 'BLINK_NOT_DETECTED' });
+        }
+        const captured: Blob[] = [];
+        for (let index = 0; index < scanFrameCount; index++) {
+          captured.push(await captureFrame());
           if (index < scanFrameCount - 1) await new Promise((resolve) => window.setTimeout(resolve, SCAN_FRAME_GAP_MS));
         }
         setScannerState('VERIFYING');
         const form = new FormData();
         if (!leaseToken) throw new Error('Scanner lease is unavailable. Reopen the active session to acquire scanner control.');
         form.append('leaseToken', leaseToken);
+        if (activeChallengeId) form.append('activeChallengeId', activeChallengeId);
         captured.forEach((frame, index) => form.append('frames', frame, `scan-${index + 1}.jpg`));
         const response = await fetch(resolveApiUrl(`/api/attendance/sessions/${session.id}/scan`), {
           method: 'POST', headers: { Authorization: `Bearer ${getAuthToken() || ''}` }, body: form,
@@ -510,7 +546,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           const cadet = data.record.cadet;
           const now = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' });
           setLastMatched({ fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || 'Assigned Platoon', time: now, verificationStatus: 'SERVER_VERIFIED' });
-          setRecentScans((previous) => [{ id: cadet.id, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: now, method: 'FACE' }, ...previous.slice(0, 5)]);
+          setRecentScans((previous) => [{ id: cadet.regimentalNumber, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: now, method: 'FACE' }, ...previous.slice(0, 5)]);
           setManualFeedback(`${cadet.fullName} — ${cadet.regimentalNumber} — Marked Present`);
           setScannerState('SUCCESS');
           if (soundEnabled) playSubtleSuccessTone();
@@ -518,17 +554,23 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
         } else if (data?.code === 'ALREADY_MARKED' || data?.duplicate) {
           setScannerState('ALREADY_MARKED');
           await refreshLiveData();
-        } else if (data?.code === 'LIVENESS_FAILED') {
-          setManualFeedback('Liveness could not be confirmed. No attendance was written.'); setScannerState('LIVENESS_FAILURE');
+        } else if (['LIVENESS_FAILED', 'SPOOF_SUSPECTED', 'BLINK_NOT_DETECTED', 'BLINK_TOO_EARLY'].includes(data?.code)) {
+          setManualFeedback(data?.message || 'Spoof suspected or blink not detected. No attendance was written.'); setScannerState('LIVENESS_FAILURE');
+        } else if (data?.code === 'FACE_CHANGED_DURING_CHALLENGE') {
+          setManualFeedback(data?.message || 'Face changed during challenge. One cadet must stay centered.'); setScannerState('UNKNOWN_FACE');
+        } else if (data?.code === 'MULTIPLE_FACES') {
+          setManualFeedback(data?.message || 'Multiple faces detected. Scan one cadet at a time.'); setScannerState('UNKNOWN_FACE');
+        } else if (data?.code === 'NOT_ENROLLED') {
+          setManualFeedback(data?.message || 'This face is not enrolled. Use manual attendance.'); setScannerState('UNKNOWN_FACE');
         } else {
           setManualFeedback(data?.message || 'No confident identity match. Use manual attendance if needed.'); setScannerState('UNKNOWN_FACE');
         }
         scheduleAutoReady();
-      } catch (error) {
-        setManualFeedback(error instanceof TypeError
+      } catch (error: any) {
+        setManualFeedback(activeLivenessFailureMessage(error?.code) || (error instanceof TypeError
           ? 'Face service or network is unavailable. Check the service and use manual attendance.'
-          : error instanceof Error ? error.message : 'Face scan failed. Manual attendance remains available.');
-        setScannerState('UNKNOWN_FACE'); scheduleAutoReady();
+          : error instanceof Error ? error.message : 'Face scan failed. Manual attendance remains available.'));
+        setScannerState(['BLINK_NOT_DETECTED', 'BLINK_TOO_EARLY', 'SPOOF_SUSPECTED'].includes(error?.code) ? 'LIVENESS_FAILURE' : 'UNKNOWN_FACE'); scheduleAutoReady();
       } finally { scanInFlightRef.current = false; }
     }, SCAN_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
@@ -689,8 +731,9 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                         : '#f8fafc',
                 }}
               >
-                {scannerState === 'SUCCESS' && lastMatched ? `${lastMatched.fullName} — ${lastMatched.regimentalNumber} — Marked Present` : copy.heading}
+                {scannerState === 'SUCCESS' && lastMatched ? attendanceConfirmation(lastMatched.regimentalNumber, lastMatched.fullName) : copy.heading}
               </div>
+              {activeChallengePrompt && <p data-testid="active-liveness-prompt" aria-live="assertive" style={{ margin: '0.45rem 0 0', color: '#fcd34d', fontWeight: 800, fontSize: '1.25rem' }}>{activeChallengePrompt}</p>}
               <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: '#94a3b8' }}>
                 {localVolunteerMode ? `Local volunteer only: server-side PAD and majority confirmation across ${scanFrameCount} frames. Production biometric attendance remains disabled.` : copy.detail}
               </p>
@@ -811,7 +854,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             {lastMatched && (
               <div className="circular-panel-card" style={{ borderColor: '#166534', background: '#0e1b16' }}>
                 <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4ade80' }}>LATEST CONFIRMATION</div>
-                <div style={{ fontSize: '1rem', fontWeight: 700, marginTop: '0.2rem' }}>{lastMatched.fullName} — {lastMatched.regimentalNumber} — Marked Present</div>
+                <div style={{ fontSize: '1rem', fontWeight: 700, marginTop: '0.2rem' }}>{attendanceConfirmation(lastMatched.regimentalNumber, lastMatched.fullName)}</div>
                 <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
                   {lastMatched.regimentalNumber} · {lastMatched.platoonName}
                 </div>
@@ -920,7 +963,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                 </div>
                 {recentScans.map((entry) => (
                   <div key={`${entry.id}-${entry.time}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', padding: '0.25rem 0', borderBottom: '1px solid #1e293b' }}>
-                    <span>{entry.fullName} — {entry.regimentalNumber} — Marked Present</span>
+                    <span>{attendanceConfirmation(entry.regimentalNumber, entry.fullName)}</span>
                     <span style={{ color: '#86efac' }}>{entry.time} · {entry.method}</span>
                   </div>
                 ))}

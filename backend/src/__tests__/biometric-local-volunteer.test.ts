@@ -4,7 +4,8 @@ import { BIOMETRIC_CONSENT_PURPOSE, buildBiometricPayload, decryptBiometricPaylo
 import { confirmTwoOfThree } from '../services/biometricConsensus.service';
 import { prisma } from '../db';
 import * as attendanceController from '../controllers/attendance.controller';
-import { analyzeVolunteerEnrollmentSample, enrollVolunteerFace, safeEnrollmentDiagnostics, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
+import { toBiometricAttendanceConfirmation } from '../controllers/attendance.controller';
+import { analyzeVolunteerEnrollmentSample, enrollVolunteerFace, safeEnrollmentDiagnostics, scanVolunteerFaceAttendance, startVolunteerActiveLiveness, observeVolunteerActiveLiveness } from '../controllers/biometricVolunteer.controller';
 import { isExpectedEnrollmentPose } from '../services/biometricEnrollmentCapture.service';
 
 const response = () => ({ statusCode: 200, body: undefined as any,
@@ -79,9 +80,18 @@ async function run(): Promise<void> {
   assert.equal(Object.hasOwn(safeDiagnostics, 'embedding'), false);
   assert.equal(Object.hasOwn(safeDiagnostics, 'phone'), false);
   assert.equal(Object.hasOwn(safeDiagnostics, 'fullName'), false);
-  assert.deepEqual(['FRONT', 'LEFT', 'RIGHT', 'UP', 'DOWN'].map((pose, index) => isExpectedEnrollmentPose(index, pose, 5)), [true, true, true, true, true]);
-  assert.equal(isExpectedEnrollmentPose(1, 'FRONT'), false, 'backend rejects a frontal sample in the prompted-left slot');
-  assert.equal(isExpectedEnrollmentPose(5, 'DOWN'), false, 'backend rejects extra samples');
+  assert.deepEqual(['FRONT', 'FRONT', 'FRONT', 'FRONT', 'FRONT'].map((pose, index) => isExpectedEnrollmentPose(index, pose, 5)), [true, true, true, true, true]);
+  assert.deepEqual(['FRONT', 'FRONT', 'FRONT'].map((pose, index) => isExpectedEnrollmentPose(index, pose, 3)), [true, true, true]);
+  assert.equal(isExpectedEnrollmentPose(5, 'FRONT'), false, 'backend rejects extra samples');
+  const confirmation = toBiometricAttendanceConfirmation({ id: 'SYNTH-RECORD', status: 'PRESENT', createdAt: new Date(0), cadet: { id: 'SYNTH-CADET', fullName: 'Synthetic Cadet', regimentalNumber: 'MH24SDA100301', phone: '+10000000000', email: 'cadet@example.invalid' } });
+  assert.deepEqual(confirmation.cadet, { fullName: 'Synthetic Cadet', regimentalNumber: 'MH24SDA100301' });
+
+  const challengeStartDenied = response();
+  await startVolunteerActiveLiveness({ user: { id: 'SYNTH-CADET', role: 'CADET' }, params: { sessionId: 'SYNTH-SESSION' }, body: {} } as any, challengeStartDenied as any);
+  assert.equal(challengeStartDenied.statusCode, 403, 'cadets cannot issue scanner challenges');
+  const challengeFrameDenied = response();
+  await observeVolunteerActiveLiveness({ user: { id: 'SYNTH-CADET', role: 'CADET' }, params: { sessionId: 'SYNTH-SESSION', challengeId: 'synthetic' }, body: {} } as any, challengeFrameDenied as any);
+  assert.equal(challengeFrameDenied.statusCode, 403, 'cadets cannot submit scanner challenge frames');
 
   const originals = {
     authorized: attendanceController.getAuthorizedCadetIds,

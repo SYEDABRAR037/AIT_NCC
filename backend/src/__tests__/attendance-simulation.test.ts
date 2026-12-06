@@ -20,7 +20,7 @@ async function run(): Promise<void> {
     },
   });
   assert.equal(biometricConfirmation.cadet.regimentalNumber, 'TEST-C01');
-  assert.deepEqual(Object.keys(biometricConfirmation.cadet).sort(), ['fullName', 'id', 'regimentalNumber']);
+  assert.deepEqual(Object.keys(biometricConfirmation.cadet).sort(), ['fullName', 'regimentalNumber']);
   assert.equal(Object.hasOwn(biometricConfirmation, 'confidenceScore'), false);
   assert.equal(Object.hasOwn(biometricConfirmation, 'verificationAttemptId'), false);
 

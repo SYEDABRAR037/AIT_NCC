@@ -27,7 +27,7 @@ export type LocalFaceReadiness = {
   localVolunteerEnabled: boolean;
   serviceReachable: boolean;
   modelReady: boolean;
-  reason: 'FLAG_OFF' | 'HOSTED_RUNTIME_BLOCKED' | 'SERVICE_CONFIG_INVALID' | 'FACE_SERVICE_UNREACHABLE' | 'MODEL_ARTIFACTS_NOT_CLEARED' | 'MODEL_MISSING' | 'READY';
+  reason: 'FLAG_OFF' | 'HOSTED_RUNTIME_BLOCKED' | 'SERVICE_CONFIG_INVALID' | 'FACE_SERVICE_UNREACHABLE' | 'MODEL_ARTIFACTS_NOT_CLEARED' | 'MODEL_MISSING' | 'ACTIVE_LIVENESS_UNAVAILABLE' | 'READY';
 };
 
 /** Safe local-only diagnostic. It only contacts a validated loopback service and returns no secret or model data. */
@@ -45,6 +45,7 @@ export async function getLocalFaceReadiness(env = process.env, fetcher: typeof f
     const health: any = await response.json();
     if (!health.model_artifacts_cleared) return { localVolunteerEnabled: true, serviceReachable: true, modelReady: false, reason: 'MODEL_ARTIFACTS_NOT_CLEARED' };
     if (!health.model_ready) return { localVolunteerEnabled: true, serviceReachable: true, modelReady: false, reason: 'MODEL_MISSING' };
+    if (Object.hasOwn(health, 'active_liveness_ready') && !health.active_liveness_ready) return { localVolunteerEnabled: true, serviceReachable: true, modelReady: false, reason: 'ACTIVE_LIVENESS_UNAVAILABLE' };
     return { localVolunteerEnabled: true, serviceReachable: true, modelReady: true, reason: 'READY' };
   } catch {
     return { localVolunteerEnabled: true, serviceReachable: false, modelReady: false, reason: 'FACE_SERVICE_UNREACHABLE' };
@@ -61,11 +62,11 @@ function faceServiceConfig(env = process.env): { baseUrl: string; secret: string
   return { baseUrl, secret };
 }
 
-export async function postFrame(path: string, frame: Buffer): Promise<any> {
+export async function postFrame(path: string, frame: Buffer, extraHeaders: Record<string, string> = {}): Promise<any> {
   const { baseUrl, secret } = faceServiceConfig();
   const response = await fetch(`${baseUrl}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'image/jpeg', 'x-service-secret': secret },
+    headers: { 'content-type': 'image/jpeg', 'x-service-secret': secret, ...extraHeaders },
     body: new Uint8Array(frame),
     signal: AbortSignal.timeout(12_000),
   });

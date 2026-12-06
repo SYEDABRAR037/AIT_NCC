@@ -70,10 +70,6 @@ def estimate_pose(face: np.ndarray) -> dict[str, float | str]:
         pose = "LEFT"
     elif yaw <= -0.14:
         pose = "RIGHT"
-    elif pitch < 0.34:
-        pose = "UP"
-    elif pitch > 0.66:
-        pose = "DOWN"
     else:
         pose = "FRONT"
     return {"pose": pose, "pose_yaw": yaw, "pose_pitch": pitch}
@@ -218,7 +214,9 @@ class FacePipeline:
             "embedding": vector.tolist(),
             "quality": quality,
             "pad": {"live": live, "score": live_score, "modelVotes": class_indices},
-            "face": {"width": int(face[2]), "height": int(face[3]), "detectorScore": float(face[14])},
+            "face": {"width": int(face[2]), "height": int(face[3]), "detectorScore": float(face[14]),
+                     "centerXRatio": float((face[0] + face[2] / 2) / width),
+                     "centerYRatio": float((face[1] + face[3] / 2) / height)},
             "pose": pose,
         }
 

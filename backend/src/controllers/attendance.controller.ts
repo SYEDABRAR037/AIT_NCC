@@ -26,7 +26,6 @@ export function toBiometricAttendanceConfirmation(record: any) {
     status: record.status,
     createdAt: record.createdAt,
     cadet: {
-      id: record.cadet.id,
       fullName: record.cadet.fullName,
       regimentalNumber: record.cadet.regimentalNumber,
     },

@@ -15,6 +15,8 @@ async function run() {
   assert.equal(missing.reason, 'MODEL_ARTIFACTS_NOT_CLEARED');
   const modelMissing = await getLocalFaceReadiness(baseEnv, async () => new Response(JSON.stringify({ model_artifacts_cleared: true, model_ready: false })));
   assert.equal(modelMissing.reason, 'MODEL_MISSING');
+  const blinkMissing = await getLocalFaceReadiness(baseEnv, async () => new Response(JSON.stringify({ model_artifacts_cleared: true, model_ready: true, active_liveness_ready: false })));
+  assert.equal(blinkMissing.reason, 'ACTIVE_LIVENESS_UNAVAILABLE');
   const ready = await getLocalFaceReadiness(baseEnv, async () => new Response(JSON.stringify({ model_artifacts_cleared: true, model_ready: true })));
   assert.deepEqual(ready, { localVolunteerEnabled: true, serviceReachable: true, modelReady: true, reason: 'READY' });
   console.log('PASS local face readiness gate diagnostics');

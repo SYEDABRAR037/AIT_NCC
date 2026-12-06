@@ -4,6 +4,9 @@ import test from 'node:test';
 import { localCameraContextError, localCameraErrorMessage } from '../src/utils/localCameraErrors.mjs';
 
 const enrollment = readFileSync(new URL('../src/components/attendance/FaceEnrollmentModal.tsx', import.meta.url), 'utf8');
+const enrollmentCapture = readFileSync(new URL('../src/utils/faceEnrollmentCapture.mjs', import.meta.url), 'utf8');
+const activeLivenessUi = readFileSync(new URL('../src/utils/activeLivenessUi.mjs', import.meta.url), 'utf8');
+const scannerFile = readFileSync(new URL('../src/components/attendance/CircularFaceScanner.tsx', import.meta.url), 'utf8');
 const shell = readFileSync(new URL('../src/components/shells/RoleShellView.tsx', import.meta.url), 'utf8');
 
 test('camera permission errors identify the browser error and explain recovery', () => {
@@ -29,17 +32,16 @@ test('modal reports the selected cadet and directs missing consent to the cadet 
 });
 
 test('guided enrollment auto-analyzes one frame and captures only the expected live pose', () => {
-  assert.match(enrollment, /FRONT.*Look straight ahead/);
-  assert.match(enrollment, /LEFT.*Turn slightly left/);
-  assert.match(enrollment, /RIGHT.*Turn slightly right/);
-  assert.match(enrollment, /UP.*Tilt your chin slightly up/);
-  assert.match(enrollment, /DOWN.*Tilt your chin slightly down/);
+  assert.match(enrollment, /FRONTAL samples|frontal sample/i);
+  assert.match(enrollmentCapture, /ENROLLMENT_SAMPLE_INTERVAL_MS = 1000/);
+  assert.match(enrollment, /data.pose !== expected.key/);
+  assert.doesNotMatch(enrollment, /Turn slightly left|Turn slightly right|Tilt your chin/);
   assert.match(enrollment, /enroll\/analyze-sample/);
   assert.match(enrollment, /data\.accepted/);
-  assert.match(enrollment, /data\.pose !== expected\.key/);
-  assert.match(enrollment, /Guided capture progress: \{samples\.length\}\/5/);
+  assert.match(enrollment, /Guided capture progress: \{samples\.length\}\/\{sampleCount\}/);
+  assert.match(enrollment, /previousCapture === null \|\| cadence.complete/);
   assert.doesNotMatch(enrollment, /Capture 5 samples/);
-  for (const reason of ['FACE_TOO_DARK', 'FACE_TOO_FAR', 'FACE_BLURRY', 'LIVENESS_FAILED', 'MULTIPLE_FACES']) assert.ok(enrollment.includes(reason));
+  for (const reason of ['FACE_TOO_DARK', 'FACE_BACKLIT', 'FACE_TOO_FAR', 'FACE_BLURRY', 'LIVENESS_FAILED', 'MULTIPLE_FACES']) assert.ok(enrollmentCapture.includes(reason));
 });
 
 test('preview-only camera check does not start guided analysis', () => {
@@ -65,8 +67,10 @@ test('Senior Cadet panel opens enrollment for the selected cadet profile', () =>
 });
 
 test('scanner confirmations include the verified cadet regimental number everywhere', () => {
-  const scanner = readFileSync(new URL('../src/components/attendance/CircularFaceScanner.tsx', import.meta.url), 'utf8');
-  assert.ok(scanner.includes('setManualFeedback(`${cadet.fullName} — ${cadet.regimentalNumber} — Marked Present`)'));
-  assert.ok(scanner.includes('${lastMatched.fullName} — ${lastMatched.regimentalNumber} — Marked Present'));
-  assert.ok(scanner.includes('{entry.fullName} — {entry.regimentalNumber} — Marked Present'));
+  assert.ok(scannerFile.includes('attendanceConfirmation(lastMatched.regimentalNumber, lastMatched.fullName)'));
+  assert.ok(scannerFile.includes('attendanceConfirmation(entry.regimentalNumber, entry.fullName)'));
+  assert.ok(scannerFile.includes('active-liveness/start'));
+  assert.ok(scannerFile.includes('active-liveness/${encodeURIComponent(activeChallengeId)}/frame'));
+  assert.ok(activeLivenessUi.includes("'Blink once'"));
+  assert.ok(scannerFile.includes('activeChallengeId'));
 });
