@@ -89,6 +89,16 @@ services:
       timeout: 3s
       retries: 20
 
+  # Local-only OTP capture. Ports are bound to loopback and this profile is
+  # opt-in; the backend also requires an explicit local flag and loopback DB.
+  mailpit:
+    image: axllent/mailpit:v1.27.8
+    profiles: ["local-mail-sink"]
+    restart: "no"
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
 volumes:
   ncc_pgdata:
     driver: local
