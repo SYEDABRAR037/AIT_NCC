@@ -4,7 +4,7 @@ import { BIOMETRIC_CONSENT_PURPOSE, buildBiometricPayload, decryptBiometricPaylo
 import { confirmTwoOfThree } from '../services/biometricConsensus.service';
 import { prisma } from '../db';
 import * as attendanceController from '../controllers/attendance.controller';
-import { enrollVolunteerFace, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
+import { analyzeVolunteerEnrollmentSample, enrollVolunteerFace, isExpectedEnrollmentPose, safeEnrollmentDiagnostics, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
 
 const response = () => ({ statusCode: 200, body: undefined as any,
   status(code: number) { this.statusCode = code; return this; },
@@ -58,6 +58,29 @@ async function run(): Promise<void> {
   } as any, missingLease as any);
   assert.equal(missingLease.statusCode, 409, 'biometric scan rejects a missing scanner lease before any database access');
   assert.equal(missingLease.body.code, 'STALE_OPERATOR_LEASE');
+
+  // Local-only sample analysis is fail-closed in the test/hosted-style runtime,
+  // and its public diagnostics allowlist cannot leak identity or embeddings.
+  const analysisDisabled = response();
+  await analyzeVolunteerEnrollmentSample({
+    user: { id: 'SYNTH-OPERATOR', role: 'SENIOR' }, body: { cadetId: 'SYNTH-CADET' },
+    file: { buffer: Buffer.from('synthetic'), mimetype: 'image/jpeg', size: 9 },
+  } as any, analysisDisabled as any);
+  assert.equal(analysisDisabled.statusCode, 503);
+  assert.equal(analysisDisabled.body.code, 'LOCAL_VOLUNTEER_MODE_REQUIRED');
+  const safeDiagnostics = safeEnrollmentDiagnostics({
+    verdict: 'MATCH', detection_score: 0.99, face_width_px: 150, face_height_px: 180,
+    blur_metric: 60, liveness_score: 0.9, pose: 'FRONT', embedding: Array(128).fill(0.5),
+    phone: '+10000000000', fullName: 'Synthetic Cadet',
+  });
+  assert.equal(safeDiagnostics.pose, 'FRONT');
+  assert.equal(safeDiagnostics.faceWidthPx, 150);
+  assert.equal(Object.hasOwn(safeDiagnostics, 'embedding'), false);
+  assert.equal(Object.hasOwn(safeDiagnostics, 'phone'), false);
+  assert.equal(Object.hasOwn(safeDiagnostics, 'fullName'), false);
+  assert.deepEqual(['FRONT', 'LEFT', 'RIGHT', 'UP', 'DOWN'].map((pose, index) => isExpectedEnrollmentPose(index, pose)), [true, true, true, true, true]);
+  assert.equal(isExpectedEnrollmentPose(1, 'FRONT'), false, 'backend rejects a frontal sample in the prompted-left slot');
+  assert.equal(isExpectedEnrollmentPose(5, 'DOWN'), false, 'backend rejects extra samples');
 
   const originals = {
     authorized: attendanceController.getAuthorizedCadetIds,

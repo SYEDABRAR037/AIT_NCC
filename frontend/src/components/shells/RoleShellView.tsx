@@ -5401,6 +5401,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
           <FaceEnrollmentModal
             cadetId={String(enrollCadetTarget.id)}
             cadetName={String(enrollCadetTarget.fullName || 'Cadet')}
+            regimentalNumber={String(enrollCadetTarget.regimentalNumber || '')}
             onClose={() => setEnrollCadetTarget(null)}
           />
         </Suspense>

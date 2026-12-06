@@ -31,11 +31,40 @@ def quality_metrics(frame: np.ndarray, face: np.ndarray, min_face_px: int = 80) 
     brightness = float(np.mean(gray))
     face_ratio = float((x2 - x) * (y2 - y) / (width_img * height_img))
     score = min(1.0, max(0.0, min(blur / 180.0, 1.0) * 0.45 + min(brightness / 100.0, (255 - brightness) / 70.0, 1.0) * 0.35 + min(face_ratio / 0.18, 1.0) * 0.20))
-    if min(x2 - x, y2 - y) < min_face_px or blur < 25 or brightness < 25 or brightness > 235 or face_ratio < 0.025:
-        raise FacePipelineError("FACE_QUALITY_FAILED", "Face is too small, blurred, dark, or overexposed.", {
-            "face_width_px": x2 - x, "face_height_px": y2 - y, "blur_metric": blur,
-        })
+    diagnostics = {"face_width_px": x2 - x, "face_height_px": y2 - y, "blur_metric": blur,
+                   "mean_brightness": brightness, "face_area_ratio": face_ratio}
+    if brightness < 25:
+        raise FacePipelineError("FACE_TOO_DARK", "The face is too dark.", diagnostics)
+    if min(x2 - x, y2 - y) < min_face_px or face_ratio < 0.025:
+        raise FacePipelineError("FACE_TOO_FAR", "Move closer to the camera.", diagnostics)
+    if blur < 25:
+        raise FacePipelineError("FACE_BLURRY", "Hold still; the face image is blurry.", diagnostics)
+    if brightness > 235:
+        raise FacePipelineError("FACE_TOO_BRIGHT", "The face is overexposed.", diagnostics)
     return {"score": score, "blurVariance": blur, "meanBrightness": brightness, "faceAreaRatio": face_ratio}
+
+
+def estimate_pose(face: np.ndarray) -> dict[str, float | str]:
+    """Coarse volunteer-guidance pose from YuNet's five facial landmarks."""
+    points = np.asarray(face[4:14], dtype=np.float32).reshape(5, 2)
+    right_eye, left_eye, nose, right_mouth, left_mouth = points
+    eye_mid = (right_eye + left_eye) / 2
+    mouth_mid = (right_mouth + left_mouth) / 2
+    eye_span = max(float(np.linalg.norm(right_eye - left_eye)), 1.0)
+    vertical_span = max(float(mouth_mid[1] - eye_mid[1]), 1.0)
+    yaw = float((nose[0] - eye_mid[0]) / eye_span)
+    pitch = float((nose[1] - eye_mid[1]) / vertical_span)
+    if yaw >= 0.14:
+        pose = "LEFT"
+    elif yaw <= -0.14:
+        pose = "RIGHT"
+    elif pitch < 0.34:
+        pose = "UP"
+    elif pitch > 0.66:
+        pose = "DOWN"
+    else:
+        pose = "FRONT"
+    return {"pose": pose, "pose_yaw": yaw, "pose_pitch": pitch}
 
 
 def expand_face_patch(frame: np.ndarray, face: np.ndarray, scale: float) -> np.ndarray:
@@ -144,6 +173,7 @@ class FacePipeline:
         if len(faces) != 1:
             raise FacePipelineError("MULTIPLE_FACES", "Exactly one face must be visible.")
         face = faces[0]
+        pose = estimate_pose(face)
         min_face_px = int(os.getenv("MIN_FACE_PX", "80"))
         if min_face_px < 40 or min_face_px > 512:
             raise FacePipelineError("THRESHOLD_CONFIG_INVALID", "MIN_FACE_PX must be between 40 and 512.")
@@ -177,6 +207,7 @@ class FacePipeline:
             "quality": quality,
             "pad": {"live": live, "score": live_score, "modelVotes": class_indices},
             "face": {"width": int(face[2]), "height": int(face[3]), "detectorScore": float(face[14])},
+            "pose": pose,
         }
 
 

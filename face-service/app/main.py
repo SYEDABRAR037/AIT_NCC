@@ -64,7 +64,12 @@ async def analyze_enrollment(request: Request) -> VerdictResponse:
         status_code = 422 if error.code in request_errors else 503
         raise HTTPException(status_code=status_code, detail={"code": error.code, "diagnostics": error.diagnostics}) from error
     if not result["pad"]["live"]:
-        return VerdictResponse(verdict="LIVENESS_FAILED", message="Passive liveness checks did not pass.")
+        return VerdictResponse(verdict="LIVENESS_FAILED", message="Passive liveness checks did not pass.",
+            liveness_score=result["pad"]["score"], detection_score=result["face"]["detectorScore"],
+            face_width_px=result["face"]["width"], face_height_px=result["face"]["height"],
+            blur_metric=result["quality"]["blurVariance"], quality_score=result["quality"]["score"],
+            mean_brightness=result["quality"]["meanBrightness"], face_area_ratio=result["quality"]["faceAreaRatio"],
+            pose=result["pose"]["pose"], pose_yaw=result["pose"]["pose_yaw"], pose_pitch=result["pose"]["pose_pitch"])
     return VerdictResponse(
         verdict="MATCH",
         message="One face passed image quality and local PAD checks.",
@@ -75,6 +80,11 @@ async def analyze_enrollment(request: Request) -> VerdictResponse:
         face_width_px=result["face"]["width"],
         face_height_px=result["face"]["height"],
         blur_metric=result["quality"]["blurVariance"],
+        mean_brightness=result["quality"]["meanBrightness"],
+        face_area_ratio=result["quality"]["faceAreaRatio"],
+        pose=result["pose"]["pose"],
+        pose_yaw=result["pose"]["pose_yaw"],
+        pose_pitch=result["pose"]["pose_pitch"],
     )
 
 
@@ -109,9 +119,18 @@ async def verify_frame(session_id: str, request: Request) -> VerdictResponse:
             return VerdictResponse(verdict="NO_FACE", message="No face was detected.")
         if error.code == "MULTIPLE_FACES":
             return VerdictResponse(verdict="MULTIPLE_FACES", message="More than one face was detected.")
-        if error.code == "FACE_QUALITY_FAILED":
+        if error.code in {"FACE_QUALITY_FAILED", "FACE_TOO_DARK", "FACE_TOO_FAR", "FACE_BLURRY", "FACE_TOO_BRIGHT"}:
             details = error.diagnostics
-            return VerdictResponse(verdict="LOW_QUALITY", message="Face image quality is too low.", face_width_px=details.get("face_width_px"), face_height_px=details.get("face_height_px"), blur_metric=details.get("blur_metric"))
+            messages = {
+                "FACE_TOO_DARK": "The face is too dark; move to brighter, even lighting.",
+                "FACE_TOO_FAR": "The face is too small; move closer to the camera.",
+                "FACE_BLURRY": "The face image is blurry; hold still and let the camera focus.",
+                "FACE_TOO_BRIGHT": "The face is overexposed; move away from direct light or glare.",
+            }
+            return VerdictResponse(verdict="LOW_QUALITY", message=messages.get(error.code, "Face image quality is too low."),
+                face_width_px=details.get("face_width_px"), face_height_px=details.get("face_height_px"),
+                blur_metric=details.get("blur_metric"), mean_brightness=details.get("mean_brightness"),
+                face_area_ratio=details.get("face_area_ratio"))
         raise HTTPException(status_code=503, detail={"code": error.code}) from error
     if not result["pad"]["live"]:
         return VerdictResponse(verdict="SPOOF_SUSPECTED", message="Passive liveness checks did not pass.", liveness_score=result["pad"]["score"], detection_score=result["face"]["detectorScore"], face_width_px=result["face"]["width"], face_height_px=result["face"]["height"], blur_metric=result["quality"]["blurVariance"])

@@ -18,6 +18,20 @@ import { clearLocalGallery, isLocalBiometricVolunteerEnabled } from '../services
 type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string; localDiagnostics?: unknown[] };
 const trustedBiometricWrites = new WeakMap<object, TrustedBiometricWrite>();
 
+/** Small scanner confirmation payload: no phone, email, confidence score, or template material. */
+export function toBiometricAttendanceConfirmation(record: any) {
+  return {
+    id: record.id,
+    status: record.status,
+    createdAt: record.createdAt,
+    cadet: {
+      id: record.cadet.id,
+      fullName: record.cadet.fullName,
+      regimentalNumber: record.cadet.regimentalNumber,
+    },
+  };
+}
+
 /** Server-only bridge into the canonical attendance writer; no HTTP body can set this proof. */
 export async function recordVerifiedBiometricAttendance(req: AuthRequest, res: Response, proof: TrustedBiometricWrite): Promise<void> {
   trustedBiometricWrites.set(req, proof);
@@ -773,7 +787,10 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
           verifiedBy: simulationOnly ? `${verifiedBy} — SYNTHETIC SIMULATION` : verifiedBy,
         },
         include: {
-          cadet: { select: { id: true, fullName: true, regimentalNumber: true, phone: true } },
+          // Return only the non-sensitive identity fields required by the
+          // scanner confirmation. Phone remains available from committedCadet
+          // for the existing post-commit notification path.
+          cadet: { select: { id: true, fullName: true, regimentalNumber: true } },
         },
       });
 
@@ -850,7 +867,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         : simulationOnly
         ? `Synthetic simulation recorded for ${record.cadet.fullName}; this is not biometric verification.`
         : `Attendance marked as ${status} for ${record.cadet.fullName}`,
-      record,
+      record: biometricProof ? toBiometricAttendanceConfirmation(record) : record,
       presentCount,
       simulationOnly,
       notifications: status === 'PRESENT' && !simulationOnly ? { sms: 'QUEUED', whatsapp: 'QUEUED' } : undefined,

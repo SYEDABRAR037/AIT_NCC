@@ -510,7 +510,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
           const now = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' });
           setLastMatched({ fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || 'Assigned Platoon', time: now, verificationStatus: 'SERVER_VERIFIED' });
           setRecentScans((previous) => [{ id: cadet.id, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: now, method: 'FACE' }, ...previous.slice(0, 5)]);
-          setManualFeedback(`${cadet.fullName} — Marked Present`);
+          setManualFeedback(`${cadet.fullName} — ${cadet.regimentalNumber} — Marked Present`);
           setScannerState('SUCCESS');
           if (soundEnabled) playSubtleSuccessTone();
           await refreshLiveData(); onSessionUpdated();
@@ -688,7 +688,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                         : '#f8fafc',
                 }}
               >
-                {scannerState === 'SUCCESS' && lastMatched ? `${lastMatched.fullName} — Marked Present` : copy.heading}
+                {scannerState === 'SUCCESS' && lastMatched ? `${lastMatched.fullName} — ${lastMatched.regimentalNumber} — Marked Present` : copy.heading}
               </div>
               <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: '#94a3b8' }}>
                 {localVolunteerMode ? `Local volunteer only: server-side PAD and majority confirmation across ${scanFrameCount} frames. Production biometric attendance remains disabled.` : copy.detail}
@@ -810,7 +810,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             {lastMatched && (
               <div className="circular-panel-card" style={{ borderColor: '#166534', background: '#0e1b16' }}>
                 <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4ade80' }}>LATEST CONFIRMATION</div>
-                <div style={{ fontSize: '1rem', fontWeight: 700, marginTop: '0.2rem' }}>{lastMatched.fullName}</div>
+                <div style={{ fontSize: '1rem', fontWeight: 700, marginTop: '0.2rem' }}>{lastMatched.fullName} — {lastMatched.regimentalNumber} — Marked Present</div>
                 <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
                   {lastMatched.regimentalNumber} · {lastMatched.platoonName}
                 </div>
@@ -919,7 +919,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
                 </div>
                 {recentScans.map((entry) => (
                   <div key={`${entry.id}-${entry.time}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', padding: '0.25rem 0', borderBottom: '1px solid #1e293b' }}>
-                    <span>{entry.fullName} ({entry.regimentalNumber})</span>
+                    <span>{entry.fullName} — {entry.regimentalNumber} — Marked Present</span>
                     <span style={{ color: '#86efac' }}>{entry.time} · {entry.method}</span>
                   </div>
                 ))}

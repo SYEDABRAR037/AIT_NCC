@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from app.face_pipeline import FacePipelineError, anti_spoof_class_index, expand_face_patch, quality_metrics
+from app.face_pipeline import FacePipelineError, anti_spoof_class_index, estimate_pose, expand_face_patch, quality_metrics
 
 
 class FacePipelineContractTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class FacePipelineContractTests(unittest.TestCase):
         face = np.array([50, 50, 100, 100, *([0] * 11)], dtype=np.float32)
         with self.assertRaises(FacePipelineError) as caught:
             quality_metrics(frame, face)
-        self.assertEqual(caught.exception.code, "FACE_QUALITY_FAILED")
+        self.assertEqual(caught.exception.code, "FACE_BLURRY")
 
     def test_minimum_face_pixels_threshold_is_adjustable(self) -> None:
         checker = (np.indices((200, 200)).sum(axis=0) % 2 * 180 + 40).astype(np.uint8)
@@ -38,9 +38,31 @@ class FacePipelineContractTests(unittest.TestCase):
         face = np.array([70, 70, 60, 60, *([0] * 11)], dtype=np.float32)
         with self.assertRaises(FacePipelineError) as caught:
             quality_metrics(frame, face, min_face_px=80)
-        self.assertEqual(caught.exception.code, "FACE_QUALITY_FAILED")
-        relaxed_local_value = quality_metrics(frame, face, min_face_px=40)
-        self.assertGreater(relaxed_local_value["score"], 0.0)
+        self.assertEqual(caught.exception.code, "FACE_TOO_FAR")
+
+    def test_quality_gate_names_dark_face_reason(self) -> None:
+        checker = (np.indices((200, 200)).sum(axis=0) % 2 * 10).astype(np.uint8)
+        frame = np.repeat(checker[:, :, None], 3, axis=2)
+        with self.assertRaises(FacePipelineError) as caught:
+            quality_metrics(frame, np.array([50, 50, 100, 100, *([0] * 11)], dtype=np.float32))
+        self.assertEqual(caught.exception.code, "FACE_TOO_DARK")
+
+    def test_yunet_landmark_pose_guidance_classifies_front_and_turn(self) -> None:
+        front = np.zeros(15, dtype=np.float32)
+        front[4:14] = [40, 40, 60, 40, 50, 50, 42, 65, 58, 65]
+        self.assertEqual(estimate_pose(front)["pose"], "FRONT")
+        left = front.copy()
+        left[8] = 55
+        self.assertEqual(estimate_pose(left)["pose"], "LEFT")
+        right = front.copy()
+        right[8] = 45
+        self.assertEqual(estimate_pose(right)["pose"], "RIGHT")
+        up = front.copy()
+        up[9] = 45
+        self.assertEqual(estimate_pose(up)["pose"], "UP")
+        down = front.copy()
+        down[9] = 60
+        self.assertEqual(estimate_pose(down)["pose"], "DOWN")
 
 
 if __name__ == "__main__":

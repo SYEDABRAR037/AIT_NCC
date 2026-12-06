@@ -4,7 +4,7 @@ import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { attendanceCadetInScope } from '../services/attendanceScope';
 import { buildBiometricPayload, decryptBiometricPayload, encryptBiometricPayload, loadBiometricRuntimeConfig, SFACE_DESCRIPTOR_FORMAT } from '../services/biometricCrypto.service';
-import { isLocalScanDiagnosticsEnabled, postFrame, replaceLocalGallery } from '../services/localFaceService.client';
+import { isLocalBiometricVolunteerEnabled, isLocalScanDiagnosticsEnabled, postFrame, replaceLocalGallery } from '../services/localFaceService.client';
 import { configuredScanFrameCount, confirmScanFrames } from '../services/biometricConsensus.service';
 import { appendLocalFaceMetrics, LocalFaceMetric } from '../services/localFaceMetrics.service';
 import { getAuthorizedCadetIds, getEligibleCadetsForMuster, recordVerifiedBiometricAttendance } from './attendance.controller';
@@ -13,10 +13,66 @@ import { getAttendanceSessionAccessScope } from './attendance.controller';
 type UploadedFrame = { buffer: Buffer; mimetype: string; size: number };
 const framesFrom = (req: AuthRequest): UploadedFrame[] => Array.isArray(req.files) ? req.files as UploadedFrame[] : [];
 const isOperator = (role: string) => ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(role);
+const enrollmentPoseSequence = ['FRONT', 'LEFT', 'RIGHT', 'UP', 'DOWN'];
+export const isExpectedEnrollmentPose = (sampleIndex: number, pose: unknown): boolean =>
+  Number.isInteger(sampleIndex) && sampleIndex >= 0 && sampleIndex < enrollmentPoseSequence.length && pose === enrollmentPoseSequence[sampleIndex];
 const cosine = (left: number[], right: number[]) => {
   let dot = 0; let a = 0; let b = 0;
   for (let i = 0; i < 128; i++) { dot += left[i] * right[i]; a += left[i] ** 2; b += right[i] ** 2; }
   return a > 1e-10 && b > 1e-10 ? dot / Math.sqrt(a * b) : -1;
+};
+
+export const safeEnrollmentDiagnostics = (result: any) => ({
+  verdict: String(result?.verdict || 'UNKNOWN'),
+  detectionScore: Number.isFinite(result?.detection_score ?? result?.detectionScore) ? (result.detection_score ?? result.detectionScore) : null,
+  faceWidthPx: Number.isFinite(result?.face_width_px ?? result?.faceWidthPx) ? (result.face_width_px ?? result.faceWidthPx) : null,
+  faceHeightPx: Number.isFinite(result?.face_height_px ?? result?.faceHeightPx) ? (result.face_height_px ?? result.faceHeightPx) : null,
+  blurMetric: Number.isFinite(result?.blur_metric ?? result?.blurMetric) ? (result.blur_metric ?? result.blurMetric) : null,
+  livenessScore: Number.isFinite(result?.liveness_score ?? result?.livenessScore) ? (result.liveness_score ?? result.livenessScore) : null,
+  qualityScore: Number.isFinite(result?.quality_score ?? result?.qualityScore) ? (result.quality_score ?? result.qualityScore) : null,
+  meanBrightness: Number.isFinite(result?.mean_brightness ?? result?.meanBrightness) ? (result.mean_brightness ?? result.meanBrightness) : null,
+  faceAreaRatio: Number.isFinite(result?.face_area_ratio ?? result?.faceAreaRatio) ? (result.face_area_ratio ?? result.faceAreaRatio) : null,
+  pose: ['FRONT', 'LEFT', 'RIGHT', 'UP', 'DOWN'].includes(result?.pose) ? result.pose : null,
+  poseYaw: Number.isFinite(result?.pose_yaw) ? result.pose_yaw : null,
+  posePitch: Number.isFinite(result?.pose_pitch) ? result.pose_pitch : null,
+});
+
+/** One-frame, local-only capture guidance. Embeddings and image bytes never leave this backend response. */
+export const analyzeVolunteerEnrollmentSample = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
+    if (!isOperator(req.user.role)) { res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return; }
+    if (!isLocalBiometricVolunteerEnabled()) { res.status(503).json({ success: false, code: 'LOCAL_VOLUNTEER_MODE_REQUIRED' }); return; }
+    const frame = (req as AuthRequest & { file?: UploadedFrame }).file;
+    const cadetId = String(req.body?.cadetId || '').trim();
+    if (!frame || frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024 || !cadetId) {
+      res.status(400).json({ success: false, code: 'ENROLLMENT_SAMPLE_REQUIRED' }); return;
+    }
+    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
+    if (!attendanceCadetInScope(authorizedIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
+    const cadet = await prisma.user.findFirst({ where: { id: cadetId, role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } }, select: { id: true } });
+    if (!cadet) { res.status(404).json({ success: false, code: 'ACTIVE_CADET_REQUIRED' }); return; }
+    const consent = await prisma.biometricConsent.findFirst({
+      where: { subjectCadetId: cadetId, purpose: 'ATTENDANCE_1_TO_1', providerType: 'SUBJECT', revokedAt: null },
+      select: { id: true },
+    });
+    if (!consent) { res.status(409).json({ success: false, code: 'ACTIVE_SUBJECT_CONSENT_REQUIRED' }); return; }
+
+    try {
+      const result = await postFrame('/enroll/analyze', frame.buffer);
+      const diagnostics = safeEnrollmentDiagnostics(result);
+      const accepted = result.verdict === 'MATCH';
+      res.json({ success: true, accepted, reason: accepted ? null : result.verdict, ...diagnostics });
+    } catch (error: any) {
+      const knownFailureCodes = new Set(['FACE_TOO_DARK', 'FACE_TOO_FAR', 'FACE_BLURRY', 'FACE_TOO_BRIGHT', 'MULTIPLE_FACES', 'NO_FACE', 'LIVENESS_FAILED', 'MODEL_UNAVAILABLE', 'MODEL_MISSING', 'MODEL_CHECKSUM_INVALID', 'IMAGE_DECODE_FAILED']);
+      const reason = knownFailureCodes.has(error?.message) ? error.message : 'FACE_SERVICE_UNAVAILABLE';
+      const diagnostics = safeEnrollmentDiagnostics({ ...error?.diagnostics, verdict: reason });
+      res.json({ success: true, accepted: false, reason, ...diagnostics });
+    }
+  } catch (error: any) {
+    console.error('analyzeVolunteerEnrollmentSample failed:', error?.message || 'unknown');
+    res.status(503).json({ success: false, code: 'ENROLLMENT_ANALYSIS_UNAVAILABLE' });
+  }
 };
 
 /** Staff-mediated capture; consent is an existing cadet-authored grant. */
@@ -37,10 +93,13 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
     if (!consent || consent.providerType !== 'SUBJECT') { res.status(409).json({ success: false, code: 'ACTIVE_SUBJECT_CONSENT_REQUIRED' }); return; }
 
     const analyzed = [];
-    for (const frame of frames) {
+    for (const [sampleIndex, frame] of frames.entries()) {
       const result = await postFrame('/enroll/analyze', frame.buffer);
       if (result.verdict !== 'MATCH' || !Array.isArray(result.embedding) || result.embedding.length !== 128 || !Number.isFinite(result.quality_score)) {
         res.status(422).json({ success: false, code: result.verdict || 'ENROLLMENT_ANALYSIS_FAILED', message: 'A sample failed face quality or liveness checks.' }); return;
+      }
+      if (!isExpectedEnrollmentPose(sampleIndex, result.pose)) {
+        res.status(422).json({ success: false, code: 'ENROLLMENT_POSE_MISMATCH', message: `Sample ${sampleIndex + 1} must use the prompted ${enrollmentPoseSequence[sampleIndex].toLowerCase()} pose.` }); return;
       }
       analyzed.push(result);
     }

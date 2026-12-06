@@ -27,10 +27,11 @@ test('face enrollment camera and submission require an explicit local volunteer 
   assert.match(localReadiness, /flag === 'true'/);
   assert.match(enrollment, /navigator\.mediaDevices\.getUserMedia/);
   assert.match(enrollment, /statusData\?\.hasActiveConsent/);
-  assert.match(enrollment, /for \(let index = 0; index < 5; index\+\+\)/);
+  assert.match(enrollment, /enroll\/analyze-sample/);
+  assert.match(enrollment, /setSamples\(\(previous\) => \[\.\.\.previous, frame\]\)/);
   assert.match(enrollment, /attendance\/biometrics\/enroll/);
   assert.match(enrollment, /streamRef\.current\?\.getTracks\(\)\.forEach\(\(track\) => track\.stop\(\)\)/);
-  assert.match(enrollment, /Consent must be granted by the cadet while logged in to their own account/);
+  assert.match(enrollment, /This cadet must grant consent from their own account/);
   assert.match(enrollment, /Local development and consenting volunteer testing only/);
   assert.match(enrollment, /Manual attendance remains available/);
   assert.doesNotMatch(enrollment, /faceapi|loadFromUri|detectAllFaces/);
