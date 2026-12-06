@@ -14,9 +14,24 @@ import {
   maskPhoneNumber,
 } from '../services/attendanceNotification.service';
 import { clearLocalGallery, isLocalBiometricVolunteerEnabled } from '../services/localFaceService.client';
+import { appendLocalFaceMetrics, faceSeenToPresentMs } from '../services/localFaceMetrics.service';
 
-type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string };
+type TrustedBiometricWrite = { cadetId: string; confidenceScore: number; providerId: string; livenessOutcome: string; leaseToken: string; firstFaceSeenAt?: number; localDiagnostics?: any[] };
 const trustedBiometricWrites = new WeakMap<object, TrustedBiometricWrite>();
+
+/** Small scanner confirmation payload: no phone, email, confidence score, or template material. */
+export function toBiometricAttendanceConfirmation(record: any) {
+  return {
+    id: record.id,
+    status: record.status,
+    createdAt: record.createdAt,
+    cadet: {
+      id: record.cadet.id,
+      fullName: record.cadet.fullName,
+      regimentalNumber: record.cadet.regimentalNumber,
+    },
+  };
+}
 
 /** Server-only bridge into the canonical attendance writer; no HTTP body can set this proof. */
 export async function recordVerifiedBiometricAttendance(req: AuthRequest, res: Response, proof: TrustedBiometricWrite): Promise<void> {
@@ -773,7 +788,10 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
           verifiedBy: simulationOnly ? `${verifiedBy} — SYNTHETIC SIMULATION` : verifiedBy,
         },
         include: {
-          cadet: { select: { id: true, fullName: true, regimentalNumber: true, phone: true } },
+          // Return only the non-sensitive identity fields required by the
+          // scanner confirmation. Phone remains available from committedCadet
+          // for the existing post-commit notification path.
+          cadet: { select: { id: true, fullName: true, regimentalNumber: true } },
         },
       });
 
@@ -843,6 +861,14 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
     // dispatcher, and only after the attendance/audit transaction commits.
     enqueuePersistedAttendanceNotifications(notificationIds);
 
+    if (biometricProof?.firstFaceSeenAt !== undefined) {
+      const faceToPresentMs = faceSeenToPresentMs(biometricProof.firstFaceSeenAt);
+      if (biometricProof.localDiagnostics?.length) {
+        biometricProof.localDiagnostics[0].faceToPresentMs = faceToPresentMs;
+        try { await appendLocalFaceMetrics(biometricProof.localDiagnostics); } catch { /* local diagnostic storage cannot affect committed attendance */ }
+      }
+    }
+
     res.json({
       success: true,
       message: biometricProof
@@ -850,10 +876,11 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         : simulationOnly
         ? `Synthetic simulation recorded for ${record.cadet.fullName}; this is not biometric verification.`
         : `Attendance marked as ${status} for ${record.cadet.fullName}`,
-      record,
+      record: biometricProof ? toBiometricAttendanceConfirmation(record) : record,
       presentCount,
       simulationOnly,
       notifications: status === 'PRESENT' && !simulationOnly ? { sms: 'QUEUED', whatsapp: 'QUEUED' } : undefined,
+      ...(biometricProof?.localDiagnostics ? { diagnostics: biometricProof.localDiagnostics } : {}),
     });
   } catch (error: any) {
     if (error?.code === 'CORRECTION_REASON_REQUIRED') {
@@ -2031,6 +2058,10 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
     const seniorWingAbsent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SW' && row.status === 'ABSENT').length;
     const seniorDivisionAbsent = reportRecords.filter((row) => row.cadet.cadetCategory === 'SD' && row.status === 'ABSENT').length;
     const unclassifiedCount = reportRecords.filter((row) => row.cadet.cadetCategory !== 'SW' && row.cadet.cadetCategory !== 'SD').length;
+    const unclassifiedPresent = reportRecords.filter((row) =>
+      row.cadet.cadetCategory !== 'SW' && row.cadet.cadetCategory !== 'SD'
+      && (row.status === 'PRESENT' || row.status === 'MANUAL_PRESENT'),
+    ).length;
     const platoons = new Map<string, { eligible: number; present: number; absent: number; excused: number }>();
     for (const { cadet, status } of reportRecords) {
       const name = cadet.platoonName || 'Unassigned';
@@ -2063,9 +2094,11 @@ export const getAttendanceSessionReport = async (req: AuthRequest, res: Response
         swSd: {
           complete: unclassifiedCount === 0,
           unclassified: unclassifiedCount,
+          unclassifiedPresent,
+          totalPresent: counts.present,
           seniorWing: { present: seniorWingPresent, absent: seniorWingAbsent },
           seniorDivision: { present: seniorDivisionPresent, absent: seniorDivisionAbsent },
-          totalPresent: seniorWingPresent + seniorDivisionPresent,
+          // Keep the total inclusive of unclassified PRESENT records.
           totalAbsent: seniorWingAbsent + seniorDivisionAbsent,
         },
         categoryBreakdownAvailable: unclassifiedCount === 0,
