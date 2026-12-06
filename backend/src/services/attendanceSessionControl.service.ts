@@ -55,6 +55,19 @@ export interface CategoryBreakdownSummary {
 
 export const DEFAULT_OPERATOR_LOCK_TTL_MS = 5 * 60_000;
 
+export function mayReleaseScannerLease(role: string, userId: string, holderId: string | null | undefined): boolean {
+  return role === 'ADMIN_ANO' || Boolean(holderId && holderId === userId);
+}
+
+export function formatScannerLeaseConflict(holder: { fullName?: string | null; role?: string | null } | null, expiresAt?: Date | null): string {
+  const operator = holder?.fullName || 'another operator';
+  const role = holder?.role ? ` (${holder.role})` : '';
+  const expiry = expiresAt
+    ? `${expiresAt <= new Date() ? 'expired' : 'expires'} ${expiresAt.toISOString()}`
+    : 'expires at an unknown time';
+  return `Scanner is held by ${operator}${role}; lease ${expiry}.`;
+}
+
 export function isOperatorLockHeldByOther(params: {
   activeOperatorId?: string | null;
   operatorLockExpiresAt?: Date | null;
@@ -64,7 +77,9 @@ export function isOperatorLockHeldByOther(params: {
   const { activeOperatorId, operatorLockExpiresAt, callerUserId } = params;
   const now = params.now ?? new Date();
   if (!activeOperatorId || activeOperatorId === callerUserId) return false;
-  if (!operatorLockExpiresAt) return true;
+  // A lock without an expiry is an abandoned legacy lease and must not block
+  // an otherwise authorized operator from taking control.
+  if (!operatorLockExpiresAt) return false;
   return operatorLockExpiresAt.getTime() > now.getTime();
 }
 
@@ -184,6 +199,8 @@ export function computeSessionAttendanceReport(params: {
   swSd: {
     complete: boolean;
     unclassified: number;
+    unclassifiedPresent: number;
+    totalPresent: number;
     seniorWing: CategoryBreakdownSummary;
     seniorDivision: CategoryBreakdownSummary;
   };
@@ -310,6 +327,8 @@ export function computeSessionAttendanceReport(params: {
     swSd: {
       complete: unclassifiedRows.length === 0,
       unclassified: unclassifiedRows.length,
+      unclassifiedPresent: summarizeRows(unclassifiedRows).present,
+      totalPresent: overall.present,
       seniorWing: summarizeRows(swRows),
       seniorDivision: summarizeRows(sdRows),
     },

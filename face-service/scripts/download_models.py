@@ -43,6 +43,12 @@ ARTIFACTS = {
         "license": "Apache-2.0 (upstream repository LICENSE; artifact redistribution rights still require owner review)",
         "revision": "minivision-ai/Silent-Face-Anti-Spoofing@b6d5f04ad78778917853b25c778acef6d5626d15",
     },
+    "face_landmarker.task": {
+        "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+        "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+        "license": "Apache-2.0 per Google MediaPipe Face Mesh model card; model provenance and intended-use limits remain subject to institutional review",
+        "revision": "google-ai-edge/mediapipe-models/face_landmarker/float16/1",
+    },
 }
 
 

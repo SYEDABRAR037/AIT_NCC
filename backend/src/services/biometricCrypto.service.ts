@@ -73,6 +73,33 @@ export const loadBiometricRuntimeConfig = (env: NodeJS.ProcessEnv = process.env)
 
 const aadFor = (cadetId: string) => `${ENVELOPE_PREFIX}:${cadetId}`;
 
+/** Returns only the non-secret key identifier from a structurally valid envelope. */
+export const biometricTemplateKeyId = (envelope: string): string | null => {
+  const parts = envelope.split(':');
+  if (parts.length !== 6 || `${parts[0]}:${parts[1]}` !== ENVELOPE_PREFIX || !parts[2] || /[:\s]/.test(parts[2])) return null;
+  return parts[2];
+};
+
+export type ProtectedTemplateCheck =
+  | { ok: true; descriptor: number[]; keyId: string }
+  | { ok: false; code: 'EXISTING_TEMPLATE_FORMAT_UNSUPPORTED' | 'EXISTING_TEMPLATE_KEY_UNAVAILABLE' | 'EXISTING_TEMPLATE_INTEGRITY_FAILED'; keyId?: string };
+
+/** Check a protected row without exposing envelope bytes or decrypted values to callers. */
+export const decryptProtectedTemplateDescriptor = (
+  envelope: string,
+  cadetId: string,
+  keyring: BiometricKeyring,
+): ProtectedTemplateCheck => {
+  const keyId = biometricTemplateKeyId(envelope);
+  if (!keyId) return { ok: false, code: 'EXISTING_TEMPLATE_FORMAT_UNSUPPORTED' };
+  if (!keyring.keys[keyId]) return { ok: false, code: 'EXISTING_TEMPLATE_KEY_UNAVAILABLE', keyId };
+  try {
+    return { ok: true, keyId, descriptor: decryptBiometricPayload(envelope, cadetId, keyring).descriptor };
+  } catch {
+    return { ok: false, code: 'EXISTING_TEMPLATE_INTEGRITY_FAILED', keyId };
+  }
+};
+
 export const encryptBiometricPayload = (
   payload: BiometricPayload,
   cadetId: string,
@@ -138,7 +165,9 @@ export const isBiometricPayloadCompatible = (
   && (payload.captureStatus === 'SERVER_VERIFIED' || (allowTestFixture && payload.captureStatus === 'TEST_ONLY'));
 
 export const isSyntheticBiometricTemplate = (template: { registeredBy?: string | null }): boolean =>
-  Boolean(template.registeredBy && /^(SYSTEM_ENROLLMENT|TEST_ONLY)(\b|\s|\()/i.test(template.registeredBy));
+  // Only explicitly marked test fixtures may be omitted from volunteer
+  // duplicate checks. Legacy SYSTEM_ENROLLMENT rows may contain real data.
+  Boolean(template.registeredBy && /^TEST_ONLY(\b|\s|\()/i.test(template.registeredBy));
 
 export const buildBiometricPayload = (
   descriptor: number[],
