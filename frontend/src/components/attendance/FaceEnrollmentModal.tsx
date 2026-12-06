@@ -24,7 +24,7 @@ const readinessMessages: Record<string, string> = {
   ACTIVE_LIVENESS_UNAVAILABLE: 'The server-side blink detector is missing or unavailable. Check the Face Landmarker model and MediaPipe installation.',
 };
 
-export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetId, cadetName, regimentalNumber, selfService = false, onClose }) => {
+export const FaceEnrollmentModal = React.memo(({ cadetId, cadetName, regimentalNumber, selfService = false, onClose }: FaceEnrollmentModalProps) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastSampleCaptureAtRef = useRef<number | null>(null);
@@ -233,4 +233,6 @@ export const FaceEnrollmentModal: React.FC<FaceEnrollmentModalProps> = ({ cadetI
       </section>
     </div>
   );
-};
+});
+
+FaceEnrollmentModal.displayName = 'FaceEnrollmentModal';

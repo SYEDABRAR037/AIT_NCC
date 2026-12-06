@@ -10,7 +10,7 @@ interface CadetBiometricStatusCardProps {
   regimentalNumber?: string;
 }
 
-export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> = ({ role = 'CADET', cadetId, cadetName, regimentalNumber = '' }) => {
+export const CadetBiometricStatusCard = React.memo(({ role = 'CADET', cadetId, cadetName, regimentalNumber = '' }: CadetBiometricStatusCardProps) => {
   const [statusData, setStatusData] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -65,6 +65,11 @@ export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> =
       setSubmitting(false);
     }
   };
+
+  const handleEnrollmentClose = useCallback(() => {
+    setShowEnrollment(false);
+    void loadStatus();
+  }, [loadStatus]);
 
   if (loading) {
     return (
@@ -164,9 +169,11 @@ export const CadetBiometricStatusCard: React.FC<CadetBiometricStatusCardProps> =
           cadetName={cadetName}
           regimentalNumber={regimentalNumber}
           selfService
-          onClose={() => { setShowEnrollment(false); void loadStatus(); }}
+          onClose={handleEnrollmentClose}
         />
       )}
     </div>
   );
-};
+});
+
+CadetBiometricStatusCard.displayName = 'CadetBiometricStatusCard';
