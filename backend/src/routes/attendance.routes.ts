@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { enrollVolunteerFace, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
+import { analyzeVolunteerEnrollmentSample, enrollVolunteerFace, scanVolunteerFaceAttendance, startVolunteerActiveLiveness, observeVolunteerActiveLiveness } from '../controllers/biometricVolunteer.controller';
 import {
   createAttendanceSession,
   previewAttendanceEligibility,
@@ -31,6 +31,7 @@ import {
   getSessionFullReport,
   heartbeatAttendanceScanner,
   pauseAttendanceScanner,
+  releaseAttendanceScannerLease,
   recoverSessionNotifications,
   resumeAttendanceScanner,
   startAttendanceScanner,
@@ -40,6 +41,7 @@ import { denyUnclearedBiometricProvider } from '../middleware/biometricProviderC
 
 const router = Router();
 const biometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 5, fileSize: 2 * 1024 * 1024 } }).array('frames', 5);
+const biometricSample = multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 2 * 1024 * 1024 } }).single('frame');
 
 router.use(authenticateToken);
 
@@ -97,6 +99,12 @@ router.post(
 );
 
 router.post(
+  '/sessions/:sessionId/release-lock',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  releaseAttendanceScannerLease,
+);
+
+router.post(
   '/sessions/:sessionId/pause',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   pauseAttendanceScanner
@@ -117,6 +125,22 @@ router.post(
 
 // Explicitly local-volunteer-only real-model scanning; middleware remains
 // fail-closed on test, staging and production runtimes.
+router.post(
+  '/sessions/:sessionId/active-liveness/start',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  denyUnclearedBiometricProvider,
+  biometricSample,
+  startVolunteerActiveLiveness,
+);
+
+router.post(
+  '/sessions/:sessionId/active-liveness/:challengeId/frame',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  denyUnclearedBiometricProvider,
+  biometricSample,
+  observeVolunteerActiveLiveness,
+);
+
 router.post(
   '/sessions/:sessionId/scan',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
@@ -221,6 +245,14 @@ router.post(
 );
 
 // Biometric Enrollment (Store 128-d face descriptors)
+router.post(
+  '/biometrics/enroll/analyze-sample',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  denyUnclearedBiometricProvider,
+  biometricSample,
+  analyzeVolunteerEnrollmentSample
+);
+
 router.post(
   '/biometrics/enroll',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),

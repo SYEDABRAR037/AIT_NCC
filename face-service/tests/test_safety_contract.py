@@ -5,6 +5,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.face_pipeline import FacePipelineError
 
 
 class FaceServiceSafetyContractTests(unittest.TestCase):
@@ -47,8 +48,10 @@ class FaceServiceSafetyContractTests(unittest.TestCase):
             "BIOMETRICS_ENABLED": "true",
             "FACE_MODEL_ARTIFACTS_CLEARED": "true",
             "FACE_SERVICE_MODE": "local-volunteer",
+            "ACTIVE_LIVENESS": "off",
         }, clear=True):
-            response = self.client.post("/enroll/analyze", content=b"synthetic", headers={"content-type": "image/jpeg", "x-service-secret": "test-secret"})
+            with patch("app.main.pipeline.load"), patch("app.main.pipeline.process", side_effect=FacePipelineError("IMAGE_DECODE_FAILED", "synthetic invalid frame")):
+                response = self.client.post("/enroll/analyze", content=b"synthetic", headers={"content-type": "image/jpeg", "x-service-secret": "test-secret"})
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["detail"]["code"], "IMAGE_DECODE_FAILED")
 

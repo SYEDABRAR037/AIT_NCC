@@ -2,7 +2,7 @@ import './test-isolation-guard';
 import assert from 'node:assert/strict';
 import { prisma } from '../db';
 import * as notificationService from '../services/attendanceNotification.service';
-import { markAttendance } from '../controllers/attendance.controller';
+import { markAttendance, toBiometricAttendanceConfirmation } from '../controllers/attendance.controller';
 
 const response = () => ({
   statusCode: 200,
@@ -12,6 +12,18 @@ const response = () => ({
 });
 
 async function run(): Promise<void> {
+  const biometricConfirmation = toBiometricAttendanceConfirmation({
+    id: 'synthetic-record', status: 'PRESENT', createdAt: new Date(0), confidenceScore: 0.99,
+    verificationAttemptId: 'private-attempt', cadet: {
+      id: 'synthetic-cadet', fullName: 'Synthetic Cadet', regimentalNumber: 'TEST-C01',
+      phone: '+10000000000', email: 'cadet@test.invalid',
+    },
+  });
+  assert.equal(biometricConfirmation.cadet.regimentalNumber, 'TEST-C01');
+  assert.deepEqual(Object.keys(biometricConfirmation.cadet).sort(), ['fullName', 'regimentalNumber']);
+  assert.equal(Object.hasOwn(biometricConfirmation, 'confidenceScore'), false);
+  assert.equal(Object.hasOwn(biometricConfirmation, 'verificationAttemptId'), false);
+
   const originals = {
     env: process.env.NODE_ENV,
     sessionFindFirst: prisma.trainingSession.findFirst,
@@ -49,7 +61,10 @@ async function run(): Promise<void> {
         findUnique: async () => null,
         upsert: async ({ create }: any) => {
           writes += 1;
-          return { id: 'synthetic-attendance', ...create, cadet: syntheticCadet };
+          return { id: 'synthetic-attendance', ...create, cadet: {
+            id: syntheticCadet.id, fullName: syntheticCadet.fullName,
+            regimentalNumber: syntheticCadet.regimentalNumber,
+          } };
         },
         count: async () => 1,
       },
@@ -76,6 +91,8 @@ async function run(): Promise<void> {
     assert.equal(success.statusCode, 200);
     assert.equal(success.body.simulationOnly, true);
     assert.equal(success.body.record.verificationMethod, 'SIMULATION_TEST');
+    assert.equal(success.body.record.cadet.regimentalNumber, 'TEST-C01');
+    assert.equal(Object.hasOwn(success.body.record.cadet, 'phone'), false, 'attendance response includes regimental number but no phone');
     assert.equal(audit.action, 'ATTENDANCE_SIMULATION_TEST_MARKED');
     assert.equal(JSON.parse(audit.details).method, 'SIMULATION_TEST');
     assert.equal(writes, 1);

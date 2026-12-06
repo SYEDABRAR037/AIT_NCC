@@ -1,0 +1,23 @@
+# Install Caddy on the host and run `caddy run --config ops/single-pc/Caddyfile`.
+# Resolve ncc.local to the college PC's LAN address on each client, then trust
+# Caddy's local CA root certificate on each client device.
+ncc.local {
+  encode zstd gzip
+  handle /local-status.json {
+    root * ops/single-pc
+    file_server
+  }
+  handle /health-local {
+    root * scripts
+    rewrite * /ncc-local-health.html
+    file_server
+  }
+  handle /api/* {
+    reverse_proxy 127.0.0.1:5050
+  }
+  handle {
+    root * frontend/dist
+    try_files {path} /index.html
+    file_server
+  }
+}
