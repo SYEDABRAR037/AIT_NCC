@@ -13,6 +13,21 @@ MAILPIT_ID=""
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
+# Serialize concurrent double-clicks so one startup cannot evict another's servers.
+START_LOCK_DIR="$KIOSK_LOG_DIR/start.lock"
+if ! mkdir "$START_LOCK_DIR" 2>/dev/null; then
+  lock_owner="$(cat "$START_LOCK_DIR/pid" 2>/dev/null || true)"
+  if [[ "$lock_owner" =~ ^[0-9]+$ ]] && kill -0 "$lock_owner" 2>/dev/null; then
+    fail "Another kiosk startup is already running (PID $lock_owner); wait for its health summary."
+  fi
+  rm -f "$START_LOCK_DIR/pid"
+  rmdir "$START_LOCK_DIR" 2>/dev/null || fail "Could not clear a stale kiosk startup lock safely."
+  mkdir "$START_LOCK_DIR" 2>/dev/null || fail "Another kiosk startup acquired the lock; retry after it finishes."
+fi
+printf '%s\n' "$$" > "$START_LOCK_DIR/pid"
+release_start_lock() { rm -f "$START_LOCK_DIR/pid"; rmdir "$START_LOCK_DIR" 2>/dev/null || true; }
+trap release_start_lock EXIT
+
 for tool in docker open lsof curl python3 npm; do
   command -v "$tool" >/dev/null 2>&1 || fail "Required command not found: $tool"
 done
