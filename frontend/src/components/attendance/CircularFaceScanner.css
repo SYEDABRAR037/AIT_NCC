@@ -108,8 +108,7 @@ body.scanner-page-lock { min-height: 0 !important; }
   .circular-scanner-header h2 { font-size: 0.95rem !important; }
   .circular-scanner-header-actions { max-width: 100%; gap: 0.25rem; }
   .circular-scanner-header-actions .btn-sm { min-height: 38px; padding: 0.35rem 0.45rem; font-size: 0.72rem; }
-  .circular-scanner-body { padding: 0.4rem; }
-  .circular-ring-wrapper { width: clamp(190px, 62vw, 260px); }
+  .circular-scanner-body { padding: 0.35rem; gap: 0.35rem; }
 }
 
 .circular-viewport-stage {
@@ -126,6 +125,28 @@ body.scanner-page-lock { min-height: 0 !important; }
   background: radial-gradient(circle at center, #141c27 0%, #0d1117 75%);
   border: 1px solid #1f2a38;
   border-radius: 14px;
+}
+
+.scanner-success-confirmation {
+  max-width: 560px;
+  margin-inline: auto;
+  font-size: clamp(24px, 2.2vw, 28px);
+  font-weight: 600;
+  line-height: 1.18;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.scanner-success-timing {
+  margin-top: 0.3rem;
+  color: #86efac;
+  font-size: 0.9rem;
+  font-weight: 400;
+  line-height: 1.35;
 }
 
 .circular-ring-wrapper {
@@ -327,4 +348,13 @@ body.scanner-page-lock { min-height: 0 !important; }
   .circular-scanner-body { overflow-y: auto; overflow-x: hidden; }
   .circular-viewport-stage { height: auto; min-height: min-content; overflow: visible; }
   .circular-side-panel { height: auto; overflow: visible; }
+}
+
+@media (max-width: 600px) {
+  .circular-ring-wrapper { width: clamp(180px, 38vh, 230px); }
+  .circular-viewport-stage { gap: 0.3rem; padding: 0.35rem; }
+  .circular-side-panel { gap: 0.35rem; }
+  .circular-panel-card { padding: 0.55rem; }
+  .circular-stat-grid { gap: 0.35rem; }
+  .circular-stat-box { padding: 0.4rem; }
 }

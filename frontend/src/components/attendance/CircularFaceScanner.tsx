@@ -832,9 +832,11 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
 
             <div style={{ textAlign: 'center', maxWidth: '460px' }}>
               <div
+                className={scannerState === 'SUCCESS' ? 'scanner-success-confirmation' : undefined}
+                role={scannerState === 'SUCCESS' ? 'heading' : undefined}
+                aria-level={scannerState === 'SUCCESS' ? 2 : undefined}
+                data-testid={scannerState === 'SUCCESS' ? 'scanner-success-confirmation' : 'scanner-state-heading'}
                 style={{
-                  fontSize: scannerState === 'SUCCESS' ? 'clamp(1.8rem, 4vw, 3.2rem)' : '1.22rem',
-                  fontWeight: 800,
                   color: scannerState === 'SUCCESS'
                     ? '#4ade80'
                     : scannerState === 'UNKNOWN_FACE' || scannerState === 'LIVENESS_FAILURE'
@@ -846,12 +848,12 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
               >
                 {scannerState === 'SUCCESS' && lastMatched ? attendanceConfirmation(lastMatched.regimentalNumber, lastMatched.fullName) : (scannerState === 'UNKNOWN_FACE' || scannerState === 'LIVENESS_FAILURE') && scanFailureTitle ? scanFailureTitle : copy.heading}
               </div>
-              {scannerState === 'SUCCESS' && lastMatched && <div data-testid="face-seen-to-present" aria-live="polite" style={{ marginTop: '0.3rem', color: '#86efac', fontWeight: 700, fontSize: 'clamp(1rem, 2vw, 1.35rem)' }}>
+              {scannerState === 'SUCCESS' && lastMatched && <div className="scanner-success-timing" data-testid="face-seen-to-present" aria-live="polite">
                 {lastMatched.faceToPresentMs === null
                   ? 'Face seen → attendance saved: timing unavailable (enable local diagnostics)'
                   : `Face seen → attendance saved: ${lastMatched.faceToPresentMs} ms (${(lastMatched.faceToPresentMs / 1000).toFixed(2)} s)`}
               </div>}
-              {activeChallengePrompt && <p data-testid="active-liveness-prompt" aria-live="assertive" style={{ margin: '0.45rem 0 0', color: '#fcd34d', fontWeight: 800, fontSize: '1.25rem' }}>{activeChallengePrompt}</p>}
+              {scannerState !== 'SUCCESS' && activeChallengePrompt && <p data-testid="active-liveness-prompt" aria-live="assertive" style={{ margin: '0.45rem 0 0', color: '#fcd34d', fontWeight: 800, fontSize: '1.25rem' }}>{activeChallengePrompt}</p>}
               <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: '#94a3b8' }}>
                 {localVolunteerMode ? `Local volunteer only: server-side PAD and majority confirmation across ${scanFrameCount} frames. Production biometric attendance remains disabled.` : copy.detail}
               </p>

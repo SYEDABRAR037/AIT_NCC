@@ -63,6 +63,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   });
   const [localReadiness, setLocalReadiness] = useState<{ reason: string; modelReady: boolean } | null>(null);
   const localScannerReady = isLocalScannerReady({ localMode: localVolunteerMode, readiness: localReadiness });
+  const showBiometricAttention = !localDevelopmentUi || Boolean(localReadiness && !localScannerReady);
 
   useEffect(() => {
     const htmlOverflow = document.documentElement.style.overflow;
@@ -223,20 +224,21 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
         </header>
 
         <div data-testid="manual-attendance-scroll-body" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch', padding: '0.9rem 1.25rem 1rem', boxSizing: 'border-box' }}>
-        <div role="status" style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', margin: '0 0 1rem', padding: '0.85rem', border: '1px solid rgba(245, 158, 11, 0.5)', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)' }}>
+        {showBiometricAttention && <div role="status" style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', margin: '0 0 1rem', padding: '0.85rem', border: '1px solid rgba(245, 158, 11, 0.5)', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)' }}>
           <AlertTriangle size={20} aria-hidden="true" />
           <div>
-            <strong>{localDevelopmentUi ? (localScannerReady ? 'Local volunteer scanner ready' : 'Local face scanner unavailable') : 'Biometric verification unavailable'}</strong>
+            <strong>{localDevelopmentUi ? 'Local face scanner needs attention' : 'Biometric verification unavailable'}</strong>
             <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>
               {localDevelopmentUi
-                ? localReadiness ? localReadinessMessage(localReadiness.reason) : 'Checking the local backend and face-service readiness…'
+                ? localReadiness?.reason === 'READY'
+                  ? 'The backend reports ready, but model readiness is incomplete. Check the local face-service health before scanning.'
+                  : localReadiness ? localReadinessMessage(localReadiness.reason) : 'Checking the local backend and face-service readiness…'
                 : 'Production biometric recognition is disabled pending formal provider clearance. Use the authorized manual attendance list.'}
               {' '}Manual attendance remains available.
             </div>
             {localVolunteerMode && localReadiness?.reason === 'READY' && !localScannerReady && <div role="alert">The backend reports READY without a ready local model. Face scanning remains unavailable.</div>}
-            {localVolunteerMode && localScannerReady && <div style={{ marginTop: '0.45rem', fontSize: '0.84rem' }}>The enrolled-cadet gallery and scanner lease are checked when the scanner opens.</div>}
           </div>
-        </div>
+        </div>}
 
         {localScannerReady && !sessionClosed && (
           <button type="button" className="btn-primary" onClick={onOpenScanner} style={{ width: '100%', marginBottom: '0.8rem' }}>

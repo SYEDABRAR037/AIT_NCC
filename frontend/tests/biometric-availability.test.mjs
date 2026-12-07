@@ -23,6 +23,14 @@ test('scanner remains camera-free and uses only the authorized manual attendance
   assert.match(adminDirectory, /OPEN MANUAL ATTENDANCE/);
 });
 
+test('manual attendance hides biometric information when local scanner readiness is healthy', () => {
+  assert.match(scanner, /const showBiometricAttention = !localDevelopmentUi \|\| Boolean\(localReadiness && !localScannerReady\);/);
+  assert.match(scanner, /\{showBiometricAttention && <div role="status"/);
+  assert.doesNotMatch(scanner, /Local volunteer scanner ready|Local face service and models are ready|The enrolled-cadet gallery and scanner lease are checked when the scanner opens/);
+  assert.match(scanner, /\{localScannerReady && !sessionClosed && \(/);
+  assert.match(scanner, /MANUAL ATTENDANCE MODE/);
+});
+
 test('face enrollment camera and submission require an explicit local volunteer build and cadet consent', () => {
   assert.match(enrollment, /import\.meta\.env\.DEV/);
   assert.match(enrollment, /isLocalVolunteerUiEnabled\(/);

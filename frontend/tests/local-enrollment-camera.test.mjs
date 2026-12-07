@@ -75,7 +75,11 @@ test('scanner confirmations include the verified cadet regimental number everywh
   assert.ok(activeLivenessUi.includes("'Blink once'"));
   assert.ok(scannerFile.includes('activeChallengeId'));
   assert.equal(attendanceConfirmation('MH24SDA100301', 'Synthetic Cadet One'), 'MH24SDA100301 — Synthetic Cadet One — Marked Present');
-  assert.match(scannerFile, /scannerState === 'SUCCESS' \? 'clamp\(1\.8rem, 4vw, 3\.2rem\)'/);
+  assert.match(scannerFile, /className=\{scannerState === 'SUCCESS' \? 'scanner-success-confirmation' : undefined\}/);
+  assert.match(scannerFile, /scannerState !== 'SUCCESS' && activeChallengePrompt/);
+  const scannerStyles = readFileSync(new URL('../src/components/attendance/CircularFaceScanner.css', import.meta.url), 'utf8');
+  assert.match(scannerStyles, /\.scanner-success-confirmation\s*\{[^}]*font-size: clamp\(24px, 2\.2vw, 28px\);[^}]*font-weight: 600;/s);
+  assert.match(scannerStyles, /\.scanner-success-timing\s*\{[^}]*font-weight: 400;/s);
   assert.match(scannerFile, /window\.setTimeout\(\(\) => \{\s*setScannerState\('READY_TO_SCAN'\)/);
   assert.ok(scannerFile.includes('Face seen → present'));
 });
