@@ -8,6 +8,46 @@ interface CinematicIntroProps {
 export const CinematicIntro: React.FC<CinematicIntroProps> = ({ onIntroComplete }) => {
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState<'loading' | 'paused' | 'revealing' | 'done'>('loading');
+  const isDone = stage === 'done';
+
+  useEffect(() => {
+    if (isDone) return;
+
+    // Freeze page scrolling while preserving the current viewport position.
+    const documentElement = document.documentElement;
+    const body = document.body;
+    const previousDocumentOverflow = documentElement.style.overflow;
+    const previousBodyOverflow = body.style.overflow;
+    const previousBodyPosition = body.style.position;
+    const previousBodyTop = body.style.top;
+    const previousBodyLeft = body.style.left;
+    const previousBodyRight = body.style.right;
+    const previousBodyWidth = body.style.width;
+    const previousScrollBehavior = documentElement.style.scrollBehavior;
+    const scrollX = window.scrollX;
+    const scrollY = window.scrollY;
+
+    documentElement.style.overflow = 'hidden';
+    body.style.position = 'fixed';
+    body.style.top = `-${scrollY}px`;
+    body.style.left = '0';
+    body.style.right = '0';
+    body.style.width = 'auto';
+    body.style.overflow = 'hidden';
+
+    return () => {
+      documentElement.style.overflow = previousDocumentOverflow;
+      body.style.overflow = previousBodyOverflow;
+      body.style.position = previousBodyPosition;
+      body.style.top = previousBodyTop;
+      body.style.left = previousBodyLeft;
+      body.style.right = previousBodyRight;
+      body.style.width = previousBodyWidth;
+      documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(scrollX, scrollY);
+      documentElement.style.scrollBehavior = previousScrollBehavior;
+    };
+  }, [isDone]);
 
   useEffect(() => {
     // Check if user prefers reduced motion

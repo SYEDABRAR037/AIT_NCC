@@ -21,6 +21,18 @@ test('cinematic intro preserves the dynamic progress and reveal states', () => {
   assert.match(component, /\{progress\}%/);
   assert.match(component, /INITIALIZING COMMAND UNIT/);
   assert.match(component, /setStage\('revealing'\)/);
-  assert.match(styles, /object-fit:\s*contain/);
+  assert.match(styles, /object-fit:\s*cover/);
   assert.match(styles, /max-width:\s*600px[^}]*orientation:\s*portrait/s);
+  assert.match(styles, /cinematic-background-image\s*\{[^}]*object-fit:\s*contain/s);
+});
+
+test('cinematic intro fills the viewport and restores page scrolling when it closes', () => {
+  assert.match(styles, /\.cinematic-container\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;[^}]*width:\s*auto;[^}]*height:\s*auto;[^}]*margin:\s*0;[^}]*border:\s*0;/s);
+  assert.match(component, /documentElement\.style\.overflow\s*=\s*'hidden'/);
+  assert.match(component, /body\.style\.overflow\s*=\s*'hidden'/);
+  assert.match(component, /body\.style\.position\s*=\s*'fixed'/);
+  assert.match(component, /documentElement\.style\.overflow\s*=\s*previousDocumentOverflow/);
+  assert.match(component, /body\.style\.overflow\s*=\s*previousBodyOverflow/);
+  assert.match(component, /window\.scrollTo\(scrollX, scrollY\)/);
+  assert.match(component, /const isDone = stage === 'done'/);
 });

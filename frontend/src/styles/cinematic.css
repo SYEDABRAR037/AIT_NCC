@@ -6,6 +6,12 @@
 .cinematic-container {
   position: fixed;
   inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  margin: 0;
+  border: 0;
+  box-sizing: border-box;
   z-index: 99999;
   overflow: hidden;
   pointer-events: all;
@@ -26,7 +32,7 @@
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   object-position: center;
   background: var(--color-primary);
   pointer-events: none;
@@ -154,6 +160,11 @@
 /* Portrait layouts keep the full, branded image uncropped and place progress
    inside its dark lower band. The image scales to viewport width in portrait. */
 @media (max-width: 600px) and (orientation: portrait) {
+  .cinematic-background-image {
+    /* Keep every part of the supplied brand artwork visible on narrow screens. */
+    object-fit: contain;
+  }
+
   .intro-stage {
     bottom: calc((100dvh - min(100dvh, 60.42vw)) / 2 + env(safe-area-inset-bottom) + 0.2rem);
     width: min(88vw, 560px);
