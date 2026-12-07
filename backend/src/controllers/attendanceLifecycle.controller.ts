@@ -14,26 +14,60 @@ import {
 import {
   computeSessionAttendanceReport,
   DEFAULT_OPERATOR_LOCK_TTL_MS,
+  formatScannerLeaseConflict,
   isPresentAttendanceStatus,
+  mayReleaseScannerLease,
 } from '../services/attendanceSessionControl.service';
 import { nccCalendarDayBounds } from '../services/nccCalendarDate.service';
 import { clearLocalGallery, isLocalBiometricVolunteerEnabled, replaceLocalGallery } from '../services/localFaceService.client';
+import { decryptProtectedTemplateDescriptor, loadBiometricKeyring } from '../services/biometricCrypto.service';
+import { localGalleryBlockMessage, localGalleryBlockReason } from '../services/localBiometricGallery.service';
 
-async function refreshLocalBiometricGallery(sessionId: string, role: string, operatorId: string): Promise<number> {
-  if (!isLocalBiometricVolunteerEnabled()) return 0;
+type LocalGalleryResult = { templateCount: number; reason: string; blockedCadets: Array<{ fullName: string; regimentalNumber: string; reason: string }> };
+
+async function refreshLocalBiometricGallery(sessionId: string, role: string, operatorId: string): Promise<LocalGalleryResult> {
+  if (!isLocalBiometricVolunteerEnabled()) return { templateCount: 0, reason: 'LOCAL_BIOMETRICS_OFF', blockedCadets: [] };
   const scope = await getAttendanceSessionAccessScope(role, operatorId);
   const session = await prisma.trainingSession.findFirst({ where: { id: sessionId, status: 'ACTIVE', ...scope.where }, select: { id: true, date: true, targetPlatoon: true } });
   if (!session) throw new Error('SESSION_NOT_ACTIVE_OR_VISIBLE');
   const roster = await getEligibleCadetsForMuster(role, operatorId, session.targetPlatoon || 'Unit Contingent', session.date);
   const cadetIds = roster.map((cadet) => cadet.id);
-  const enrollments = cadetIds.length ? await prisma.biometricEnrollment.findMany({
-    where: { cadetId: { in: cadetIds }, status: 'ENROLLED', revokedAt: null, consent: { is: { revokedAt: null, purpose: 'ATTENDANCE_1_TO_1' } } },
-    select: { cadetId: true },
-  }) : [];
-  const enrolledIds = enrollments.map((row) => row.cadetId);
-  const templates = enrolledIds.length ? await prisma.biometricTemplate.findMany({ where: { cadetId: { in: enrolledIds } }, select: { cadetId: true, descriptor: true } }) : [];
-  await replaceLocalGallery(sessionId, templates);
-  return templates.length;
+  const [enrollments, templateRows] = cadetIds.length ? await Promise.all([
+    prisma.biometricEnrollment.findMany({
+      where: { cadetId: { in: cadetIds } },
+      select: { cadetId: true, status: true, revokedAt: true, consent: { select: { purpose: true, revokedAt: true } } },
+    }),
+    prisma.biometricTemplate.findMany({ where: { cadetId: { in: cadetIds } }, select: { cadetId: true, descriptor: true } }),
+  ]) : [[], []];
+  const enrollmentByCadet = new Map(enrollments.map((row: any) => [row.cadetId, row]));
+  const templateByCadet = new Map(templateRows.map((row: any) => [row.cadetId, row]));
+  const keyring = loadBiometricKeyring();
+  const usableTemplates: Array<{ cadetId: string; descriptor: string }> = [];
+  const blockedCadets: LocalGalleryResult['blockedCadets'] = [];
+  for (const cadet of roster) {
+    const enrollment: any = enrollmentByCadet.get(cadet.id);
+    const template: any = templateByCadet.get(cadet.id);
+    const checked = template ? decryptProtectedTemplateDescriptor(template.descriptor, cadet.id, keyring) : null;
+    const reason = localGalleryBlockReason({
+      enrollmentStatus: enrollment?.status,
+      enrollmentRevoked: Boolean(enrollment?.revokedAt),
+      consentPurpose: enrollment?.consent?.purpose,
+      consentRevoked: Boolean(enrollment?.consent?.revokedAt),
+      templateExists: Boolean(template),
+      templateCheck: !checked ? undefined : checked.ok ? 'OK' : checked.code === 'EXISTING_TEMPLATE_KEY_UNAVAILABLE' ? 'KEY_UNAVAILABLE' : checked.code === 'EXISTING_TEMPLATE_INTEGRITY_FAILED' ? 'INTEGRITY_FAILED' : 'FORMAT_UNSUPPORTED',
+    });
+    if (reason) {
+      blockedCadets.push({ fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, reason: localGalleryBlockMessage(reason) });
+      continue;
+    }
+    usableTemplates.push(template);
+  }
+  await replaceLocalGallery(sessionId, usableTemplates);
+  return {
+    templateCount: usableTemplates.length,
+    reason: usableTemplates.length ? 'READY' : roster.length ? 'NO_ACTIVE_TEMPLATES_IN_AUTHORIZED_ROSTER' : 'NO_CADETS_IN_AUTHORIZED_SESSION_SCOPE',
+    blockedCadets: blockedCadets.slice(0, 25),
+  };
 }
 
 const SCANNER_OPERATOR_ROLES = ['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'];
@@ -63,7 +97,7 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
 
     const sessionId = String(req.params.sessionId || '');
     const forceTakeover = req.body?.forceTakeover === true && req.user.role === 'ADMIN_ANO';
-    const leaseToken = crypto.randomUUID();
+    let leaseToken: string = crypto.randomUUID();
     const now = new Date();
     const lockExpiresAt = new Date(now.getTime() + DEFAULT_OPERATOR_LOCK_TTL_MS);
 
@@ -71,7 +105,7 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
       const scope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
       const visible = await tx.trainingSession.findFirst({
         where: { id: sessionId, ...scope.where },
-        select: { id: true, status: true, targetPlatoon: true, title: true, activeOperatorId: true, operatorLockExpiresAt: true },
+        select: { id: true, status: true, targetPlatoon: true, title: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true },
       });
       if (!visible) return { status: 404 as const, message: 'Attendance session not found.' };
       if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, visible.targetPlatoon, tx))) {
@@ -83,6 +117,11 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
       if (visible.status === 'CLOSED' || visible.status === 'CLOSING') {
         return { status: 400 as const, code: 'SESSION_CLOSED', message: 'Cannot start scanner on a closed or closing session.' };
       }
+      if (visible.activeOperatorId === req.user!.id && visible.operatorLockExpiresAt && visible.operatorLockExpiresAt > now && visible.operatorLeaseToken) {
+        // Reopening with the same authenticated operator extends, rather than
+        // replaces, their still-valid token; sibling tabs stay usable.
+        leaseToken = visible.operatorLeaseToken;
+      }
 
       // Atomic conditional claim prevents TOCTOU race across multiple instances
       const lockCondition = forceTakeover
@@ -91,6 +130,8 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
             OR: [
               { activeOperatorId: null },
               { activeOperatorId: req.user!.id },
+              // A holder without an expiry is an abandoned legacy lease.
+              { operatorLockExpiresAt: null },
               { operatorLockExpiresAt: { lte: now } },
             ],
           };
@@ -119,12 +160,12 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
           return { status: 400 as const, code: 'SESSION_CLOSED', message: 'Cannot start scanner on a CLOSED session.' };
         }
         const holder = latest?.activeOperatorId
-          ? await tx.user.findUnique({ where: { id: latest.activeOperatorId }, select: { fullName: true, role: true } })
+          ? await tx.user.findUnique({ where: { id: latest.activeOperatorId }, select: { id: true, fullName: true, role: true } })
           : null;
         return {
           status: 409 as const,
           code: 'OPERATOR_LOCK_CONFLICT',
-          message: `Scanner is actively controlled by ${holder?.fullName || 'another operator'}.`,
+          message: formatScannerLeaseConflict(holder, latest?.operatorLockExpiresAt),
           activeOperator: holder || { id: latest?.activeOperatorId },
           lockExpiresAt: latest?.operatorLockExpiresAt,
         };
@@ -156,10 +197,13 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
       return;
     }
 
-    let localBiometricGalleryCount = 0;
+    let gallery: LocalGalleryResult = { templateCount: 0, reason: isLocalBiometricVolunteerEnabled() ? 'GALLERY_NOT_LOADED' : 'LOCAL_BIOMETRICS_OFF', blockedCadets: [] };
     if (isLocalBiometricVolunteerEnabled()) {
-      try { localBiometricGalleryCount = await refreshLocalBiometricGallery(sessionId, req.user.role, req.user.id); }
-      catch (error: any) { console.warn('Local volunteer gallery unavailable; manual attendance remains active:', error?.message || 'unknown'); }
+      try { gallery = await refreshLocalBiometricGallery(sessionId, req.user.role, req.user.id); }
+      catch (error: any) {
+        gallery = { templateCount: 0, reason: String(error?.message || '').includes('BIOMETRIC_CRYPTO_CONFIG_INVALID') ? 'LOCAL_KEYRING_UNAVAILABLE' : 'GALLERY_LOAD_FAILED', blockedCadets: [] };
+        console.warn('Local volunteer gallery unavailable; manual attendance remains active.');
+      }
     }
 
     res.json({
@@ -172,15 +216,129 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
         leaseToken,
         expiresAt: lockExpiresAt,
       },
-      localVolunteerBiometric: isLocalBiometricVolunteerEnabled() ? { available: localBiometricGalleryCount > 0, templateCount: localBiometricGalleryCount } : { available: false, templateCount: 0 },
+      localVolunteerBiometric: { available: gallery.templateCount > 0, templateCount: gallery.templateCount, reason: gallery.reason, blockedCadets: gallery.blockedCadets },
     });
   } catch (error: any) {
     if (error?.code === 'P2034') {
-      res.status(409).json({ success: false, code: 'OPERATOR_LOCK_CONFLICT', message: 'Concurrent scanner lock acquisition conflict. Retry.' });
+      const sessionId = String(req.params.sessionId || '');
+      const scope = req.user ? await getAttendanceSessionAccessScope(req.user.role, req.user.id).catch(() => null) : null;
+      const current = scope ? await prisma.trainingSession.findFirst({ where: { id: sessionId, ...scope.where } , select: { id: true, title: true, status: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true, targetPlatoon: true } }).catch(() => null) : null;
+      if (!current || !req.user || !(await drillInstructorMayAccessTarget(req.user.role, req.user.id, current.targetPlatoon).catch(() => false))) {
+        res.status(409).json({ success: false, code: 'OPERATOR_LOCK_CONFLICT', message: 'Scanner state changed during acquisition. Refresh session access and retry.' });
+        return;
+      }
+      // A second open from the same operator can race the first serializable
+      // claim. Reuse/renew that operator's valid lease instead of displaying a
+      // false conflict; null and expired leases are reclaimable as well.
+      const now = new Date();
+      const canRecover = current.status === 'ACTIVE' && (
+        current.activeOperatorId === req.user.id
+        || !current.operatorLockExpiresAt
+        || current.operatorLockExpiresAt <= now
+      );
+      if (canRecover) {
+        const sameActiveLease = current.activeOperatorId === req.user.id && Boolean(current.operatorLockExpiresAt && current.operatorLockExpiresAt > now && current.operatorLeaseToken);
+        const leaseToken = sameActiveLease ? current.operatorLeaseToken! : crypto.randomUUID();
+        const expiresAt = new Date(now.getTime() + DEFAULT_OPERATOR_LOCK_TTL_MS);
+        const updated = await prisma.trainingSession.updateMany({
+          where: {
+            id: sessionId,
+            status: 'ACTIVE',
+            ...scope!.where,
+            ...(sameActiveLease
+              ? { activeOperatorId: req.user.id, operatorLeaseToken: current.operatorLeaseToken, operatorLockExpiresAt: { gt: now } }
+              : { OR: [
+                { activeOperatorId: req.user.id },
+                { activeOperatorId: null },
+                { operatorLockExpiresAt: null },
+                { operatorLockExpiresAt: { lte: now } },
+              ] }),
+          },
+          data: sameActiveLease
+            ? { operatorLockExpiresAt: expiresAt }
+            : { activeOperatorId: req.user.id, operatorLeaseToken: leaseToken, operatorLockedAt: now, operatorLockExpiresAt: expiresAt },
+        }).catch(() => ({ count: 0 }));
+        if (updated.count === 1) {
+          const session = await prisma.trainingSession.findUnique({ where: { id: sessionId } });
+          let gallery: LocalGalleryResult = { templateCount: 0, reason: 'LOCAL_BIOMETRICS_OFF', blockedCadets: [] };
+          if (isLocalBiometricVolunteerEnabled()) {
+            try { gallery = await refreshLocalBiometricGallery(sessionId, req.user.role, req.user.id); }
+            catch (error: any) { gallery = { templateCount: 0, reason: String(error?.message || '').includes('BIOMETRIC_CRYPTO_CONFIG_INVALID') ? 'LOCAL_KEYRING_UNAVAILABLE' : 'GALLERY_LOAD_FAILED', blockedCadets: [] }; }
+          }
+          res.status(200).json({ success: true, message: 'Attendance scanner active.', session, operatorLock: { operatorId: req.user.id, operatorName: req.user.fullName, leaseToken, expiresAt }, localVolunteerBiometric: { available: gallery.templateCount > 0, templateCount: gallery.templateCount, reason: gallery.reason, blockedCadets: gallery.blockedCadets } });
+          return;
+        }
+      }
+      const holder = current?.activeOperatorId
+        ? await prisma.user.findUnique({ where: { id: current.activeOperatorId }, select: { id: true, fullName: true, role: true } }).catch(() => null)
+        : null;
+      const expires = current?.operatorLockExpiresAt;
+      res.status(409).json({ success: false, code: 'OPERATOR_LOCK_CONFLICT', message: holder
+        ? formatScannerLeaseConflict(holder, expires)
+        : 'Scanner ownership changed during acquisition; retry to read the current lease.',
+      ...(holder ? { activeOperator: holder } : {}), ...(expires ? { lockExpiresAt: expires } : {}) });
       return;
     }
     console.error('startAttendanceScanner error:', error);
     res.status(500).json({ success: false, message: 'Failed to start attendance scanner.' });
+  }
+};
+
+/** Release only the current lease, and only by its owner or an ANO administrator. */
+export const releaseAttendanceScannerLease = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
+    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) {
+      res.status(403).json({ success: false, code: 'LEASE_RELEASE_FORBIDDEN', message: 'Only the lease owner or ANO/Admin may release scanner control.' }); return;
+    }
+    const sessionId = String(req.params.sessionId || '');
+    const result = await prisma.$transaction(async (tx) => {
+      const scope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
+      const session = await tx.trainingSession.findFirst({ where: { id: sessionId, ...scope.where }, select: { id: true, title: true, targetPlatoon: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true } });
+      if (!session) return { status: 404 as const, message: 'Attendance session not found in your current scope.' };
+      if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, session.targetPlatoon, tx))) return { status: 403 as const, message: 'Attendance session is outside your current assignment scope.' };
+      if (!session.activeOperatorId) return { status: 200 as const, released: false, message: 'No scanner lease is currently held.' };
+      if (!mayReleaseScannerLease(req.user!.role, req.user!.id, session.activeOperatorId)) return { status: 403 as const, message: 'Only the lease owner or ANO/Admin may release this scanner lease.' };
+      const changed = await tx.trainingSession.updateMany({
+        where: { id: sessionId, activeOperatorId: session.activeOperatorId, operatorLeaseToken: session.operatorLeaseToken },
+        data: { activeOperatorId: null, operatorLeaseToken: null, operatorLockedAt: null, operatorLockExpiresAt: null },
+      });
+      if (changed.count !== 1) return { status: 409 as const, message: 'Scanner lease changed before release; refresh session state and retry.' };
+      await tx.auditLog.create({ data: { actorId: req.user!.id, actorName: req.user!.fullName, action: 'ATTENDANCE_SCANNER_LEASE_RELEASED', targetType: 'TrainingSession', targetId: sessionId, details: `Scanner lease for "${session.title}" released by ${req.user!.fullName} (${req.user!.role}).` } });
+      return { status: 200 as const, released: true, message: 'Scanner lease released. The session remains open.' };
+    }, { isolationLevel: 'Serializable' });
+    res.status(result.status).json({ success: result.status === 200, ...result });
+  } catch (error: any) {
+    if (error?.code === 'P2034') { res.status(409).json({ success: false, code: 'LEASE_CHANGED', message: 'Scanner lease changed concurrently; refresh and retry.' }); return; }
+    console.error('releaseAttendanceScannerLease error:', error);
+    res.status(500).json({ success: false, message: 'Unable to release scanner lease.' });
+  }
+};
+
+/** Reload the session gallery when a scanner opens with an empty gallery. */
+export const refreshAttendanceScannerGallery = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!req.user || !['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) {
+      res.status(403).json({ success: false, code: 'GALLERY_REFRESH_FORBIDDEN', message: 'Only an authorized attendance operator can reload this session gallery.' }); return;
+    }
+    if (!isLocalBiometricVolunteerEnabled()) {
+      res.json({ success: true, localVolunteerBiometric: { available: false, templateCount: 0, reason: 'LOCAL_BIOMETRICS_OFF', blockedCadets: [] } }); return;
+    }
+    const sessionId = String(req.params.sessionId || '');
+    const leaseToken = typeof req.body?.leaseToken === 'string' ? req.body.leaseToken : '';
+    const scope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
+    const session = await prisma.trainingSession.findFirst({ where: { id: sessionId, status: 'ACTIVE', ...scope.where }, select: { id: true, targetPlatoon: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true } });
+    if (!session || !(await drillInstructorMayAccessTarget(req.user.role, req.user.id, session.targetPlatoon))) {
+      res.status(404).json({ success: false, code: 'SESSION_NOT_VISIBLE', message: 'Attendance session is not in your current scope.' }); return;
+    }
+    if (session.activeOperatorId !== req.user.id || !leaseToken || session.operatorLeaseToken !== leaseToken || !session.operatorLockExpiresAt || session.operatorLockExpiresAt <= new Date()) {
+      res.status(409).json({ success: false, code: 'STALE_OPERATOR_LEASE', message: 'Reclaim scanner control before reloading the gallery.' }); return;
+    }
+    const gallery = await refreshLocalBiometricGallery(sessionId, req.user.role, req.user.id);
+    res.json({ success: true, localVolunteerBiometric: { available: gallery.templateCount > 0, templateCount: gallery.templateCount, reason: gallery.reason, blockedCadets: gallery.blockedCadets } });
+  } catch (error: any) {
+    const reason = String(error?.message || '').includes('BIOMETRIC_CRYPTO_CONFIG_INVALID') ? 'LOCAL_KEYRING_UNAVAILABLE' : 'GALLERY_LOAD_FAILED';
+    res.status(503).json({ success: false, code: reason, message: reason === 'LOCAL_KEYRING_UNAVAILABLE' ? 'The local biometric encryption key is unavailable. Restore the matching local keyring, then reopen the scanner.' : 'The session gallery could not be reloaded. Check the local face service and retry.' });
   }
 };
 
@@ -256,6 +414,7 @@ export const pauseAttendanceScanner = async (req: AuthRequest, res: Response): P
             OR: [
               { activeOperatorId: null },
               { activeOperatorId: req.user!.id },
+              { operatorLockExpiresAt: null },
               { operatorLockExpiresAt: { lte: now } },
             ],
           };
@@ -338,6 +497,7 @@ export const resumeAttendanceScanner = async (req: AuthRequest, res: Response): 
           OR: [
             { activeOperatorId: null },
             { activeOperatorId: req.user!.id },
+            { operatorLockExpiresAt: null },
             { operatorLockExpiresAt: { lte: now } },
           ],
         },
@@ -373,10 +533,10 @@ export const resumeAttendanceScanner = async (req: AuthRequest, res: Response): 
       return;
     }
 
-    let localBiometricGalleryCount = 0;
+    let gallery: LocalGalleryResult = { templateCount: 0, reason: 'LOCAL_BIOMETRICS_OFF', blockedCadets: [] };
     if (isLocalBiometricVolunteerEnabled()) {
-      try { localBiometricGalleryCount = await refreshLocalBiometricGallery(sessionId, req.user.role, req.user.id); }
-      catch (error: any) { console.warn('Local volunteer gallery unavailable after resume; manual attendance remains active:', error?.message || 'unknown'); }
+      try { gallery = await refreshLocalBiometricGallery(sessionId, req.user.role, req.user.id); }
+      catch (error: any) { gallery = { templateCount: 0, reason: String(error?.message || '').includes('BIOMETRIC_CRYPTO_CONFIG_INVALID') ? 'LOCAL_KEYRING_UNAVAILABLE' : 'GALLERY_LOAD_FAILED', blockedCadets: [] }; }
     }
 
     res.json({
@@ -384,7 +544,7 @@ export const resumeAttendanceScanner = async (req: AuthRequest, res: Response): 
       message: 'Attendance scanner resumed.',
       session: outcome.session,
       operatorLock: { operatorId: req.user.id, operatorName: req.user.fullName, leaseToken, expiresAt: lockExpiresAt },
-      localVolunteerBiometric: isLocalBiometricVolunteerEnabled() ? { available: localBiometricGalleryCount > 0, templateCount: localBiometricGalleryCount } : { available: false, templateCount: 0 },
+      localVolunteerBiometric: { available: gallery.templateCount > 0, templateCount: gallery.templateCount, reason: gallery.reason, blockedCadets: gallery.blockedCadets },
     });
   } catch (error: any) {
     if (error?.code === 'P2034') {

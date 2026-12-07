@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle, Clock, ScanFace, X } from 'lucide-react';
 import { safeApiFetch } from '../../utils/api';
 import { attendanceMarkFeedback, normalizeClosedAttendanceSummary } from '../../utils/nccAttendanceUtils.mjs';
+import { isLocalScannerReady, isLocalVolunteerUiEnabled, isLoopbackHost, localReadinessMessage } from '../../utils/localBiometricReadiness.mjs';
 
 interface FaceAttendanceModalProps {
   session: {
@@ -16,7 +17,9 @@ interface FaceAttendanceModalProps {
   };
   token: string;
   onClose: () => void;
+  onOpenScanner: () => void;
   onSessionUpdated: () => void;
+  onSessionEnded: (sessionId: string) => void;
 }
 
 interface ManualRosterCadet {
@@ -37,7 +40,9 @@ interface ManualRosterCadet {
 export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   session,
   onClose,
+  onOpenScanner,
   onSessionUpdated,
+  onSessionEnded,
 }) => {
   const [cadets, setCadets] = useState<ManualRosterCadet[]>([]);
   const [loadingRoster, setLoadingRoster] = useState(true);
@@ -48,8 +53,47 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   const [presentCount, setPresentCount] = useState(session.presentCount || 0);
   const [endConfirmationOpen, setEndConfirmationOpen] = useState(false);
   const [endingSession, setEndingSession] = useState(false);
-  const [sessionClosed, setSessionClosed] = useState(session.status === 'CLOSED');
+  const [sessionClosed, setSessionClosed] = useState(['CLOSED', 'ENDED'].includes(String(session.status).toUpperCase()));
   const [closedSummary, setClosedSummary] = useState<{ expected: number; present: number; absent: number; excused: number } | null>(null);
+  const localDevelopmentUi = import.meta.env.DEV && isLoopbackHost(typeof window !== 'undefined' ? window.location.hostname : '');
+  const localVolunteerMode = isLocalVolunteerUiEnabled({
+    development: import.meta.env.DEV,
+    flag: import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE,
+    hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+  });
+  const [localReadiness, setLocalReadiness] = useState<{ reason: string; modelReady: boolean } | null>(null);
+  const localScannerReady = isLocalScannerReady({ localMode: localVolunteerMode, readiness: localReadiness });
+
+  useEffect(() => {
+    const htmlOverflow = document.documentElement.style.overflow;
+    const bodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = htmlOverflow;
+      document.body.style.overflow = bodyOverflow;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (localDevelopmentUi && !localVolunteerMode) {
+      setLocalReadiness({ reason: 'FLAG_OFF', modelReady: false });
+      return () => { active = false; };
+    }
+    if (!localDevelopmentUi) return () => { active = false; };
+    void safeApiFetch('/api/biometric/policy')
+      .then(({ ok, data }) => {
+        if (!active) return;
+        setLocalReadiness(ok && data?.success && data?.localReadiness
+          ? data.localReadiness
+          : { reason: 'BACKEND_UNAVAILABLE', modelReady: false });
+      })
+      .catch(() => {
+        if (active) setLocalReadiness({ reason: 'BACKEND_UNAVAILABLE', modelReady: false });
+      });
+    return () => { active = false; };
+  }, [localDevelopmentUi, localVolunteerMode]);
 
   useEffect(() => {
     let active = true;
@@ -143,7 +187,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
         setSessionClosed(true);
         setEndConfirmationOpen(false);
         setFeedback(`Attendance session ended. Present: ${finalSummary.present}, Excused: ${finalSummary.excused}, Absent: ${finalSummary.absent}.`);
-        onSessionUpdated();
+        onSessionEnded(session.id);
       } else {
         setFeedback(data?.message || 'The attendance session could not be ended.');
       }
@@ -160,25 +204,45 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
     <div
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
-      style={{ position: 'fixed', inset: 0, zIndex: 1400, display: 'grid', placeItems: 'center', padding: '1rem', background: 'rgba(5, 17, 31, 0.82)' }}
+      style={{ position: 'fixed', inset: 0, zIndex: 1400, display: 'grid', placeItems: 'center', padding: '1rem', overflow: 'hidden', background: 'rgba(5, 17, 31, 0.82)' }}
     >
-      <section role="dialog" aria-modal="true" aria-labelledby="attendance-scanner-title" style={{ width: 'min(100%, 760px)', maxHeight: '92vh', overflow: 'auto', padding: '1.25rem', color: 'var(--color-background)', background: 'var(--navy-primary)', border: '1px solid var(--navy-border)', borderRadius: '14px' }}>
-        <header style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start' }}>
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="attendance-scanner-title"
+        data-testid="manual-attendance-dialog"
+        style={{ width: 'min(100%, 760px)', maxHeight: '92vh', minHeight: 0, overflow: 'hidden', padding: 0, display: 'flex', flexDirection: 'column', color: 'var(--color-background)', background: 'var(--navy-primary)', border: '1px solid var(--navy-border)', borderRadius: '14px', boxSizing: 'border-box' }}
+      >
+        <header data-testid="manual-attendance-header" style={{ flex: '0 0 auto', display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', padding: '1.25rem 1.25rem 0.75rem', borderBottom: '1px solid var(--navy-border)' }}>
           <div>
-            <h2 id="attendance-scanner-title" style={{ margin: 0 }}>Attendance session</h2>
+            <h2 id="attendance-scanner-title" style={{ margin: 0, color: 'var(--color-background)' }}>Attendance session</h2>
             <p style={{ margin: '0.35rem 0 0', color: 'var(--color-disabled)' }}>{session.title} · {session.activity}</p>
             <p style={{ margin: '0.25rem 0 0', color: 'var(--color-disabled)', fontSize: '0.82rem' }}>{session.targetPlatoon || 'Unit Contingent'} · {new Date(session.date).toLocaleDateString()}</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close attendance session panel" className="btn-secondary btn-sm"><X size={18} /></button>
+          <button type="button" onClick={onClose} aria-label="Close attendance session panel" className="btn-secondary btn-sm" style={{ flex: '0 0 auto', minWidth: 44, minHeight: 44, display: 'grid', placeItems: 'center' }}><X size={18} /></button>
         </header>
 
-        <div role="status" style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', margin: '1rem 0', padding: '0.85rem', border: '1px solid rgba(245, 158, 11, 0.5)', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)' }}>
+        <div data-testid="manual-attendance-scroll-body" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch', padding: '0.9rem 1.25rem 1rem', boxSizing: 'border-box' }}>
+        <div role="status" style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', margin: '0 0 1rem', padding: '0.85rem', border: '1px solid rgba(245, 158, 11, 0.5)', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)' }}>
           <AlertTriangle size={20} aria-hidden="true" />
           <div>
-            <strong>Biometric verification unavailable</strong>
-            <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>No technically cleared recognition and presentation-attack provider is connected. This screen does not open the camera or process face data. Use the authorized manual attendance list.</div>
+            <strong>{localDevelopmentUi ? (localScannerReady ? 'Local volunteer scanner ready' : 'Local face scanner unavailable') : 'Biometric verification unavailable'}</strong>
+            <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>
+              {localDevelopmentUi
+                ? localReadiness ? localReadinessMessage(localReadiness.reason) : 'Checking the local backend and face-service readiness…'
+                : 'Production biometric recognition is disabled pending formal provider clearance. Use the authorized manual attendance list.'}
+              {' '}Manual attendance remains available.
+            </div>
+            {localVolunteerMode && localReadiness?.reason === 'READY' && !localScannerReady && <div role="alert">The backend reports READY without a ready local model. Face scanning remains unavailable.</div>}
+            {localVolunteerMode && localScannerReady && <div style={{ marginTop: '0.45rem', fontSize: '0.84rem' }}>The enrolled-cadet gallery and scanner lease are checked when the scanner opens.</div>}
           </div>
         </div>
+
+        {localScannerReady && !sessionClosed && (
+          <button type="button" className="btn-primary" onClick={onOpenScanner} style={{ width: '100%', marginBottom: '0.8rem' }}>
+            Open face scanner
+          </button>
+        )}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '0.5rem 0 1rem' }}>
           <div aria-hidden="true" style={{ width: 92, height: 92, flex: '0 0 92px', display: 'grid', placeItems: 'center', borderRadius: '50%', border: '2px dashed var(--color-gold)', color: 'var(--color-gold)' }}>
@@ -197,8 +261,9 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
 
         {loadingRoster && <p role="status"><Clock size={15} /> Loading authorized roster…</p>}
         {rosterError && <p role="alert" style={{ color: 'var(--color-error)' }}>{rosterError}</p>}
+        {sessionClosed && <p role="status" data-testid="closed-session-message" style={{ margin: '0 0 0.75rem', padding: '0.65rem 0.8rem', borderRadius: 6, background: 'rgba(245, 158, 11, 0.12)', color: 'var(--color-warning, #b45309)', fontWeight: 700 }}>Session closed. Attendance can no longer be changed.</p>}
         {!loadingRoster && !rosterError && (
-          <div style={{ display: 'grid', gap: '0.45rem', maxHeight: '34vh', overflowY: 'auto' }}>
+          <div style={{ display: 'grid', gap: '0.45rem' }}>
             {filteredCadets.map((cadet) => {
               const present = cadet.attendanceStatus === 'PRESENT' || cadet.attendanceStatus === 'MANUAL_PRESENT';
               const marking = markingCadetId === cadet.id;
@@ -229,7 +294,8 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
             <span>Absent: <strong>{closedSummary.absent}</strong></span>
           </div>
         )}
-        <footer style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', marginTop: '1rem', paddingTop: '0.8rem', borderTop: '1px solid var(--navy-border)' }}>
+        </div>
+        <footer data-testid="manual-attendance-footer" style={{ flex: '0 0 auto', display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', marginTop: 0, padding: '0.8rem 1.25rem max(0.8rem, env(safe-area-inset-bottom))', borderTop: '1px solid var(--navy-border)', background: 'var(--navy-primary)' }}>
           {!sessionClosed && <button type="button" onClick={() => setEndConfirmationOpen(true)} className="btn-secondary btn-sm">End session</button>}
           <button type="button" onClick={onClose} className="btn-primary btn-sm">Close</button>
         </footer>

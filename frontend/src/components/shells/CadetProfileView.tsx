@@ -442,7 +442,14 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
         </div>
 
         <div style={{ borderTop: '1px solid var(--white-border)', paddingTop: '1rem', marginTop: '1rem' }}>
-          <CadetBiometricStatusCard role={displayUser?.role || user?.role || 'CADET'} />
+          {auth.user?.role === 'CADET' && String(auth.user?.id) === String(displayUser?.id) && (
+            <CadetBiometricStatusCard
+              role="CADET"
+              cadetId={String(auth.user.id)}
+              cadetName={String(displayUser?.fullName || auth.user.fullName || 'Cadet')}
+              regimentalNumber={String(displayUser?.regimentalNumber || auth.user.regimentalNumber || '')}
+            />
+          )}
         </div>
 
         <div style={{ borderTop: '1px solid var(--white-border)', paddingTop: '1rem', marginTop: '1rem' }}>

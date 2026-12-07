@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && node ./scripts/generate-redirects.cjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:enrollment-modal-stability": "node tests/cadet-enrollment-modal-stability.test.mjs",
+    "test:scanner-layout": "playwright test"
   },
   "dependencies": {
     "@vladmandic/face-api": "^1.7.15",
@@ -23,6 +25,7 @@
   },
   "devDependencies": {
     "@netlify/functions": "^6.0.0",
+    "@playwright/test": "^1.65.2",
     "@types/bcryptjs": "^2.4.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/nodemailer": "^8.0.2",
@@ -31,6 +34,7 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "react-test-renderer": "^19.3.0",
     "typescript": "~5.7.2",
     "vite": "^6.2.0"
   }

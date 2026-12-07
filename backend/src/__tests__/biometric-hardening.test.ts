@@ -3,6 +3,7 @@ import {
   BIOMETRIC_CONSENT_PURPOSE,
   BIOMETRIC_DESCRIPTOR_FORMAT,
   BiometricPayload,
+  decryptProtectedTemplateDescriptor,
   decryptBiometricPayload,
   encryptBiometricPayload,
   isBiometricPayloadCompatible,
@@ -33,6 +34,12 @@ const payload: BiometricPayload = {
 const envelope = encryptBiometricPayload(payload, 'cadet-test-1', keyring);
 assert.notStrictEqual(envelope, JSON.stringify(descriptor));
 assert.deepStrictEqual(decryptBiometricPayload(envelope, 'cadet-test-1', keyring), payload);
+assert.deepStrictEqual(decryptProtectedTemplateDescriptor(envelope, 'cadet-test-1', keyring), { ok: true, keyId: 'test-v1', descriptor });
+assert.deepStrictEqual(decryptProtectedTemplateDescriptor(envelope, 'cadet-test-1', { activeKeyId: 'other', keys: {} }), { ok: false, code: 'EXISTING_TEMPLATE_KEY_UNAVAILABLE', keyId: 'test-v1' });
+assert.deepStrictEqual(decryptProtectedTemplateDescriptor('legacy-unprotected-value', 'cadet-test-1', keyring), { ok: false, code: 'EXISTING_TEMPLATE_FORMAT_UNSUPPORTED' });
+const corrupted = envelope.split(':'); corrupted[5] = Buffer.from('corrupted').toString('base64url');
+assert.deepStrictEqual(decryptProtectedTemplateDescriptor(corrupted.join(':'), 'cadet-test-1', keyring), { ok: false, code: 'EXISTING_TEMPLATE_INTEGRITY_FAILED', keyId: 'test-v1' });
+console.log('[PASS] Protected-template checks distinguish unsupported format, missing key, and failed integrity without leaking template data');
 console.log('[PASS] AES-256-GCM biometric envelope encrypts/decrypts with subject-bound AAD');
 
 assert.throws(() => decryptBiometricPayload(envelope, 'cadet-test-2', keyring));
@@ -48,7 +55,7 @@ assert.throws(() => loadBiometricRuntimeConfig({} as NodeJS.ProcessEnv));
 console.log('[PASS] Missing and invalid encryption/runtime configuration is rejected');
 
 assert.throws(() => decryptBiometricPayload(JSON.stringify(descriptor), 'cadet-test-1', keyring));
-assert(isSyntheticBiometricTemplate({ registeredBy: 'SYSTEM_ENROLLMENT (legacy synthetic)' }));
+assert.equal(isSyntheticBiometricTemplate({ registeredBy: 'SYSTEM_ENROLLMENT (legacy)' }), false, 'legacy enrollment rows are not assumed synthetic');
 assert(isSyntheticBiometricTemplate({ registeredBy: 'TEST_ONLY unit fixture' }));
 assert(!isBiometricPayloadCompatible(payload, { modelName: 'face-api', modelVersion: 'test-model-v1' }));
 assert(!isBiometricPayloadCompatible({ ...payload, captureStatus: 'SERVER_VERIFIED' }, { modelName: 'other-model', modelVersion: 'test-model-v1' }));

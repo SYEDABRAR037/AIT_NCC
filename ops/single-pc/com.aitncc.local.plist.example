@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.aitncc.local</string>
+  <key>ProgramArguments</key><array><string>/ABSOLUTE/PATH/TO/NCC/scripts/ncc-local-run.sh</string></array>
+  <key>WorkingDirectory</key><string>/ABSOLUTE/PATH/TO/NCC</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>/ABSOLUTE/PATH/TO/NCC/.ncc-supervisor.log</string>
+  <key>StandardErrorPath</key><string>/ABSOLUTE/PATH/TO/NCC/.ncc-supervisor-error.log</string>
+</dict></plist>
