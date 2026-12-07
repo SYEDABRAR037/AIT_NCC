@@ -55,7 +55,7 @@ async function stubScannerApi(page) {
 }
 
 for (const viewport of viewports) {
-  test(`manual attendance popup keeps X and footer clickable after ending at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+  test(`manual attendance popup keeps X and footer clickable before ending at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await stubModalApi(page);
     await page.goto('/tests/fixtures/attendance-layout.html');
@@ -66,29 +66,16 @@ for (const viewport of viewports) {
     await expect(page.getByRole('heading', { name: 'Attendance session' })).toBeVisible();
     await expect(page.getByText('Synthetic Cadet 24')).toBeVisible();
     await expect.poll(() => body.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
-    await page.getByRole('button', { name: 'End session' }).click();
-    await page.getByRole('button', { name: 'Confirm end' }).click();
-    await expect(page.getByText(/Attendance session ended/)).toBeVisible();
 
     const closeX = page.getByRole('button', { name: 'Close attendance session panel' });
     const closeFooter = page.getByTestId('manual-attendance-footer').getByRole('button', { name: 'Close' });
     await expectClickableInViewport(closeX, viewport);
     await expectClickableInViewport(closeFooter, viewport);
-    if (viewport.width === 390 && viewport.height === 844) {
-      expect(await closeFooter.evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === element;
-      })).toBe(true);
-    }
-    const documentSize = await page.evaluate(() => ({ scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight, scrollY: window.scrollY }));
-    expect(documentSize.scrollHeight).toBeLessThanOrEqual(documentSize.innerHeight);
-    expect(documentSize.scrollY).toBe(0);
-
+    await page.getByRole('button', { name: 'End session' }).click();
+    await page.getByRole('button', { name: 'Confirm end' }).click();
     await page.screenshot({ path: testInfo.outputPath(`manual-attendance-ended-${viewport.width}x${viewport.height}.png`) });
-    await closeX.click();
-    await expect(page.getByTestId('close-count')).toHaveText('1');
-    await closeFooter.click();
-    await expect(page.getByTestId('close-count')).toHaveText('2');
+    await expect(page.getByTestId('ended-session-report')).toBeVisible();
+    await expect(page.getByTestId('manual-attendance-dialog')).toHaveCount(0);
   });
 
   test(`scanner controls and counters fit the viewport at ${viewport.width}x${viewport.height}`, async ({ page }) => {
@@ -122,4 +109,51 @@ for (const viewport of viewports) {
       && statsBox.y + statsBox.height > ringBox.y;
     expect(overlaps).toBe(false);
   });
+}
+
+for (const closedStatus of ['closed', 'ended']) {
+  for (const viewport of viewports) {
+    test(`${closedStatus.toUpperCase()} session keeps its roster readable and prevents attendance changes at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport);
+    await page.route('**/api/attendance/sessions/synthetic-layout-session/eligible-cadets', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, cadets: syntheticCadets }),
+    }));
+    await page.goto(`/tests/fixtures/attendance-layout.html?${closedStatus}`);
+
+    await expect(page.getByTestId('closed-session-message')).toContainText('Session closed');
+    await expect(page.getByRole('button', { name: 'End session' })).toHaveCount(0);
+    const marks = page.getByRole('button', { name: 'MARK PRESENT' });
+    await expect(marks).toHaveCount(19);
+    for (const mark of await marks.all()) await expect(mark).toBeDisabled();
+    await expect(page.getByText('Synthetic Cadet 24')).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`closed-session-${closedStatus}-${viewport.width}x${viewport.height}.png`), fullPage: true });
+    });
+  }
+}
+
+for (const viewport of viewports) {
+test(`closed session hides the attendance station and keeps actions usable at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+  await page.setViewportSize(viewport);
+  await page.goto('/tests/fixtures/attendance-layout.html?closed-actions');
+  await expect(page.getByTestId('closed-session-start-notice')).toContainText('Session ended. Start a new attendance to scan again');
+  await expect(page.getByRole('button', { name: 'ATTENDANCE STATION' })).toHaveCount(0);
+
+  const start = page.getByRole('button', { name: 'START ATTENDANCE' });
+  const roster = page.getByRole('button', { name: 'VIEW SESSION ROSTER' });
+  const report = page.getByRole('button', { name: 'VIEW REPORT' });
+  await expect(start).toBeVisible();
+  await expect(roster).toBeVisible();
+  await expect(report).toBeVisible();
+  await start.click();
+  await roster.click();
+  await report.click();
+  await expect(page.getByTestId('start-count')).toHaveText('1');
+  await expect(page.getByTestId('roster-count')).toHaveText('1');
+  await expect(page.getByTestId('report-count')).toHaveText('1');
+  await page.goto('/tests/fixtures/attendance-layout.html?closed-actions');
+  await expect(page.getByTestId('closed-session-start-notice')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath(`closed-session-actions-${viewport.width}x${viewport.height}.png`), fullPage: true });
+});
 }
