@@ -90,4 +90,6 @@ Open **http://127.0.0.1:3000/login**. Local login verification codes are availab
 
 The local runtime uses its persistent files under `~/ncc-kiosk` rather than reading secrets or model files from a sibling Codex worktree. Startup stops listeners only on its own ports (3000, 5050, 8765), reports each process/container before stopping it, and requires the face-service health response to confirm ready models and `ACTIVE_LIVENESS=off`.
 
+Double-click `~/Desktop/NCC-Kiosk-Start.command` to start the kiosk in Terminal and open the login page after all health checks pass. Double-click `~/Desktop/NCC-Kiosk-Stop.command` to stop the three app services while keeping the database and Mailpit running. Both launchers wait for a key press before their Terminal window closes.
+
 Before parade use, verify that each volunteer has personally granted consent and completed enrollment, confirm the correct authorized session and roster, keep manual attendance available, and remember that this local volunteer setup stores biometric templates on this laptop. It is not production biometric clearance.
