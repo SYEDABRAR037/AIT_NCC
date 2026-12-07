@@ -7,7 +7,8 @@ test('registration is streamlined, accessible, and loads public platoon choices'
     body: JSON.stringify({ success: true, platoons: ['Senior Division', 'Senior Wing'] }),
   }));
 
-  await page.goto('/register');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New Cadet Registration' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('heading', { name: 'Cadet registration' })).toBeVisible();
@@ -64,7 +65,8 @@ test('mocked registration preserves OTP proof and omits removed optional fields 
     });
   });
 
-  await page.goto('/register');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New Cadet Registration' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('[name="fullName"]').fill('Synthetic Test Applicant');
   await dialog.locator('[name="email"]').fill('cadet@example.test');
