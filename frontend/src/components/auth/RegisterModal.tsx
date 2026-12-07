@@ -179,7 +179,14 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     }
     setSubmitting(true);
     try {
-      const payload = { ...formData, emailChallengeId: emailProofId };
+      // Keep the legacy staging API field while also sending the current
+      // requested-platoon contract. Newer backends prefer requestedPlatoonName;
+      // the staging backend still reads `platoon`.
+      const payload = {
+        ...formData,
+        platoon: formData.requestedPlatoonName,
+        emailChallengeId: emailProofId,
+      };
       const res = await registerCadet(payload);
       if (res.success) {
         setSuccessMsg(res.message || 'Registration submitted. Your application is under review.');
