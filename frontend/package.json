@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && node ./scripts/generate-redirects.cjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:attendance-layout": "playwright test"
   },
   "dependencies": {
     "@vladmandic/face-api": "^1.7.15",
@@ -23,6 +24,7 @@
   },
   "devDependencies": {
     "@netlify/functions": "^6.0.0",
+    "@playwright/test": "^1.65.2",
     "@types/bcryptjs": "^2.4.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/nodemailer": "^8.0.2",

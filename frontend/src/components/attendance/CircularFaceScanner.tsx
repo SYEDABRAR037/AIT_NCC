@@ -176,6 +176,17 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
     && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'
     && isLocalDevHost;
 
+  useEffect(() => {
+    const htmlOverflow = document.documentElement.style.overflow;
+    const bodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = htmlOverflow;
+      document.body.style.overflow = bodyOverflow;
+    };
+  }, []);
+
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
@@ -499,7 +510,7 @@ export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <div className="circular-scanner-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
             <button
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}
