@@ -74,6 +74,12 @@ for (const viewport of viewports) {
     const closeFooter = page.getByTestId('manual-attendance-footer').getByRole('button', { name: 'Close' });
     await expectClickableInViewport(closeX, viewport);
     await expectClickableInViewport(closeFooter, viewport);
+    if (viewport.width === 390 && viewport.height === 844) {
+      expect(await closeFooter.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === element;
+      })).toBe(true);
+    }
     const documentSize = await page.evaluate(() => ({ scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight, scrollY: window.scrollY }));
     expect(documentSize.scrollHeight).toBeLessThanOrEqual(documentSize.innerHeight);
     expect(documentSize.scrollY).toBe(0);

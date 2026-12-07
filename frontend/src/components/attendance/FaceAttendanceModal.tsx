@@ -171,7 +171,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
     <div
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
-      style={{ position: 'fixed', inset: 0, zIndex: 1400, display: 'grid', placeItems: 'center', padding: '1rem', overflow: 'hidden', background: 'rgba(5, 17, 31, 0.82)' }}
+      style={{ position: 'fixed', inset: 0, zIndex: 10000, display: 'grid', placeItems: 'center', padding: '1rem', overflow: 'hidden', background: 'rgba(5, 17, 31, 0.82)' }}
     >
       <section role="dialog" aria-modal="true" aria-labelledby="attendance-scanner-title" data-testid="manual-attendance-dialog" style={{ width: 'min(100%, 760px)', maxHeight: '92vh', minHeight: 0, overflow: 'hidden', padding: 0, display: 'flex', flexDirection: 'column', color: 'var(--color-background)', background: 'var(--navy-primary)', border: '1px solid var(--navy-border)', borderRadius: '14px', boxSizing: 'border-box' }}>
         <header data-testid="manual-attendance-header" style={{ flex: '0 0 auto', display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', padding: '1.25rem 1.25rem 0.75rem', borderBottom: '1px solid var(--navy-border)' }}>
