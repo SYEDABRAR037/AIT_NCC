@@ -1,13 +1,10 @@
-import React, { useRef, useState } from 'react';
-import { X, UserPlus, Shield, Camera, AlertCircle, CheckCircle2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { X, UserPlus, Shield, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useAccessibleDialog } from '../../hooks/useAccessibleDialog';
 import { OTPVerification } from '../common/OTPVerification';
-import {
-  compressRegistrationPhoto,
-  createRegistrationPayload,
-  isRegistrationPayloadWithinBudget,
-} from '../../utils/registrationPhoto';
+import { getApiBaseUrl } from '../../utils/api';
+import './RegisterModal.css';
 
 interface RegisterModalProps {
   isOpen: boolean;
@@ -24,23 +21,20 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     phone: '',
     year: 'FE (1st Year)',
     branch: 'Computer Engineering',
-    enrollmentDetails: '',
+    requestedPlatoonName: '',
     dateOfJoining: new Date().toISOString().split('T')[0],
     password: '',
     confirmPassword: '',
   });
-
-  const [profilePhoto, setProfilePhoto] = useState<string | null>(null);
-  const [photoStatus, setPhotoStatus] = useState<string | null>(null);
-  const [photoError, setPhotoError] = useState<string | null>(null);
-  const photoSelectionId = useRef(0);
-
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [emailProofId, setEmailProofId] = useState('');
   const [verifiedEmail, setVerifiedEmail] = useState(false);
+  const [availablePlatoons, setAvailablePlatoons] = useState<string[]>([]);
+  const [platoonsLoading, setPlatoonsLoading] = useState(false);
+  const [platoonsError, setPlatoonsError] = useState('');
   const [activeOtp, setActiveOtp] = useState<{ channel: 'email'; id: string; destination: string; expiresAt: string; serverNow: string } | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpLoading, setOtpLoading] = useState(false);
@@ -56,15 +50,11 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
       phone: '',
       year: 'FE (1st Year)',
       branch: 'Computer Engineering',
-      enrollmentDetails: '',
+      requestedPlatoonName: '',
       dateOfJoining: new Date().toISOString().split('T')[0],
       password: '',
       confirmPassword: '',
     });
-    setProfilePhoto(null);
-    setPhotoStatus(null);
-    setPhotoError(null);
-    photoSelectionId.current += 1;
     setErrorMsg(null);
     setSuccessMsg(null);
     setEmailProofId(''); setVerifiedEmail(false); setActiveOtp(null);
@@ -96,6 +86,28 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     const cooldownTimer = window.setInterval(() => setOtpCooldown((seconds) => Math.max(0, seconds - 1)), 1000);
     return () => { window.clearInterval(timer); window.clearInterval(cooldownTimer); };
   }, [activeOtp?.expiresAt, activeOtp?.serverNow]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setPlatoonsLoading(true);
+    setPlatoonsError('');
+    fetch(`${getApiBaseUrl()}/api/public/platoons`, { headers: { Accept: 'application/json' } })
+      .then(async (response) => {
+        const contentType = response.headers.get('content-type') || '';
+        if (!response.ok || !contentType.includes('application/json')) throw new Error('Unable to load current platoon options.');
+        return response.json();
+      })
+      .then((data) => {
+        if (!active) return;
+        const platoons = Array.isArray(data?.platoons) ? data.platoons.filter((name: unknown) => typeof name === 'string' && name.trim()) : [];
+        setAvailablePlatoons(platoons);
+        if (!platoons.length) setPlatoonsError('No platoon choices are available yet. Please contact NCC administration before continuing.');
+      })
+      .catch(() => { if (active) setPlatoonsError('We could not load the platoon choices. Please try again or contact NCC administration.'); })
+      .finally(() => { if (active) setPlatoonsLoading(false); });
+    return () => { active = false; };
+  }, [isOpen]);
 
   // All hooks above — early return safe here (Rules of Hooks satisfied)
   if (!isOpen) return null;
@@ -141,27 +153,6 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
     finally { setOtpLoading(false); }
   };
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const selectionId = ++photoSelectionId.current;
-    setPhotoError(null);
-    setPhotoStatus('Preparing a smaller profile photo…');
-    setProfilePhoto(null);
-    try {
-      const result = await compressRegistrationPhoto(file);
-      if (selectionId !== photoSelectionId.current) return;
-      setProfilePhoto(result);
-      setPhotoStatus('Photo is compressed and ready.');
-    } catch (error) {
-      if (selectionId !== photoSelectionId.current) return;
-      setPhotoStatus(null);
-      setPhotoError(error instanceof Error && error.message === 'PHOTO_INPUT_TOO_LARGE'
-        ? 'This image file is too large to process. Choose an image under 20 MB, or continue without a photo.'
-        : 'This image could not be reduced to the safe upload size. Choose another image, or continue without a photo.');
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -182,24 +173,13 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
       setErrorMsg('Verify your email before submitting.');
       return;
     }
-    if (photoError) {
-      setErrorMsg(photoError);
+    if (!formData.requestedPlatoonName) {
+      setErrorMsg('Choose a requested platoon so the application can be routed to its authorized initial review panel.');
       return;
     }
-
     setSubmitting(true);
     try {
-      const payload = createRegistrationPayload(formData, emailProofId, profilePhoto);
-      if (!isRegistrationPayloadWithinBudget(payload)) {
-        const message = profilePhoto
-          ? 'Registration details and photo exceed the safe upload size. Choose a smaller photo or continue without one.'
-          : 'Registration details exceed the safe upload size. Shorten the text fields and try again.';
-        setPhotoError(profilePhoto ? message : null);
-        setPhotoStatus(null);
-        setProfilePhoto(null);
-        setErrorMsg(message);
-        return;
-      }
+      const payload = { ...formData, emailChallengeId: emailProofId };
       const res = await registerCadet(payload);
       if (res.success) {
         setSuccessMsg(res.message || 'Registration submitted. Your application is under review.');
@@ -218,53 +198,26 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
       aria-modal="true"
       aria-labelledby="register-modal-title"
       tabIndex={-1}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(7, 26, 51, 0.75)',
-        backdropFilter: 'blur(4px)',
-        zIndex: 10000,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '1rem',
-      }}
+      className="register-modal-overlay"
       onClick={onClose}
     >
       <div
+        className="register-modal-card"
         style={{
           backgroundColor: 'var(--white-pure)',
-          border: '2px solid var(--navy-primary)',
-          borderRadius: '6px',
           width: '100%',
-          maxWidth: '740px',
-          maxHeight: '92vh',
-          boxShadow: 'var(--shadow-xl)',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
         }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div
-          style={{
-            backgroundColor: 'var(--navy-primary)',
-            color: 'var(--white-pure)',
-            padding: '1.25rem 1.5rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+        <div className="register-modal-header">
+          <div className="register-modal-title-group">
             <Shield size={20} />
-            <h3 id="register-modal-title" style={{ color: 'var(--white-pure)', fontSize: '1.15rem' }}>CADET ENROLLMENT REGISTRATION</h3>
+            <h3 id="register-modal-title">Cadet registration</h3>
           </div>
           <button
             onClick={handleCloseModal}
-            style={{ background: 'none', border: 'none', color: 'var(--white-pure)', cursor: 'pointer' }}
+            className="register-modal-close"
             aria-label="Close Registration"
           >
             <X size={20} />
@@ -272,7 +225,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
         </div>
 
         {/* Scrollable Form Content */}
-        <div style={{ overflowY: 'auto', padding: '1.5rem' }}>
+        <div className="register-modal-content">
           {/* Success Banner */}
           {successMsg && (
             <div
@@ -298,7 +251,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 </strong>
                 <span>{successMsg}</span>
                 <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: 'var(--color-success)' }}>
-                  Your account status is currently <strong>UNDER_REVIEW</strong>. After approval by either your Senior or Platoon Senior, Admin/ANO will complete the final review.
+                  Your account status is currently <strong>UNDER_REVIEW</strong>. A Senior Cadet or Platoon Senior may recommend a decision; ANO/Admin makes the final enrollment decision.
                 </div>
               </div>
             </div>
@@ -327,31 +280,13 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
             </div>
           )}
 
-          <div
-            style={{
-              backgroundColor: 'var(--navy-badge-bg)',
-              border: '1px solid var(--navy-badge-border)',
-              padding: '0.75rem 1rem',
-              borderRadius: '4px',
-              fontSize: '0.82rem',
-              color: 'var(--navy-primary)',
-              marginBottom: '1.25rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-            }}
-          >
-            <AlertCircle size={16} style={{ flexShrink: 0 }} />
-            <span>
-              Real PostgreSQL duplicate validation is active on Email, Regimental Number, and College Roll Number.
-            </span>
-          </div>
-
-          <form onSubmit={handleSubmit} aria-busy={submitting} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          <form onSubmit={handleSubmit} aria-busy={submitting} className="register-form">
             {/* Identity */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-1">
+            <section className="register-section" aria-labelledby="register-personal-heading">
+              <h4 id="register-personal-heading">Personal information</h4>
+              <div className="register-grid register-grid--three">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-1">
                   FULL NAME (AS PER COLLEGE ID) *
                 </label>
                 <input id="register-field-1"
@@ -361,12 +296,12 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   placeholder="e.g. Vikramaditya Rathore"
                   value={formData.fullName}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 />
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-2">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-2">
                   REGIMENTAL NUMBER *
                 </label>
                 <input id="register-field-2"
@@ -376,12 +311,12 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   placeholder="e.g. MH26SDA109999"
                   value={formData.regimentalNumber}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 />
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-3">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-3">
                   COLLEGE ROLL NUMBER *
                 </label>
                 <input id="register-field-3"
@@ -391,15 +326,18 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   placeholder="e.g. 261099"
                   value={formData.collegeRollNumber}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 />
               </div>
             </div>
+            </section>
 
             {/* Contact */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-4">
+            <section className="register-section" aria-labelledby="register-contact-heading">
+              <h4 id="register-contact-heading">Contact information</h4>
+              <div className="register-grid register-grid--three">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-4">
                   OFFICIAL EMAIL *
                 </label>
                 <input id="register-field-4"
@@ -409,15 +347,15 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   placeholder="cadet@aitpune.edu.in"
                   value={formData.email}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 />
-                <button type="button" disabled={!formData.email || otpLoading || verifiedEmail} onClick={requestOtp} className="btn-secondary" style={{ marginTop: '0.45rem' }}>
+                <button type="button" disabled={!formData.email || otpLoading || verifiedEmail} onClick={requestOtp} className="btn-secondary register-verify-email">
                   {verifiedEmail ? '✓ Email Verified' : 'Verify Email'}
                 </button>
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-5">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-5">
                   MOBILE NUMBER *
                 </label>
                 <input id="register-field-5"
@@ -427,12 +365,12 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   placeholder="+91 98765 43210"
                   value={formData.phone}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 />
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-6">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-6">
                   DATE OF JOINING
                 </label>
                 <input id="register-field-6"
@@ -440,11 +378,12 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   name="dateOfJoining"
                   value={formData.dateOfJoining}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 />
               </div>
             </div>
 
+            <div className="register-email-verification">
             {activeOtp && (
               <OTPVerification
                 key={`${activeOtp.id}-${activeOtp.expiresAt}`}
@@ -461,22 +400,45 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 cooldown={otpCooldown}
               />
             )}
-            {otpError && !activeOtp && <p role="alert" style={{ color: 'var(--color-error)' }}>{otpError}</p>}
-            <p aria-live="polite" style={{ margin: 0, fontSize: '0.85rem', color: verifiedEmail ? 'var(--color-success)' : 'var(--color-muted)' }}>
+            {otpError && !activeOtp && <p role="alert" className="register-inline-error">{otpError}</p>}
+            <p aria-live="polite" className={verifiedEmail ? 'register-email-status is-verified' : 'register-email-status'}>
               {verifiedEmail ? '✓ Email verified' : 'Email verification required.'}
             </p>
+            </div>
+            </section>
 
             {/* Academic & Branch Allocation */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-7">
+            <section className="register-section" aria-labelledby="register-academic-heading">
+              <h4 id="register-academic-heading">Academic information</h4>
+              <div className="register-grid register-grid--three">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-platoon-request">
+                  REQUESTED PLATOON *
+                </label>
+                <select
+                  id="register-platoon-request"
+                  name="requestedPlatoonName"
+                  required
+                  value={formData.requestedPlatoonName}
+                  onChange={handleChange}
+                  disabled={platoonsLoading || availablePlatoons.length === 0}
+                  className="register-control"
+                >
+                  <option value="">{platoonsLoading ? 'Loading platoon choices…' : 'Select a requested platoon'}</option>
+                  {availablePlatoons.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+                <small className="register-field-hint">A requested platoon helps route your application. ANO/Admin assigns your official platoon after approval.</small>
+                {platoonsError && <p role="alert" className="register-inline-error">{platoonsError}</p>}
+              </div>
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-7">
                   ACADEMIC YEAR *
                 </label>
                 <select id="register-field-7"
                   name="year"
                   value={formData.year}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 >
                   <option value="FE (1st Year)">FE (1st Year)</option>
                   <option value="SE (2nd Year)">SE (2nd Year)</option>
@@ -485,15 +447,15 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 </select>
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-8">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-8">
                   ENGINEERING BRANCH *
                 </label>
                 <select id="register-field-8"
                   name="branch"
                   value={formData.branch}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 >
                   <option value="Computer Engineering">Computer Engineering</option>
                   <option value="Information Technology">Information Technology</option>
@@ -503,76 +465,14 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 </select>
               </div>
             </div>
-
-            {/* Profile Photo Upload */}
-            <div>
-              <label htmlFor="register-field-9" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>
-                CADET UNIFORM / PROFILE PHOTO
-              </label>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-                <div
-                  style={{
-                    width: '64px',
-                    height: '64px',
-                    borderRadius: '4px',
-                    border: '1px dashed var(--navy-border)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    overflow: 'hidden',
-                    backgroundColor: 'var(--white-surface)',
-                  }}
-                >
-                  {profilePhoto ? (
-                    <img src={profilePhoto} alt="Profile photo preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  ) : (
-                    <Camera size={24} style={{ color: 'var(--navy-text-muted)' }} />
-                  )}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                  <input
-                    id="register-field-9"
-                    type="file"
-                    accept="image/*"
-                    onChange={handlePhotoUpload}
-                    style={{ fontSize: '0.85rem' }}
-                  />
-                  {photoStatus && (
-                    <span role="status" aria-live="polite" style={{ fontSize: '0.78rem', color: 'var(--color-success)', fontWeight: 600 }}>
-                      {photoStatus === 'Preparing a smaller profile photo…' ? photoStatus : `✓ ${photoStatus}`}
-                    </span>
-                  )}
-                  {photoError && (
-                    <div role="alert" style={{ color: 'var(--color-error)', fontSize: '0.78rem' }}>
-                      {photoError}
-                      <button type="button" onClick={() => { setPhotoError(null); setPhotoStatus(null); setProfilePhoto(null); }} style={{ display: 'block', marginTop: '0.3rem' }}>
-                        Continue without a photo
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Enrollment Notes */}
-            <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-10">
-                NCC ENROLLMENT DETAILS & PRIOR CERTIFICATES (A / B / C)
-              </label>
-              <textarea id="register-field-10"
-                name="enrollmentDetails"
-                rows={2}
-                placeholder="Mention previous NCC experience, schooling certificates (NCC A Certificate), sports honours, or blood group..."
-                value={formData.enrollmentDetails}
-                onChange={handleChange}
-                style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
-              />
-            </div>
+            </section>
 
             {/* Password */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-11">
+            <section className="register-section" aria-labelledby="register-security-heading">
+              <h4 id="register-security-heading">Account security</h4>
+              <div className="register-grid register-grid--two">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-11">
                   ACCOUNT PASSWORD *
                 </label>
                 <input id="register-field-11"
@@ -584,12 +484,12 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   placeholder="••••••••••••"
                   value={formData.password}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 />
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.25rem' }} htmlFor="register-field-12">
+              <div className="register-field">
+                <label className="register-label" htmlFor="register-field-12">
                   CONFIRM PASSWORD *
                 </label>
                 <input id="register-field-12"
@@ -601,19 +501,13 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   placeholder="••••••••••••"
                   value={formData.confirmPassword}
                   onChange={handleChange}
-                  style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
+                  className="register-control"
                 />
               </div>
             </div>
+            </section>
 
-            <div role="note" style={{ backgroundColor: 'var(--navy-badge-bg)', border: '1px solid var(--navy-badge-border)', borderRadius: '6px', padding: '1rem', color: 'var(--navy-primary)' }}>
-              <strong style={{ display: 'block', marginBottom: '0.35rem' }}>Biometric enrollment is optional</strong>
-              <span style={{ fontSize: '0.85rem', lineHeight: 1.5 }}>
-                Face capture is not part of registration. After your account is approved, NCC staff may offer a separate enrollment process. Declining biometric enrollment does not affect your application, normal portal access, or manual attendance.
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem', marginTop: '0.5rem' }}>
+            <div className="register-form-actions">
               <button type="button" className="btn-secondary" onClick={handleCloseModal}>
                 Cancel
               </button>
@@ -628,9 +522,12 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 title={!verifiedEmail ? 'Verify your email before submitting' : ''}
               >
                 <UserPlus size={16} />
-                <span>{submitting ? 'VALIDATING WITH DATABASE...' : 'SUBMIT APPLICATION'}</span>
+                <span>{submitting ? 'SUBMITTING APPLICATION...' : 'SUBMIT APPLICATION'}</span>
               </button>
             </div>
+            <p className="register-login-link">
+              Already registered? <a href="/login">Go to login</a>.
+            </p>
           </form>
         </div>
       </div>
