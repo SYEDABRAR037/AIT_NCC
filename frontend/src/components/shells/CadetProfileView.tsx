@@ -295,7 +295,7 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
             {performance.assessments.length ? performance.assessments.map((assessment: any) => <div key={assessment.id} style={{ padding: '0.65rem 0', borderBottom: '1px solid var(--color-border)', fontSize: '0.82rem' }}><strong>{assessment.title}</strong> · {assessment.category.replace(/_/g, ' ')} · {assessment.score}/100 · {new Date(assessment.assessmentDate).toLocaleDateString()}<div>{assessment.feedback || 'No feedback recorded'} · {assessment.evaluator.fullName}</div></div>) : <p style={{ fontSize: '0.82rem', color: 'var(--navy-text-muted)' }}>No formal category assessments are recorded yet. Those categories remain unassessed.</p>}
           </details>
           {performance.history.length > 1 && <details style={{ marginTop: '0.75rem' }}><summary style={{ cursor: 'pointer', fontWeight: 700 }}>Score snapshots</summary>{performance.history.map((item: any) => <div key={item.id} style={{ paddingTop: 6, fontSize: '0.82rem' }}>{new Date(item.calculatedAt).toLocaleDateString()}: {item.overallScore == null ? 'Not assessed' : `${item.overallScore} · ${item.grade}`}</div>)}</details>}
-        </> : <p style={{ color: 'var(--navy-text-muted)', fontSize: '0.85rem' }}>Performance data is unavailable. The scoring feature requires the additive database migration to be applied.</p>}
+        </> : <p style={{ color: 'var(--navy-text-muted)', fontSize: '0.85rem' }}>Performance history is temporarily unavailable. Please contact NCC administration if this continues.</p>}
       </section>
 
       {/* Official NCC Records Summary (Attendance, Camps, Duties, Certificates, Leaves) */}

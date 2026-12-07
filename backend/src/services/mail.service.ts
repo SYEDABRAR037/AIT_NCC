@@ -8,19 +8,73 @@ interface SendOtpEmailParams {
   purpose?: 'recovery' | 'registration' | 'login';
 }
 
+export type EmailDeliveryFailureCode =
+  | 'EMAIL_PROVIDER_CONFIG_MISSING'
+  | 'EMAIL_PROVIDER_CONFIG_INVALID'
+  | 'LOCAL_MAIL_SINK_NOT_ALLOWED'
+  | 'EMAIL_PROVIDER_REJECTED'
+  | 'EMAIL_PROVIDER_UNAVAILABLE';
+
+const hostedRuntimeKeys = [
+  'RENDER', 'RENDER_SERVICE_ID', 'VERCEL', 'VERCEL_ENV', 'NETLIFY', 'CONTEXT',
+  'AWS_LAMBDA_FUNCTION_NAME', 'FLY_APP_NAME', 'DYNO', 'K_SERVICE', 'WEBSITE_INSTANCE_ID',
+] as const;
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const hasValue = (value?: string) => Boolean(value?.trim() && !/^your_.*$/i.test(value.trim()));
+
+function isLoopbackHost(raw?: string): boolean {
+  const host = raw?.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '') || '';
+  const firstOctet = /^127(?:\.\d{1,3}){3}$/.test(host);
+  return host === 'localhost' || host.endsWith('.localhost') || host === '::1'
+    || host.startsWith('::ffff:127.') || firstOctet;
+}
+
+function isLoopbackDatabaseUrl(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const url = new URL(raw);
+    return ['postgres:', 'postgresql:'].includes(url.protocol) && ['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function isLocalMailSinkAllowed(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  const hosted = hostedRuntimeKeys.some((key) => Boolean(env[key] && env[key] !== 'false'));
+  const smtpHost = env.SMTP_HOST?.trim().toLowerCase() || '';
+  return env.LOCAL_MAIL_SINK_ENABLED === 'true'
+    && env.NODE_ENV === 'development'
+    && !hosted
+    && isLoopbackDatabaseUrl(env.DATABASE_URL)
+    && (isLoopbackHost(smtpHost) || smtpHost === 'mailpit');
+}
+
 let transporter: Transporter | null = null;
 
 export const getEmailProviderReadiness = () => {
-  const hasValue = (value?: string) => Boolean(value?.trim() && !/^your_.*$/i.test(value.trim()));
+  const hasBrevoSettings = hasValue(process.env.BREVO_API_KEY) || hasValue(process.env.BREVO_SENDER_EMAIL);
   const brevoConfigured = hasValue(process.env.BREVO_API_KEY)
-    && hasValue(process.env.BREVO_SENDER_EMAIL);
-  const relayConfigured = hasValue(process.env.EMAIL_RELAY_URL || 'https://ncc-aitpune.netlify.app/.netlify/functions/email-relay')
-    && hasValue(process.env.RECOVERY_RELAY_SECRET);
+    && Boolean(process.env.BREVO_SENDER_EMAIL?.trim() && emailPattern.test(process.env.BREVO_SENDER_EMAIL.trim()));
+  const smtpHost = process.env.SMTP_HOST?.trim().toLowerCase() || '';
   const smtpConfigured = hasValue(process.env.SMTP_HOST)
     && hasValue(process.env.SMTP_USER || process.env.SMTP_FROM_EMAIL)
     && hasValue(process.env.SMTP_PASSWORD || process.env.GMAIL_APP_PASSWORD || process.env.MAIL_PASSWORD)
-    && hasValue(process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER);
-  return { ready: brevoConfigured || relayConfigured || smtpConfigured, brevoConfigured, relayConfigured, smtpConfigured };
+    && hasValue(process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER)
+    && !isLoopbackHost(smtpHost)
+    && smtpHost !== 'mailpit';
+  const localMailSinkRequested = process.env.LOCAL_MAIL_SINK_ENABLED === 'true';
+  const localMailSinkAllowed = localMailSinkRequested && isLocalMailSinkAllowed();
+
+  if (localMailSinkRequested) {
+    return { ready: localMailSinkAllowed, provider: localMailSinkAllowed ? 'local-mailpit' : null, brevoConfigured, smtpConfigured, localMailSinkAllowed };
+  }
+  if (hasBrevoSettings) {
+    return { ready: brevoConfigured, provider: brevoConfigured ? 'brevo' : null, brevoConfigured, smtpConfigured, localMailSinkAllowed: false };
+  }
+  if (isLoopbackHost(smtpHost) || smtpHost === 'mailpit') {
+    return { ready: false, provider: null, brevoConfigured, smtpConfigured: false, localMailSinkAllowed: false };
+  }
+  return { ready: smtpConfigured, provider: smtpConfigured ? 'smtp' : null, brevoConfigured, smtpConfigured, localMailSinkAllowed: false };
 };
 
 export const getTransporter = (): Transporter => {
@@ -73,26 +127,27 @@ export const getTransporter = (): Transporter => {
 };
 
 export const verifyEmailService = async (): Promise<{ connected: boolean; message: string }> => {
+  if (process.env.LOCAL_MAIL_SINK_ENABLED === 'true' || !getEmailProviderReadiness().ready) {
+    return { connected: false, message: 'Configured email provider is unavailable or not ready.' };
+  }
   try {
     const client = getTransporter();
     await client.verify();
     console.log('[MAIL SERVICE] EMAIL_PROVIDER_AUTHENTICATED: Connected to mail provider successfully.');
     return { connected: true, message: 'Mail provider authenticated.' };
   } catch (err: any) {
-    console.error('[MAIL SERVICE] EMAIL_PROVIDER_AUTH_ERROR:', err?.message || err);
-    return { connected: false, message: err?.message || 'Authentication failed' };
+    logSmtpFailure('EMAIL_PROVIDER_AUTH_ERROR', err);
+    return { connected: false, message: 'Email provider authentication failed.' };
   }
 };
 
 export const resolveMailSender = (): { email: string; name: string } => {
   const fromEmail = process.env.BREVO_SENDER_EMAIL?.trim() || process.env.SMTP_FROM_EMAIL?.trim();
   const smtpUser = process.env.SMTP_USER?.trim();
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
   let resolvedEmail = '';
-  if (fromEmail && emailRegex.test(fromEmail)) {
+  if (fromEmail && emailPattern.test(fromEmail)) {
     resolvedEmail = fromEmail;
-  } else if (smtpUser && emailRegex.test(smtpUser)) {
+  } else if (smtpUser && emailPattern.test(smtpUser)) {
     resolvedEmail = smtpUser;
   } else {
     throw new Error('Valid sender email (BREVO_SENDER_EMAIL, SMTP_FROM_EMAIL, or SMTP_USER) must be configured.');
@@ -107,13 +162,42 @@ export const sendOtpEmail = async ({
   cadetName,
   otp,
   purpose = 'recovery',
-}: SendOtpEmailParams): Promise<{ success: boolean; messageId?: string; error?: string }> => {
+}: SendOtpEmailParams): Promise<{ success: boolean; messageId?: string; error?: string; failureCode?: EmailDeliveryFailureCode }> => {
   // Fail-closed test isolation: prevent any external HTTP relay or SMTP call during tests
   if (process.env.NODE_ENV === 'test' || process.env.PURE_MOCK_TEST === 'true') {
     return { success: true, messageId: `mock-email-${Date.now()}` };
   }
 
-  const { email: mailFrom, name: mailFromName } = resolveMailSender();
+  const readiness = getEmailProviderReadiness();
+  if (!readiness.ready || !readiness.provider) {
+    const missingOrInvalid = (hasValue(process.env.BREVO_API_KEY) || hasValue(process.env.BREVO_SENDER_EMAIL))
+      ? 'EMAIL_PROVIDER_CONFIG_INVALID'
+      : process.env.LOCAL_MAIL_SINK_ENABLED === 'true'
+        ? 'LOCAL_MAIL_SINK_NOT_ALLOWED'
+        : 'EMAIL_PROVIDER_CONFIG_MISSING';
+    console.error(`[MAIL SERVICE] ${missingOrInvalid}: no eligible email transport is available for this runtime.`);
+    return { success: false, error: 'Email delivery is temporarily unavailable. Please try again later.', failureCode: missingOrInvalid };
+  }
+
+  const localMailSink = readiness.provider === 'local-mailpit';
+  let mailFrom: string;
+  let mailFromName: string;
+  try {
+    if (readiness.provider === 'brevo') {
+      mailFrom = process.env.BREVO_SENDER_EMAIL!.trim();
+      mailFromName = process.env.BREVO_SENDER_NAME?.trim() || 'Army Institute of Technology NCC';
+    } else if (localMailSink) {
+      mailFrom = process.env.SMTP_FROM_EMAIL?.trim() || process.env.SMTP_USER?.trim() || 'ncc-local@localhost';
+      mailFromName = process.env.SMTP_FROM_NAME?.trim() || 'Army Institute of Technology NCC';
+    } else {
+      const sender = resolveMailSender();
+      mailFrom = sender.email;
+      mailFromName = sender.name;
+    }
+  } catch {
+    console.error('[MAIL SERVICE] EMAIL_PROVIDER_CONFIG_INVALID: sender identity is not configured.');
+    return { success: false, error: 'Email delivery is temporarily unavailable. Please try again later.', failureCode: 'EMAIL_PROVIDER_CONFIG_INVALID' };
+  }
 
   // Exact Subject required by Phase 12
   const action = purpose === 'registration' ? 'email verification' : purpose === 'login' ? 'login verification' : 'account recovery';
@@ -189,95 +273,57 @@ NCC Digital Command & Cadet Management System`;
 </html>
 `;
 
-  // Brevo HTTPS API avoids SMTP port restrictions on some hosting plans.
-  // If configured, do not fall through to another provider on failure: that could
-  // deliver duplicate OTPs after an ambiguous provider timeout.
-  if (process.env.BREVO_API_KEY?.trim()) {
-    const senderEmail = process.env.BREVO_SENDER_EMAIL?.trim();
-    if (!senderEmail) return { success: false, error: 'Brevo sender email is not configured.' };
+  if (localMailSink) {
+    try {
+      const client = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT || 1025),
+        secure: false,
+        ignoreTLS: true,
+        connectionTimeout: 3000,
+        greetingTimeout: 3000,
+        socketTimeout: 5000,
+      });
+      const info = await client.sendMail({ from: `"${mailFromName}" <${mailFrom}>`, to: recipientEmail, subject, text: textContent, html: htmlContent });
+      return { success: true, messageId: info.messageId };
+    } catch (error: any) {
+      logSmtpFailure('LOCAL_MAIL_SINK_FAILED', error);
+      return { success: false, error: 'Email provider could not accept the message.', failureCode: 'EMAIL_PROVIDER_UNAVAILABLE' };
+    }
+  }
+
+  // Use a single explicitly configured public provider. A failed API request is
+  // not retried through SMTP, avoiding duplicate OTPs after ambiguous timeouts.
+  if (readiness.provider === 'brevo') {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const response = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
-        headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({
-          sender: { email: senderEmail, name: process.env.BREVO_SENDER_NAME?.trim() || mailFromName },
-          to: [{ email: recipientEmail }], subject, textContent, htmlContent,
-        }),
+        headers: { 'api-key': process.env.BREVO_API_KEY!, 'Content-Type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ sender: { email: mailFrom, name: mailFromName }, to: [{ email: recipientEmail }], subject, textContent, htmlContent }),
         signal: controller.signal,
       });
       if (!response.ok) {
-        console.error(`[MAIL SERVICE] BREVO_API_FAILED: HTTP ${response.status}`);
-        return { success: false, error: 'Email provider could not accept the message.' };
+        console.error(`[MAIL SERVICE] BREVO_API_REJECTED: HTTP ${response.status}.`);
+        return { success: false, error: 'Email provider could not accept the message.', failureCode: 'EMAIL_PROVIDER_REJECTED' };
       }
       const result = await response.json() as { messageId?: string };
-      console.log('[MAIL SERVICE] EMAIL_SEND_ACCEPTED: Brevo API accepted the message.');
+      console.info('[MAIL SERVICE] BREVO_API_ACCEPTED: provider accepted an email message.');
       return { success: true, messageId: result.messageId };
     } catch (error: any) {
-      console.error('[MAIL SERVICE] BREVO_API_FAILED:', error?.name || 'provider error');
-      return { success: false, error: 'Email provider could not accept the message.' };
+      const errorName = typeof error?.name === 'string' && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : 'ProviderError';
+      console.error(`[MAIL SERVICE] BREVO_API_UNAVAILABLE: ${errorName}.`);
+      return { success: false, error: 'Email provider could not accept the message.', failureCode: 'EMAIL_PROVIDER_UNAVAILABLE' };
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  // Strategy 1: Dispatch via HTTPS over port 443 to the Netlify Relay
-  // This bypasses cloud hosting provider SMTP port blocks (e.g. Render free tier blocks ports 25, 465, 587)
-  const relayUrl =
-    process.env.EMAIL_RELAY_URL || 'https://ncc-aitpune.netlify.app/.netlify/functions/email-relay';
-  const relaySecret = process.env.RECOVERY_RELAY_SECRET;
-
-  if (relaySecret) {
-    try {
-      console.log('[MAIL SERVICE] Dispatching recovery OTP via HTTPS relay.');
-      const smtpPass = (process.env.SMTP_PASSWORD || process.env.GMAIL_APP_PASSWORD || process.env.MAIL_PASSWORD || '').replace(/\s+/g, '');
-
-      const controller = new AbortController();
-      const relayTimeout = setTimeout(() => controller.abort(), 7000);
-
-      const resp = await fetch(relayUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-relay-secret': relaySecret,
-        },
-        body: JSON.stringify({
-          recipientEmail,
-          cadetName,
-          otp,
-          subject,
-          textContent,
-          htmlContent,
-          smtpUser: process.env.SMTP_USER || mailFrom,
-          smtpPass,
-        }),
-        signal: controller.signal,
-      });
-
-      clearTimeout(relayTimeout);
-
-      if (resp.ok) {
-        const data = (await resp.json()) as any;
-        if (data.success) {
-          console.log(`[MAIL SERVICE] EMAIL_SEND_ACCEPTED: Accepted via HTTPS Relay (ID: ${data.messageId})`);
-          return { success: true, messageId: data.messageId };
-        }
-      } else {
-        console.warn(`[MAIL SERVICE] Relay returned status ${resp.status}. Falling back to direct SMTP...`);
-      }
-    } catch (relayErr: any) {
-      console.warn('[MAIL SERVICE] HTTPS relay unavailable:', relayErr?.name || 'provider error');
-    }
-  } else {
-    console.warn('[MAIL SERVICE] HTTPS relay skipped: RECOVERY_RELAY_SECRET is not configured.');
-  }
-
-  // Strategy 2: Direct Nodemailer SMTP (works on local machine, non-restricted VPS, or paid tiers)
+  // SMTP remains available for configured public SMTP providers and paid hosts.
+  let smtpTimeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const client = getTransporter();
-    console.log('[MAIL SERVICE] Direct SMTP recovery dispatch started.');
-
     const sendPromise = client.sendMail({
       from: `"${mailFromName}" <${mailFrom}>`,
       to: recipientEmail,
@@ -287,18 +333,23 @@ NCC Digital Command & Cadet Management System`;
     });
 
     const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('Direct SMTP dispatch timed out after 10 seconds.')), 10000);
+      smtpTimeout = setTimeout(() => reject(Object.assign(new Error('SMTP dispatch timed out.'), { code: 'ETIMEDOUT' })), 10000);
     });
 
     const info = (await Promise.race([sendPromise, timeoutPromise])) as any;
 
-    console.log(`[MAIL SERVICE] EMAIL_SEND_ACCEPTED: Message accepted by mail provider (ID: ${info.messageId})`);
+    console.info('[MAIL SERVICE] SMTP_ACCEPTED: provider accepted an email message.');
     return { success: true, messageId: info.messageId };
   } catch (smtpErr: any) {
-    const code = typeof smtpErr?.code === 'string' && /^[A-Z0-9_]{2,40}$/.test(smtpErr.code) ? smtpErr.code : 'SMTP_DELIVERY_FAILED';
-    const responseCode = Number.isInteger(smtpErr?.responseCode) ? smtpErr.responseCode : undefined;
-    console.error('[MAIL SERVICE] DIRECT_SMTP_FAILED:', JSON.stringify({ code, responseCode }));
-
-    return { success: false, error: 'Email provider could not accept the message.' };
+    logSmtpFailure('SMTP_FAILED', smtpErr);
+    return { success: false, error: 'Email provider could not accept the message.', failureCode: 'EMAIL_PROVIDER_UNAVAILABLE' };
+  } finally {
+    if (smtpTimeout) clearTimeout(smtpTimeout);
   }
 };
+
+function logSmtpFailure(label: string, error: any): void {
+  const code = typeof error?.code === 'string' && /^[A-Z0-9_]{2,40}$/i.test(error.code) ? error.code : 'SMTP_ERROR';
+  const responseCode = Number.isInteger(error?.responseCode) ? error.responseCode : undefined;
+  console.error(`[MAIL SERVICE] ${label}: ${JSON.stringify({ code, responseCode })}`);
+}

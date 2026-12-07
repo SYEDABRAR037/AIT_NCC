@@ -4,9 +4,18 @@ import { prisma } from '../db';
 export const getPublicPlatoons = async (_req: Request, res: Response): Promise<void> => {
   try {
     const platoons = await prisma.platoon.findMany({ orderBy: { name: 'asc' }, select: { name: true } });
-    res.json({ success: true, platoons: platoons.map(({ name }) => name) });
-  } catch (error) {
-    console.error('getPublicPlatoons error:', error);
+    // Platoon has no inactive/archive field: configured rows are the current
+    // public choices. Return names only, never descriptions or assignment data.
+    const namesByKey = new Map<string, string>();
+    for (const { name } of platoons) {
+      const trimmed = typeof name === 'string' ? name.trim() : '';
+      const key = trimmed.toLocaleLowerCase('en');
+      if (trimmed && !namesByKey.has(key)) namesByKey.set(key, trimmed);
+    }
+    const names = [...namesByKey.values()].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+    res.json({ success: true, platoons: names });
+  } catch {
+    console.error('[PUBLIC PLATOONS] Could not retrieve public platoon names.');
     res.status(500).json({ success: false, message: 'Unable to load current platoon options.' });
   }
 };
