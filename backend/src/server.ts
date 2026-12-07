@@ -37,6 +37,7 @@ import {
   stopAttendanceNotificationWorker,
 } from './services/attendanceNotification.service';
 import { validateBiometricProviderStartup } from './biometrics/providerStartupPolicy';
+import { mountStagingEmailDiagnosticRoute } from './routes/stagingEmailDiagnostic.routes';
 
 // Run before app.listen: invalid provider settings must stop startup. An absent
 // provider configuration preserves the existing disabled biometric behavior.
@@ -79,6 +80,10 @@ app.use(
 );
 app.use(cookieParser());
 app.use(express.json());
+
+// Mount only for the exact staging Render identity and diagnostic configuration.
+// Keep this before the generic /api/* 404 handler below.
+mountStagingEmailDiagnosticRoute(app, process.env);
 
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
