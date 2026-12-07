@@ -111,6 +111,18 @@ for (const viewport of viewports) {
   });
 }
 
+for (const role of ['DRILL_INSTRUCTOR', 'SENIOR', 'PLATOON_SENIOR']) {
+  test(`${role} manual attendance actions remain available and scanner entry visibility follows role policy`, async ({ page }) => {
+    await page.goto(`/tests/fixtures/attendance-layout.html?role-actions=${role}`);
+    await expect(page.getByRole('button', { name: 'START ATTENDANCE' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'OPEN MANUAL ATTENDANCE' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'VIEW REPORT' })).toBeVisible();
+    const scanner = page.getByRole('button', { name: 'ATTENDANCE STATION' });
+    if (role === 'DRILL_INSTRUCTOR') await expect(scanner).toHaveCount(0);
+    else await expect(scanner).toBeVisible();
+  });
+}
+
 for (const closedStatus of ['closed', 'ended']) {
   for (const viewport of viewports) {
     test(`${closedStatus.toUpperCase()} session keeps its roster readable and prevents attendance changes at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {

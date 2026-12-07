@@ -11,7 +11,8 @@ import { getAttendanceSessionAccessScope } from './attendance.controller';
 
 type UploadedFrame = { buffer: Buffer; mimetype: string; size: number };
 const framesFrom = (req: AuthRequest): UploadedFrame[] => Array.isArray(req.files) ? req.files as UploadedFrame[] : [];
-const isOperator = (role: string) => ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(role);
+const isEnrollmentOperator = (role: string) => ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(role);
+const isScannerOperator = (role: string) => ['PLATOON_SENIOR', 'SENIOR'].includes(role);
 const cosine = (left: number[], right: number[]) => {
   let dot = 0; let a = 0; let b = 0;
   for (let i = 0; i < 128; i++) { dot += left[i] * right[i]; a += left[i] ** 2; b += right[i] ** 2; }
@@ -22,7 +23,7 @@ const cosine = (left: number[], right: number[]) => {
 export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!isOperator(req.user.role)) { res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return; }
+    if (!isEnrollmentOperator(req.user.role)) { res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return; }
     const cadetId = String(req.body?.cadetId || '').trim();
     const frames = framesFrom(req);
     if (!cadetId || frames.length !== 5 || frames.some((frame) => frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024)) {
@@ -115,7 +116,7 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
 export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
+    if (!isScannerOperator(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
     const frames = framesFrom(req);
     if (frames.length !== 3 || frames.some((frame) => frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024)) { res.status(400).json({ success: false, code: 'THREE_JPEG_FRAMES_REQUIRED' }); return; }
     const sessionId = String(req.params.sessionId || '');

@@ -55,6 +55,8 @@ async function run(): Promise<void> {
 
     let claimAttempts = 0;
     (prisma as any).$transaction = async (callback: (tx: any) => Promise<unknown>) => callback({
+      seniorAssignment: { findMany: async () => [{ cadetId: 'synthetic-assigned-cadet' }] },
+      user: { findMany: async ({ where }: any) => where.id?.in ? [{ platoonName: 'Alpha' }] : [{ id: 'synthetic-assigned-cadet' }] },
       trainingSession: {
         findFirst: async () => ({ id: 'paused-session', status: 'PAUSED', targetPlatoon: 'Unit Contingent', title: 'Synthetic Fall-In' }),
         updateMany: async () => { claimAttempts += 1; return { count: 1 }; },
@@ -64,7 +66,7 @@ async function run(): Promise<void> {
     const pausedOpen = response();
     await startAttendanceScanner({
       params: { sessionId: 'paused-session' }, body: {},
-      user: { id: 'synthetic-admin', role: 'ADMIN_ANO', fullName: 'Synthetic Admin' },
+      user: { id: 'assigned-senior', role: 'SENIOR', fullName: 'Synthetic Senior' },
     } as any, pausedOpen as any);
     assert.equal(pausedOpen.statusCode, 409);
     assert.equal(pausedOpen.body.code, 'SESSION_PAUSED');

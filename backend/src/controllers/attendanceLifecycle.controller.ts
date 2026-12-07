@@ -36,7 +36,7 @@ async function refreshLocalBiometricGallery(sessionId: string, role: string, ope
   return templates.length;
 }
 
-const SCANNER_OPERATOR_ROLES = ['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'];
+const SCANNER_OPERATOR_ROLES = ['PLATOON_SENIOR', 'SENIOR'];
 const CORRECTION_ROLES = ['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'];
 const REPORT_ACCESS_ROLES = ['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'];
 
@@ -62,7 +62,6 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
     }
 
     const sessionId = String(req.params.sessionId || '');
-    const forceTakeover = req.body?.forceTakeover === true && req.user.role === 'ADMIN_ANO';
     const leaseToken = crypto.randomUUID();
     const now = new Date();
     const lockExpiresAt = new Date(now.getTime() + DEFAULT_OPERATOR_LOCK_TTL_MS);
@@ -85,15 +84,13 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
       }
 
       // Atomic conditional claim prevents TOCTOU race across multiple instances
-      const lockCondition = forceTakeover
-        ? {}
-        : {
-            OR: [
-              { activeOperatorId: null },
-              { activeOperatorId: req.user!.id },
-              { operatorLockExpiresAt: { lte: now } },
-            ],
-          };
+      const lockCondition = {
+        OR: [
+          { activeOperatorId: null },
+          { activeOperatorId: req.user!.id },
+          { operatorLockExpiresAt: { lte: now } },
+        ],
+      };
 
       const claimed = await tx.trainingSession.updateMany({
         where: {
