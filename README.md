@@ -88,4 +88,6 @@ scripts/kiosk/kiosk-stop.sh
 
 Open **http://127.0.0.1:3000/login**. Local login verification codes are available in Mailpit at **http://127.0.0.1:8025/**. The stop script leaves PostgreSQL and Mailpit running; pass `--containers` only when you also want to stop those existing containers. The scripts do not create containers, migrate, seed, reset, or alter the database.
 
+The local runtime uses its persistent files under `~/ncc-kiosk` rather than reading secrets or model files from a sibling Codex worktree. Startup stops listeners only on its own ports (3000, 5050, 8765), reports each process/container before stopping it, and requires the face-service health response to confirm ready models and `ACTIVE_LIVENESS=off`.
+
 Before parade use, verify that each volunteer has personally granted consent and completed enrollment, confirm the correct authorized session and roster, keep manual attendance available, and remember that this local volunteer setup stores biometric templates on this laptop. It is not production biometric clearance.

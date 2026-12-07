@@ -4,20 +4,20 @@ Run this only on the local development laptop with the existing disposable Postg
 
 ## Start and stop
 
-From any directory:
+After the one-time local setup, from any directory:
 
 ```sh
-/Users/syedabrarahmed/.codex/worktrees/ncc-scanner-ui-ux-20261206/NCC-Web-App/scripts/kiosk/kiosk-start.sh
-/Users/syedabrarahmed/.codex/worktrees/ncc-scanner-ui-ux-20261206/NCC-Web-App/scripts/kiosk/kiosk-stop.sh
+"$HOME/ncc-kiosk/app/scripts/kiosk/kiosk-start.sh"
+"$HOME/ncc-kiosk/app/scripts/kiosk/kiosk-stop.sh"
 ```
 
 Open **http://127.0.0.1:3000/login**. Login verification codes arrive in the local Mailpit inbox at **http://127.0.0.1:8025/**.
 
 `kiosk-stop.sh --containers` also stops the existing PostgreSQL and Mailpit containers; it does not remove containers or volumes. The default stop command leaves both containers running.
 
-The default ignored environment files and face-service models/venv currently live in the sibling Codex worktree `ncc-face-attendance-integration-20261205`. The scripts check these paths and fail closed if they are unavailable. If this checkout moves, point `NCC_FACE_SERVICE_WORKTREE`, `NCC_LOCAL_ENV_FILE`, and `NCC_FRONTEND_ENV_FILE` at the corresponding existing local paths. Do not copy their secrets into this repository. Local logs are written under `/tmp/ncc-kiosk-$USER/` with common credential and OTP patterns redacted.
+For a persistent local install, the app checkout, face-service, model files, Python environment, and local configuration live under `~/ncc-kiosk`. The two environment files are `~/ncc-kiosk/config/backend.env` and `~/ncc-kiosk/config/frontend.env`, mode 600 and outside Git. The runtime never reads the former sibling Codex worktree directly. To override these locations, set `NCC_KIOSK_HOME`, `NCC_FACE_SERVICE_ROOT`, `NCC_LOCAL_ENV_FILE`, or `NCC_FRONTEND_ENV_FILE` before launching. Do not copy local secrets into this repository. Logs are written under `/tmp/ncc-kiosk-$USER/` with common credential and OTP patterns redacted.
 
-Startup frees only the requested local application ports 3000, 3001, 3002, 5050, and 8765. If port 3001 belongs to another Docker-published service, that existing container is stopped by ID; no container is recreated. PostgreSQL and Mailpit containers are found by their existing host-port mappings and started in place.
+Startup stops existing listeners only on kiosk-owned ports 3000, 5050, and 8765. It prints a warning naming the process/container and port before stopping it. It does not stop services on ports 3001 or 3002. PostgreSQL and Mailpit are found by their existing host-port mappings and started in place. Health checks require the face-service to report `model_ready: true` and `active_liveness_mode: off`.
 
 ## Parade-use checklist
 

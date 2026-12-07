@@ -4,10 +4,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-DEFAULT_LOCAL_WORKTREE="/Users/syedabrarahmed/.codex/worktrees/ncc-face-attendance-integration-20261205"
-FACE_SERVICE_WORKTREE="${NCC_FACE_SERVICE_WORKTREE:-$DEFAULT_LOCAL_WORKTREE}"
-LOCAL_ENV_FILE="${NCC_LOCAL_ENV_FILE:-$FACE_SERVICE_WORKTREE/.env.local}"
-FRONTEND_ENV_FILE="${NCC_FRONTEND_ENV_FILE:-$FACE_SERVICE_WORKTREE/frontend/.env.local}"
+KIOSK_HOME="${NCC_KIOSK_HOME:-$HOME/ncc-kiosk}"
+FACE_SERVICE_ROOT="${NCC_FACE_SERVICE_ROOT:-$KIOSK_HOME/face-service}"
+LOCAL_ENV_FILE="${NCC_LOCAL_ENV_FILE:-$KIOSK_HOME/config/backend.env}"
+FRONTEND_ENV_FILE="${NCC_FRONTEND_ENV_FILE:-$KIOSK_HOME/config/frontend.env}"
 KIOSK_TMP_DIR="${TMPDIR:-/tmp}"
 KIOSK_LOG_DIR="${NCC_KIOSK_LOG_DIR:-${KIOSK_TMP_DIR%/}/ncc-kiosk-${USER:-local}}"
 LOG_MASKER="$SCRIPT_DIR/mask-log-stream.py"
@@ -44,7 +44,7 @@ stop_docker_publishers_for_port() {
       running="$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null || true)"
       [[ "$running" == true ]] || continue
       name="$(docker inspect --format '{{.Name}}' "$id" 2>/dev/null | sed 's#^/##' || echo "$id")"
-      echo "Stopping Docker container publishing requested port $port: $name"
+      echo "WARNING: stopping Docker container on kiosk-owned port $port: $name"
       docker stop --time 5 "$id" >/dev/null
     fi
   done < <(docker_container_ids)
@@ -62,7 +62,7 @@ stop_listeners_on_port() {
         return 1
         ;;
     esac
-    echo "Stopping listener on port $port (PID $pid)."
+    echo "WARNING: stopping existing listener on kiosk-owned port $port: $comm (PID $pid)."
     kill -TERM "$pid" 2>/dev/null || true
     for attempt in {1..20}; do
       if ! kill -0 "$pid" 2>/dev/null || ! lsof -nP -a -p "$pid" -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then

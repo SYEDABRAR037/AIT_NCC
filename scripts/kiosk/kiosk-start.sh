@@ -5,7 +5,7 @@ source "$SCRIPT_DIR/kiosk-common.sh"
 
 FRONTEND_ROOT="$REPO_ROOT/frontend"
 BACKEND_ROOT="$REPO_ROOT/backend"
-FACE_ROOT="$FACE_SERVICE_WORKTREE/face-service"
+FACE_ROOT="$FACE_SERVICE_ROOT"
 POSTGRES_PORT=55432
 MAILPIT_PORT=8025
 POSTGRES_ID=""
@@ -16,9 +16,9 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 for tool in docker open lsof curl python3 npm; do
   command -v "$tool" >/dev/null 2>&1 || fail "Required command not found: $tool"
 done
-[[ -f "$LOCAL_ENV_FILE" ]] || fail "Ignored local environment file not found: $LOCAL_ENV_FILE (set NCC_LOCAL_ENV_FILE to its local path)."
-[[ -f "$FRONTEND_ENV_FILE" ]] || fail "Ignored frontend environment file not found: $FRONTEND_ENV_FILE (set NCC_FRONTEND_ENV_FILE to its local path)."
-[[ -x "$FACE_ROOT/.venv/bin/uvicorn" ]] || fail "Face-service venv not found in configured sibling worktree: $FACE_ROOT/.venv"
+[[ -f "$LOCAL_ENV_FILE" ]] || fail "Local backend environment file not found: $LOCAL_ENV_FILE (run the one-time kiosk setup or set NCC_LOCAL_ENV_FILE)."
+[[ -f "$FRONTEND_ENV_FILE" ]] || fail "Local frontend environment file not found: $FRONTEND_ENV_FILE (run the one-time kiosk setup or set NCC_FRONTEND_ENV_FILE)."
+[[ -x "$FACE_ROOT/.venv/bin/python" ]] || fail "Face-service Python environment not found: $FACE_ROOT/.venv"
 [[ -d "$FACE_ROOT/models" ]] || fail "Face-service models directory is missing: $FACE_ROOT/models"
 for model in face_detection_yunet_2023mar.onnx face_recognition_sface_2021dec.onnx MiniFASNetV1SE.onnx MiniFASNetV2.onnx download-manifest.json; do
   [[ -r "$FACE_ROOT/models/$model" ]] || fail "Required local face model artifact is missing: $FACE_ROOT/models/$model"
@@ -106,7 +106,7 @@ echo "PostgreSQL identity: verified configured disposable database/role on Postg
 
 # Stop only listeners on the user-authorized app ports. Docker-published listeners are
 # stopped by container ID; Docker Desktop itself is never signaled.
-for port in 3000 3001 3002 5050 8765; do
+for port in 3000 5050 8765; do
   stop_listeners_on_port "$port" || fail "Could not safely free requested local port $port."
 done
 
@@ -120,7 +120,7 @@ FRONTEND_LOG="$KIOSK_LOG_DIR/frontend.log"
   set -a; source "$LOCAL_ENV_FILE"; set +a
   export BIOMETRICS_ENABLED=true FACE_SERVICE_MODE=local-volunteer FACE_MODEL_ARTIFACTS_CLEARED=true
   export FACE_MODELS_DIR="$FACE_ROOT/models" ACTIVE_LIVENESS=off
-  exec "$FACE_ROOT/.venv/bin/uvicorn" app.main:app --host 127.0.0.1 --port 8765
+  exec "$FACE_ROOT/.venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 8765
 ) > >(python3 "$LOG_MASKER" >> "$FACE_LOG") 2>&1 &
 printf '%s\n' "$!" > "$KIOSK_LOG_DIR/face-service.pid"
 
@@ -142,15 +142,29 @@ printf '%s\n' "$!" > "$KIOSK_LOG_DIR/backend.pid"
 printf '%s\n' "$!" > "$KIOSK_LOG_DIR/frontend.pid"
 
 service_http() { curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$1" 2>/dev/null || true; }
-pg_ok=false; mail_ok=false; face_ok=false; backend_ok=false; ready_ok=false; frontend_ok=false
+face_health() {
+  curl -fsS --max-time 12 http://127.0.0.1:8765/health 2>/dev/null | python3 -c '
+import json,sys
+try:
+    h=json.load(sys.stdin)
+    print("ready" if h.get("model_ready") is True and h.get("active_liveness_mode") == "off" else "not-ready")
+except Exception:
+    print("unavailable")
+' 2>/dev/null || echo unavailable
+}
+pg_ok=false; mail_ok=false; face_ok=false; face_ready=false; backend_ok=false; ready_ok=false; frontend_ok=false
 for attempt in {1..40}; do
   [[ "$pg_ok" == true ]] || { docker exec "$POSTGRES_ID" pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1 && pg_ok=true; }
   [[ "$mail_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:8025/)" == 200 ]] && mail_ok=true; }
   [[ "$face_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:8765/health)" == 200 ]] && face_ok=true; }
+  if [[ "$face_ready" != true ]]; then
+    face_state="$(face_health)"
+    [[ "$face_state" != ready ]] || face_ready=true
+  fi
   [[ "$backend_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:5050/api/health)" == 200 ]] && backend_ok=true; }
   [[ "$ready_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:5050/api/health/ready)" == 200 ]] && ready_ok=true; }
   [[ "$frontend_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:3000/login)" == 200 ]] && frontend_ok=true; }
-  if [[ "$pg_ok$mail_ok$face_ok$backend_ok$ready_ok$frontend_ok" == truetruetruetruetruetrue ]]; then break; fi
+  if [[ "$pg_ok$mail_ok$face_ok$face_ready$backend_ok$ready_ok$frontend_ok" == truetruetruetruetruetruetrue ]]; then break; fi
   sleep 3
 done
 
@@ -168,11 +182,17 @@ if [[ "$mail_ok" != true ]]; then capture_container_log "$MAILPIT_ID" "$KIOSK_LO
 report_service "PostgreSQL 17 (existing loopback container)" "$pg_ok" "$KIOSK_LOG_DIR/postgres.log" "pg_isready + database identity"
 report_service "Mailpit (existing loopback container)" "$mail_ok" "$KIOSK_LOG_DIR/mailpit.log" "HTTP 200"
 report_service "Face service (/health; ACTIVE_LIVENESS=off)" "$face_ok" "$FACE_LOG" "HTTP 200"
+report_service "Face-service models + ACTIVE_LIVENESS=off" "$face_ready" "$FACE_LOG" "model_ready=true and active_liveness_mode=off"
 report_service "Backend (/api/health)" "$backend_ok" "$BACKEND_LOG" "HTTP 200"
 report_service "Backend readiness (/api/health/ready; DB SELECT 1)" "$ready_ok" "$BACKEND_LOG" "HTTP 200 + database readiness"
 report_service "Frontend (/login)" "$frontend_ok" "$FRONTEND_LOG" "HTTP 200"
 
-if [[ "$failed" != 0 ]]; then exit 1; fi
+if [[ "$failed" != 0 ]]; then
+  if [[ "$face_ok" == true && "$face_ready" != true ]]; then
+    echo "Face models are NOT READY, or ACTIVE_LIVENESS is not off. Check $FACE_ROOT/models and the face-service environment; kiosk startup is blocked." >&2
+  fi
+  exit 1
+fi
 echo
 echo "Local NCC kiosk is ready."
 echo "Open: http://127.0.0.1:3000/login"
