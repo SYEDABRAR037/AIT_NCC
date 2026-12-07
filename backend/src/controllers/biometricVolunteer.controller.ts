@@ -17,6 +17,7 @@ const challengeStartedAt = new Map<string, number>();
 const framesFrom = (req: AuthRequest): UploadedFrame[] => Array.isArray(req.files) ? req.files as UploadedFrame[] : [];
 const isOperator = (role: string) => ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(role);
 const isCadetSelfEnrollment = (role: string) => role === 'CADET';
+const isScannerOperator = (role: string) => ['PLATOON_SENIOR', 'SENIOR'].includes(role);
 
 function enrollmentSubjectId(req: AuthRequest): string | null {
   if (!req.user) return null;
@@ -33,7 +34,7 @@ const cosine = (left: number[], right: number[]) => {
 };
 
 async function requireCurrentScannerLease(req: AuthRequest): Promise<{ sessionId: string; leaseToken: string } | null> {
-  if (!req.user || !['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) return null;
+  if (!req.user || !isScannerOperator(req.user.role)) return null;
   const sessionId = String(req.params.sessionId || '');
   const leaseToken = typeof req.body?.leaseToken === 'string' ? req.body.leaseToken.trim() : '';
   if (!sessionId || !leaseToken) return null;
@@ -100,7 +101,7 @@ export const startVolunteerActiveLiveness = async (req: AuthRequest, res: Respon
   const started = performance.now();
   try {
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
+    if (!isScannerOperator(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
     if (!isLocalBiometricVolunteerEnabled()) { res.status(503).json({ success: false, code: 'LOCAL_VOLUNTEER_MODE_REQUIRED' }); return; }
     const file = uploadedSample(req);
     if (!file) { res.status(400).json({ success: false, code: 'SCAN_FRAME_REQUIRED' }); return; }
@@ -132,7 +133,7 @@ export const observeVolunteerActiveLiveness = async (req: AuthRequest, res: Resp
   const challengeId = String(req.params.challengeId || '');
   try {
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
+    if (!isScannerOperator(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
     if (!isLocalBiometricVolunteerEnabled()) { res.status(503).json({ success: false, code: 'LOCAL_VOLUNTEER_MODE_REQUIRED' }); return; }
     const file = uploadedSample(req);
     if (!file || !challengeId) { res.status(400).json({ success: false, code: 'SCAN_FRAME_REQUIRED' }); return; }
@@ -364,7 +365,7 @@ export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Prom
 export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
+    if (!isScannerOperator(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
     const frames = framesFrom(req);
     const expectedFrames = configuredScanFrameCount();
     if (frames.length !== expectedFrames || frames.some((frame) => frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024)) { res.status(400).json({ success: false, code: 'SCAN_FRAMES_REQUIRED', message: `Capture ${expectedFrames} valid JPEG frames.` }); return; }

@@ -70,7 +70,7 @@ async function refreshLocalBiometricGallery(sessionId: string, role: string, ope
   };
 }
 
-const SCANNER_OPERATOR_ROLES = ['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'];
+const SCANNER_OPERATOR_ROLES = ['PLATOON_SENIOR', 'SENIOR'];
 const CORRECTION_ROLES = ['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'];
 const REPORT_ACCESS_ROLES = ['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'];
 
@@ -96,7 +96,6 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
     }
 
     const sessionId = String(req.params.sessionId || '');
-    const forceTakeover = req.body?.forceTakeover === true && req.user.role === 'ADMIN_ANO';
     let leaseToken: string = crypto.randomUUID();
     const now = new Date();
     const lockExpiresAt = new Date(now.getTime() + DEFAULT_OPERATOR_LOCK_TTL_MS);
@@ -124,17 +123,15 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
       }
 
       // Atomic conditional claim prevents TOCTOU race across multiple instances
-      const lockCondition = forceTakeover
-        ? {}
-        : {
-            OR: [
-              { activeOperatorId: null },
-              { activeOperatorId: req.user!.id },
-              // A holder without an expiry is an abandoned legacy lease.
-              { operatorLockExpiresAt: null },
-              { operatorLockExpiresAt: { lte: now } },
-            ],
-          };
+      const lockCondition = {
+        OR: [
+          { activeOperatorId: null },
+          { activeOperatorId: req.user!.id },
+          // A holder without an expiry is an abandoned legacy lease.
+          { operatorLockExpiresAt: null },
+          { operatorLockExpiresAt: { lte: now } },
+        ],
+      };
 
       const claimed = await tx.trainingSession.updateMany({
         where: {
@@ -318,7 +315,7 @@ export const releaseAttendanceScannerLease = async (req: AuthRequest, res: Respo
 /** Reload the session gallery when a scanner opens with an empty gallery. */
 export const refreshAttendanceScannerGallery = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    if (!req.user || !['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) {
+    if (!req.user || !['PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
       res.status(403).json({ success: false, code: 'GALLERY_REFRESH_FORBIDDEN', message: 'Only an authorized attendance operator can reload this session gallery.' }); return;
     }
     if (!isLocalBiometricVolunteerEnabled()) {
