@@ -178,12 +178,12 @@ except Exception:
 pg_ok=false; mail_ok=false; face_ok=false; face_ready=false; FACE_HEALTH_DETAIL='health not checked'; backend_ok=false; ready_ok=false; frontend_ok=false
 health_deadline=$((SECONDS + 120))
 while (( SECONDS < health_deadline )); do
-  [[ "$pg_ok" == true ]] || { docker exec "$POSTGRES_ID" pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1 && pg_ok=true; }
-  [[ "$mail_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:8025/ 2)" == 200 ]] && mail_ok=true; }
-  [[ "$face_ready" == true ]] || face_health
-  [[ "$backend_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:5050/api/health 2)" == 200 ]] && backend_ok=true; }
-  [[ "$ready_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:5050/api/health/ready 2)" == 200 ]] && ready_ok=true; }
-  [[ "$frontend_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:3000/login 2)" == 200 ]] && frontend_ok=true; }
+  if [[ "$pg_ok" != true ]] && docker exec "$POSTGRES_ID" pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then pg_ok=true; fi
+  if [[ "$mail_ok" != true ]] && [[ "$(service_http http://127.0.0.1:8025/ 2)" == 200 ]]; then mail_ok=true; fi
+  if [[ "$face_ready" != true ]]; then face_health || true; fi
+  if [[ "$backend_ok" != true ]] && [[ "$(service_http http://127.0.0.1:5050/api/health 2)" == 200 ]]; then backend_ok=true; fi
+  if [[ "$ready_ok" != true ]] && [[ "$(service_http http://127.0.0.1:5050/api/health/ready 2)" == 200 ]]; then ready_ok=true; fi
+  if [[ "$frontend_ok" != true ]] && [[ "$(service_http http://127.0.0.1:3000/login 2)" == 200 ]]; then frontend_ok=true; fi
   if [[ "$pg_ok$mail_ok$face_ok$face_ready$backend_ok$ready_ok$frontend_ok" == truetruetruetruetruetruetrue ]]; then break; fi
   sleep 2
 done
