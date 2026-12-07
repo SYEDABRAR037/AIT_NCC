@@ -32,6 +32,14 @@ test('scanner controls remain in a sticky viewport header and page updates do no
   assert.match(styles, /html\.scanner-page-lock,[\s\S]*?body\.scanner-page-lock\s*\{[^}]*overflow:\s*hidden/s);
 });
 
+test('scanner fits circle and counters on one screen at narrow widths', () => {
+  assert.match(styles, /@media \(max-width: 900px\)[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\) minmax\(150px, 0\.72fr\)/);
+  assert.match(styles, /@media \(max-width: 600px\)[\s\S]*?grid-template-columns:\s*minmax\(0, 2\.8fr\) minmax\(76px, 1fr\)/);
+  assert.match(styles, /\.circular-scanner-body\s*\{[^}]*overflow:\s*hidden/s);
+  assert.match(styles, /\.circular-side-panel\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(styles, /\.circular-ring-wrapper\s*\{\s*width:\s*clamp\(150px, 22vh, 180px\)/);
+});
+
 test('end confirmation stops camera before closing and success returns to Ready after two seconds', () => {
   assert.equal(SUCCESS_CONFIRMATION_MS, 2000);
   assert.match(scanner, /const handleEndSession = async \(\) => \{[\s\S]*?stopCameraStream\(\);[\s\S]*?\/end/);

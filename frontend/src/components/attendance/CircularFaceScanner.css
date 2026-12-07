@@ -97,10 +97,12 @@ body.scanner-page-lock { min-height: 0 !important; }
   .circular-scanner-header { align-items: flex-start; }
   .circular-scanner-header-actions { max-width: 56%; }
   .circular-scanner-body {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
+    grid-template-columns: minmax(0, 1fr) minmax(150px, 0.72fr);
+    overflow: hidden;
     overflow-x: hidden;
   }
+  .circular-viewport-stage { height: 100%; min-height: 0; overflow: hidden; }
+  .circular-side-panel { height: 100%; overflow-y: auto; }
 }
 
 @media (max-width: 600px) {
@@ -108,7 +110,10 @@ body.scanner-page-lock { min-height: 0 !important; }
   .circular-scanner-header h2 { font-size: 0.95rem !important; }
   .circular-scanner-header-actions { max-width: 100%; gap: 0.25rem; }
   .circular-scanner-header-actions .btn-sm { min-height: 38px; padding: 0.35rem 0.45rem; font-size: 0.72rem; }
-  .circular-scanner-body { padding: 0.35rem; gap: 0.35rem; }
+  .circular-scanner-body { grid-template-columns: minmax(0, 2.8fr) minmax(76px, 1fr); padding: 0.35rem; gap: 0.35rem; }
+  .circular-scanner-header > div:first-child { min-width: 0; }
+  .circular-scanner-header-actions { max-width: 68%; gap: 0.15rem; }
+  .circular-scanner-header-actions .btn-sm { min-height: 34px; padding: 0.25rem 0.3rem; font-size: 0.67rem; }
 }
 
 .circular-viewport-stage {
@@ -146,6 +151,13 @@ body.scanner-page-lock { min-height: 0 !important; }
   color: #86efac;
   font-size: 0.9rem;
   font-weight: 400;
+  line-height: 1.35;
+}
+
+.scanner-result-detail {
+  margin-top: 0.35rem;
+  color: #fecaca;
+  font-size: 0.82rem;
   line-height: 1.35;
 }
 
@@ -312,6 +324,8 @@ body.scanner-page-lock { min-height: 0 !important; }
 
 .scanner-diagnostics-table-wrap { overflow-x: auto; }
 .scanner-diagnostics-box table { white-space: nowrap; }
+.scanner-diagnostic-statuses { margin-top: 0.5rem; justify-content: flex-start; }
+.scanner-diagnostic-statuses .circular-quality-pill { border-radius: 8px; }
 
 .circular-panel-card {
   background: #111822;
@@ -345,16 +359,20 @@ body.scanner-page-lock { min-height: 0 !important; }
 }
 
 @media (max-width: 900px) {
-  .circular-scanner-body { overflow-y: auto; overflow-x: hidden; }
-  .circular-viewport-stage { height: auto; min-height: min-content; overflow: visible; }
-  .circular-side-panel { height: auto; overflow: visible; }
+  .circular-scanner-body { overflow: hidden; }
+  .circular-viewport-stage { height: 100%; min-height: 0; overflow: hidden; }
+  .circular-side-panel { height: 100%; min-height: 0; overflow-y: auto; }
 }
 
 @media (max-width: 600px) {
-  .circular-ring-wrapper { width: clamp(180px, 38vh, 230px); }
+  .circular-ring-wrapper { width: clamp(150px, 22vh, 180px); }
+  .scanner-success-confirmation { font-size: 18px; }
   .circular-viewport-stage { gap: 0.3rem; padding: 0.35rem; }
   .circular-side-panel { gap: 0.35rem; }
   .circular-panel-card { padding: 0.55rem; }
   .circular-stat-grid { gap: 0.35rem; }
   .circular-stat-box { padding: 0.4rem; }
+  .circular-stat-grid { grid-template-columns: 1fr; }
+  .circular-stat-box { font-size: 0.66rem; }
+  .circular-stat-box strong { font-size: 1.05rem; }
 }

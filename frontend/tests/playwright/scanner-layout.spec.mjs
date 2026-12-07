@@ -5,6 +5,12 @@ test(`scanner confirmation, camera and counters fit ${viewport.width}x${viewport
   await page.setViewportSize(viewport);
   await page.goto('/tests/fixtures/scanner-layout.html');
 
+  for (const removed of ['Full screen', 'Release my scanner lease', 'LOCAL DEV SYNTHETIC FIXTURE PREVIEW', 'Simulation only:']) {
+    await expect(page.getByText(removed, { exact: false })).toHaveCount(0);
+  }
+  await expect(page.getByTestId('scanner-diagnostic-statuses')).toBeHidden();
+  await expect(page.getByText('Local volunteer only:', { exact: false })).toBeHidden();
+
   for (const label of ['Switch to Manual', 'End Attendance', 'Close scanner']) {
     const control = page.getByRole('button', { name: label });
     await expect(control).toBeVisible();
@@ -25,7 +31,7 @@ test(`scanner confirmation, camera and counters fit ${viewport.width}x${viewport
     fontSize: Number.parseFloat(getComputedStyle(node).fontSize),
     fontWeight: Number.parseInt(getComputedStyle(node).fontWeight, 10),
   }));
-  expect(confirmationStyle.fontSize).toBeGreaterThanOrEqual(24);
+  expect(confirmationStyle.fontSize).toBeGreaterThanOrEqual(viewport.width < 600 ? 18 : 24);
   expect(confirmationStyle.fontSize).toBeLessThanOrEqual(28);
   expect(confirmationStyle.fontWeight).toBeLessThanOrEqual(600);
   const timingWeight = await page.getByTestId('face-seen-to-present').evaluate((node) => Number.parseInt(getComputedStyle(node).fontWeight, 10));
@@ -55,12 +61,12 @@ test(`scanner confirmation, camera and counters fit ${viewport.width}x${viewport
   }));
   expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.innerHeight);
 
-  await page.screenshot({ path: `/tmp/ncc-scanner-success-${viewport.width}x${viewport.height}.png`, fullPage: true });
-  if (viewport.width >= 900) {
-    await page.getByRole('button', { name: /Diagnostics/ }).click();
-    await expect(page.getByTestId('diagnostic-row')).toHaveCount(5);
-    const diagnosticBox = await page.locator('#diagnostics-box').boundingBox();
-    expect(diagnosticBox.height).toBeLessThanOrEqual(200);
-  }
+  await page.screenshot({ path: `/tmp/ncc-scanner-final-${viewport.width}x${viewport.height}.png`, fullPage: false });
+  await page.getByRole('button', { name: /Diagnostics/ }).click();
+  await expect(page.getByTestId('diagnostic-row')).toHaveCount(5);
+  await expect(page.getByTestId('scanner-diagnostic-statuses')).toBeVisible();
+  await expect(page.getByText('Local volunteer only:', { exact: false })).toBeVisible();
+  const diagnosticBox = await page.locator('#diagnostics-box').boundingBox();
+  expect(diagnosticBox.height).toBeLessThanOrEqual(200);
 });
 }

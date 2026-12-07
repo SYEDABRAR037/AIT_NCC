@@ -39,11 +39,17 @@
               MH24SDA100301 — Cadet One — Marked Present
             </div>
             <div class="scanner-success-timing" data-testid="face-seen-to-present">Face seen → attendance saved: 1842 ms (1.84 s)</div>
-            <div class="circular-quality-pills"><span class="circular-quality-pill ok">Camera: Live</span><span class="circular-quality-pill">Session: ACTIVE</span></div>
             <section class="scanner-diagnostics" aria-label="Local scan diagnostics">
               <button id="diagnostics-toggle" type="button" class="scanner-diagnostics-toggle" aria-expanded="false"><span>Diagnostics</span><span>Show latest 5/5</span></button>
               <div id="diagnostics-box" class="scanner-diagnostics-box" hidden>
                 <strong>Local diagnostics only · no frames or embeddings shown</strong>
+                <div class="circular-quality-pills scanner-diagnostic-statuses" data-testid="scanner-diagnostic-statuses">
+                  <span class="circular-quality-pill ok">Camera: Live</span>
+                  <span class="circular-quality-pill ok">Biometric Provider: Local volunteer · gallery loaded</span>
+                  <span class="circular-quality-pill">Session: ACTIVE</span>
+                  <span class="circular-quality-pill" data-testid="session-gallery-count">Session gallery: 1 enrolled template</span>
+                  <span class="circular-quality-pill">Local volunteer only: server-side PAD and majority confirmation across 3 frames. Production biometric attendance remains disabled.</span>
+                </div>
                 <div class="scanner-diagnostics-table-wrap"><table style="width:100%;margin-top:8px;border-collapse:collapse"><tbody>
                   <tr data-testid="diagnostic-row"><td>Frame 1</td><td>MATCH</td></tr>
                   <tr data-testid="diagnostic-row"><td>Frame 2</td><td>MATCH</td></tr>

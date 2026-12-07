@@ -94,7 +94,7 @@ test('real scanner sends configured temporary frames only in explicit local mode
   assert.match(circularScanner, /sessions\/\$\{session\.id\}\/scan/);
   assert.match(circularScanner, /captured\.forEach\(\(frame, index\) => form\.append\('frames'/);
   assert.match(circularScanner, /Switch to Manual/);
-  assert.match(circularScanner, /stopCameraStream\(\);\s*const res = await safeApiFetch\(`\/api\/attendance\/sessions\/\$\{session\.id\}\/end`/);
+  assert.match(circularScanner, /stopCameraStream\(\);\s*await releaseScannerLease\(\{ silent: true \}\);\s*const res = await safeApiFetch\(`\/api\/attendance\/sessions\/\$\{session\.id\}\/end`/);
   assert.match(circularScanner, /VITE_SCAN_CONFIRM_FRAMES/);
   assert.match(circularScanner, /majority confirmation across/);
   assert.match(circularScanner, /for \(let index = 0; index < scanFrameCount; index\+\+\)/);
@@ -133,17 +133,42 @@ test('authorized directory can open the scoped Face Enrollment page', () => {
   assert.match(styles, /@media \(max-width: 850px\)/);
 });
 
-test('local simulation labels previews and never fabricates a real marked-present state', () => {
-  assert.match(circularScanner, /Simulation only: preview match state/);
-  assert.match(circularScanner, /No face was recognized and no attendance was recorded/);
+test('scanner UI excludes fullscreen, manual lease-release, and simulation controls', () => {
+  for (const removed of [
+    'Full screen',
+    'Release my scanner lease',
+    'Release operator lease (ANO)',
+    'LOCAL DEV SYNTHETIC FIXTURE PREVIEW (NOT REAL RECOGNITION)',
+    'Simulation only:',
+    'triggerLocalSimulationState',
+  ]) assert.doesNotMatch(circularScanner, new RegExp(removed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.doesNotMatch(circularScanner, /setLastMatched\(\{[\s\S]*?Synthetic Demo Cadet[\s\S]*?setScannerState\('SUCCESS'\)/);
 });
 
-test('scanner lease conflicts show holder details and expose an authorized release control', () => {
+test('scanner lease releases automatically on end, close, manual switch, and pagehide', () => {
   assert.match(circularScanner, /lease lasts 5 minutes/);
-  assert.match(circularScanner, /Release my scanner lease/);
-  assert.match(circularScanner, /Release operator lease \(ANO\)/);
-  assert.match(circularScanner, /release-lock/);
+  assert.match(circularScanner, /const endpoint = `\/api\/attendance\/sessions\/\$\{session\.id\}\/release-lock`/);
+  assert.match(circularScanner, /const handleEndSession = async \(\) => \{[\s\S]*?await releaseScannerLease\(\{ silent: true \}\);[\s\S]*?\/end/);
+  assert.match(circularScanner, /const closeScanner = async \(\) => \{[\s\S]*?await releaseScannerLease\(\{ silent: true \}\);[\s\S]*?onClose\(\)/);
+  assert.match(circularScanner, /const switchToManual = async \(\) => \{[\s\S]*?await releaseScannerLease\(\{ silent: true \}\);[\s\S]*?setManualDrawerOpen\(true\)/);
+  assert.match(circularScanner, /addEventListener\('pagehide', releaseOnPageHide\)/);
+  assert.match(circularScanner, /keepalive: true/);
+  assert.match(circularScanner, /body: JSON\.stringify\(\{\}\),\s*keepalive: true/);
+});
+
+test('scanner diagnostics contain local status chips and failure feedback appears once', () => {
+  const diagnosticsStart = circularScanner.indexOf('showLocalDiagnostics && (');
+  const diagnosticsEnd = circularScanner.indexOf('</section>', diagnosticsStart);
+  const diagnostics = circularScanner.slice(diagnosticsStart, diagnosticsEnd);
+  assert.ok(diagnosticsStart >= 0 && diagnosticsEnd > diagnosticsStart);
+  assert.match(diagnostics, /data-testid="scanner-diagnostic-statuses"/);
+  for (const label of ['Camera:', 'Biometric Provider:', 'Session:', 'Session gallery:', 'Local volunteer only:']) {
+    assert.ok(diagnostics.includes(label), `${label} is inside Diagnostics`);
+  }
+  assert.match(circularScanner, /manualFeedback && !isScanFailure/);
+  assert.match(circularScanner, /isScanFailure && manualFeedback && <div className="scanner-result-detail"/);
+  assert.match(circularScanner, /!isScanResult && activeChallengePrompt/);
+  assert.equal((circularScanner.match(/data-testid="scanner-result-detail"/g) || []).length, 1);
 });
 
 test('enrollment modal uses accessible design-system dialog and requires local opt-in', () => {
