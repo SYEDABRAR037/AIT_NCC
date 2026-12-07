@@ -118,9 +118,9 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
         if (!active) return;
         const platoons = Array.isArray(data?.platoons) ? data.platoons.filter((name: unknown) => typeof name === 'string' && name.trim()) : [];
         setAvailablePlatoons(platoons);
-        if (!platoons.length) setPlatoonsError('No platoons are configured. NCC administration must configure a platoon before registration can be routed.');
+        if (!platoons.length) setPlatoonsError('No platoon choices are available yet. Please contact NCC administration before continuing.');
       })
-      .catch(() => { if (active) setPlatoonsError('Unable to load configured platoons. Try again later or contact NCC administration.'); })
+      .catch(() => { if (active) setPlatoonsError('We could not load the platoon choices. Please try again or contact NCC administration.'); })
       .finally(() => { if (active) setPlatoonsLoading(false); });
     return () => { active = false; };
   }, [isOpen]);
@@ -359,26 +359,6 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
             </div>
           )}
 
-          <div
-            style={{
-              backgroundColor: 'var(--navy-badge-bg)',
-              border: '1px solid var(--navy-badge-border)',
-              padding: '0.75rem 1rem',
-              borderRadius: '4px',
-              fontSize: '0.82rem',
-              color: 'var(--navy-primary)',
-              marginBottom: '1.25rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-            }}
-          >
-            <AlertCircle size={16} style={{ flexShrink: 0 }} />
-            <span>
-              Real PostgreSQL duplicate validation is active on Email, Regimental Number, and College Roll Number.
-            </span>
-          </div>
-
           <form onSubmit={handleSubmit} aria-busy={submitting} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             {/* Identity */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
@@ -513,7 +493,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                   disabled={platoonsLoading || availablePlatoons.length === 0}
                   style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '4px', border: '1px solid var(--white-border)' }}
                 >
-                  <option value="">{platoonsLoading ? 'Loading configured platoons…' : 'Select a requested platoon'}</option>
+                  <option value="">{platoonsLoading ? 'Loading platoon choices…' : 'Select a requested platoon'}</option>
                   {availablePlatoons.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
                 <small style={{ color: 'var(--navy-text-muted)' }}>This is a routing preference only. ANO/Admin assigns the official platoon at final approval.</small>
@@ -685,7 +665,7 @@ export const RegisterModal: React.FC<RegisterModalProps> = ({ isOpen, onClose })
                 title={!verifiedEmail ? 'Verify your email before submitting' : ''}
               >
                 <UserPlus size={16} />
-                <span>{submitting ? 'VALIDATING WITH DATABASE...' : 'SUBMIT APPLICATION'}</span>
+                <span>{submitting ? 'SUBMITTING APPLICATION...' : 'SUBMIT APPLICATION'}</span>
               </button>
             </div>
             <p style={{ margin: 0, textAlign: 'center', fontSize: '0.88rem' }}>

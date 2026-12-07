@@ -117,7 +117,7 @@ export const PublicStats: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginTop: '2rem', fontSize: '0.8rem', color: 'var(--color-disabled)' }}>
-          <span>PostgreSQL Active Sync</span>
+          <span>Current unit information</span>
           <button
             onClick={fetchStats}
             title="Refresh statistics"

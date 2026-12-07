@@ -95,7 +95,7 @@ const dispatch = async (destination: string, channel: 'email' | 'mobile', otp: s
   if (channel === 'email') {
     try {
       const result = await sendOtpEmail({ recipientEmail: destination, cadetName: name, otp, purpose });
-      return { success: result.success, failure: result.success ? undefined : 'PROVIDER_REJECTED' };
+      return { success: result.success, failure: result.success ? undefined : result.failureCode || 'PROVIDER_REJECTED' };
     } catch {
       return { success: false, failure: 'PROVIDER_REJECTED' };
     }
@@ -120,6 +120,7 @@ const createChallenge = async (purpose: OtpPurpose, destination: string, channel
   } catch {
     // Provider details are deliberately kept out of the API response.
   }
+  console.error(`[OTP DELIVERY] Email challenge delivery failed: ${deliveryFailure}.`);
   try {
     await prisma.otpChallenge.delete({ where: { id: challenge.id } });
   } catch {
@@ -201,6 +202,7 @@ export const resendAuthOtp = async (req: Request, res: Response): Promise<void> 
     if (reserved.count !== 1) { res.status(429).json({ success: false, message: 'Please wait before requesting another code.' }); return; }
     const delivery = await dispatch(challenge.destination, 'email', code, deliveryName, challenge.purpose === OtpPurpose.LOGIN ? 'login' : 'registration');
     if (!delivery.success) {
+      console.error(`[OTP DELIVERY] Email resend failed: ${delivery.failure || 'PROVIDER_REJECTED'}.`);
       await prisma.otpChallenge.update({ where: { id: challenge.id }, data: { otpHash: null } });
       res.status(503).json({ success: false, message: 'We could not deliver the email verification code. Please try again later.' });
       return;
