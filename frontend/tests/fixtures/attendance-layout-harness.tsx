@@ -20,6 +20,7 @@ function Harness() {
   const scannerMode = new URLSearchParams(window.location.search).has('scanner');
   const closedActionsMode = new URLSearchParams(window.location.search).has('closed-actions');
   const sessionParams = new URLSearchParams(window.location.search);
+  const roleActions = sessionParams.get('role-actions');
   const [closeCount, setCloseCount] = React.useState(0);
   const [dialogOpen, setDialogOpen] = React.useState(true);
   const [reportOpen, setReportOpen] = React.useState(false);
@@ -27,14 +28,15 @@ function Harness() {
   const [rosterCount, setRosterCount] = React.useState(0);
   const [reportCount, setReportCount] = React.useState(0);
   const onClose = () => setCloseCount((count) => count + 1);
-  if (closedActionsMode) {
+  if (closedActionsMode || roleActions) {
     return (
       <>
         <output data-testid="start-count" style={{ position: 'fixed', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>{startCount}</output>
         <output data-testid="roster-count" style={{ position: 'fixed', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>{rosterCount}</output>
         <output data-testid="report-count" style={{ position: 'fixed', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>{reportCount}</output>
         <AttendanceSessionActions
-          selectedSession={{ id: session.id, status: 'CLOSED' }}
+          selectedSession={{ id: session.id, status: roleActions ? 'ACTIVE' : 'CLOSED' }}
+          showAttendanceStation={roleActions !== 'DRILL_INSTRUCTOR'}
           onStartAttendance={() => setStartCount((count) => count + 1)}
           onOpenRoster={() => setRosterCount((count) => count + 1)}
           onOpenAttendanceStation={() => undefined}
