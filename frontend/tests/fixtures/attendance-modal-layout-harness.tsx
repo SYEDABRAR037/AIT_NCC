@@ -4,8 +4,10 @@ import '../../src/styles/index.css';
 import { FaceAttendanceModal } from '../../src/components/attendance/FaceAttendanceModal';
 import { AttendanceSessionActions } from '../../src/components/attendance/AttendanceSessionActions';
 
-const closedScenario = new URLSearchParams(window.location.search).has('closed');
-const actionsScenario = new URLSearchParams(window.location.search).has('closed-actions');
+const query = new URLSearchParams(window.location.search);
+const sessionStatus = query.has('ended') ? 'ENDED' : 'CLOSED';
+const closedScenario = query.has('closed') || query.has('ended');
+const actionsScenario = query.has('closed-actions') || query.has('ended-actions');
 const session = {
   id: 'synthetic-layout-session',
   title: 'Synthetic layout session',
@@ -14,7 +16,7 @@ const session = {
   date: '2026-12-07',
   expectedCount: 24,
   presentCount: 5,
-  status: closedScenario ? 'CLOSED' : 'ACTIVE',
+  status: closedScenario ? sessionStatus : 'ACTIVE',
 };
 
 function Harness() {
@@ -31,7 +33,7 @@ function Harness() {
         <output data-testid="roster-count">{rosterCount}</output>
         <output data-testid="report-count">{reportCount}</output>
         <AttendanceSessionActions
-          selectedSession={{ id: session.id, status: 'CLOSED' }}
+          selectedSession={{ id: session.id, status: sessionStatus }}
           onStartAttendance={() => setStartCount((count) => count + 1)}
           onOpenRoster={() => setRosterCount((count) => count + 1)}
           onOpenAttendanceStation={() => undefined}

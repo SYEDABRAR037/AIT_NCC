@@ -80,39 +80,43 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
     await expect(page.getByTestId('manual-attendance-dialog')).toHaveCount(0);
   });
 
-  test(`closed session keeps roster readable and disables manual marking at ${viewport.width}x${viewport.height}`, async ({ page }) => {
-    await page.setViewportSize(viewport);
-    await page.route('**/api/attendance/sessions/synthetic-layout-session/eligible-cadets', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ success: true, cadets: syntheticCadets }),
+  for (const status of ['closed', 'ended']) {
+    test(`${status} session keeps roster readable and disables manual marking at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await page.route('**/api/attendance/sessions/synthetic-layout-session/eligible-cadets', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, cadets: syntheticCadets }),
+        });
       });
+      await page.goto(`/tests/fixtures/attendance-modal-layout.html?${status}`);
+      await expect(page.getByTestId('closed-session-message')).toContainText('Session closed');
+      await expect(page.getByRole('button', { name: 'End session' })).toHaveCount(0);
+      const markButtons = page.getByRole('button', { name: 'MARK PRESENT' });
+      await expect(markButtons).toHaveCount(19);
+      for (const button of await markButtons.all()) await expect(button).toBeDisabled();
+      await expect(page.getByText('Synthetic Cadet 24')).toBeVisible();
     });
-    await page.goto('/tests/fixtures/attendance-modal-layout.html?closed');
-    await expect(page.getByTestId('closed-session-message')).toContainText('Session closed');
-    await expect(page.getByRole('button', { name: 'End session' })).toHaveCount(0);
-    const markButtons = page.getByRole('button', { name: 'MARK PRESENT' });
-    await expect(markButtons).toHaveCount(19);
-    for (const button of await markButtons.all()) await expect(button).toBeDisabled();
-    await expect(page.getByText('Synthetic Cadet 24')).toBeVisible();
-  });
+  }
 }
 
-test('closed session actions preserve roster and report while offering a new attendance action', async ({ page }) => {
-  await page.goto('/tests/fixtures/attendance-modal-layout.html?closed-actions');
-  await expect(page.getByTestId('closed-session-start-notice')).toContainText('Session ended. Start a new attendance to scan again');
-  await expect(page.getByRole('button', { name: 'ATTENDANCE STATION' })).toHaveCount(0);
-  const start = page.getByRole('button', { name: 'START ATTENDANCE' });
-  const roster = page.getByRole('button', { name: 'VIEW SESSION ROSTER' });
-  const report = page.getByRole('button', { name: 'VIEW REPORT' });
-  await expect(start).toBeVisible();
-  await expect(roster).toBeVisible();
-  await expect(report).toBeVisible();
-  await start.click();
-  await roster.click();
-  await report.click();
-  await expect(page.getByTestId('start-count')).toHaveText('1');
-  await expect(page.getByTestId('roster-count')).toHaveText('1');
-  await expect(page.getByTestId('report-count')).toHaveText('1');
-});
+for (const status of ['closed', 'ended']) {
+  test(`${status} session actions preserve roster and report while offering a new attendance action`, async ({ page }) => {
+    await page.goto(`/tests/fixtures/attendance-modal-layout.html?${status}-actions`);
+    await expect(page.getByTestId('closed-session-start-notice')).toContainText('Session ended. Start a new attendance to scan again');
+    await expect(page.getByRole('button', { name: 'ATTENDANCE STATION' })).toHaveCount(0);
+    const start = page.getByRole('button', { name: 'START ATTENDANCE' });
+    const roster = page.getByRole('button', { name: 'VIEW SESSION ROSTER' });
+    const report = page.getByRole('button', { name: 'VIEW REPORT' });
+    await expect(start).toBeVisible();
+    await expect(roster).toBeVisible();
+    await expect(report).toBeVisible();
+    await start.click();
+    await roster.click();
+    await report.click();
+    await expect(page.getByTestId('start-count')).toHaveText('1');
+    await expect(page.getByTestId('roster-count')).toHaveText('1');
+    await expect(page.getByTestId('report-count')).toHaveText('1');
+  });
+}
