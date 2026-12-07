@@ -3015,6 +3015,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <AttendanceSessionActions
                       selectedSession={selectedAttendanceSession}
+                      showAttendanceStation={role !== 'DRILL_INSTRUCTOR'}
                       onStartAttendance={() => setNewAttendanceSessionModal(true)}
                       onOpenRoster={() => setBiometricCameraActive(true)}
                       onOpenAttendanceStation={() => setCircularScannerActive(true)}
@@ -3137,7 +3138,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        {!['CLOSED', 'ENDED'].includes(String(selectedAttendanceSession.status).toUpperCase()) && (
+                        {role !== 'DRILL_INSTRUCTOR' && !['CLOSED', 'ENDED'].includes(String(selectedAttendanceSession.status).toUpperCase()) && (
                           <button
                             onClick={() => setCircularScannerActive(true)}
                             className="btn-primary btn-sm"

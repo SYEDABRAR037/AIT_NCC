@@ -57,16 +57,16 @@ router.post(
 // Consent may be revoked by the cadet or by an authorized scoped officer.
 router.delete('/biometrics/:cadetId', requireRole(['CADET', 'PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']), revokeBiometricConsent);
 
-// Session creation: Platoon Senior, Senior, and Admin/ANO (Phase 7 Parity)
+// Manual session creation: assigned Drill Instructors and senior operators.
 router.post(
   '/sessions/eligibility-preview',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   previewAttendanceEligibility
 );
 
 router.post(
   '/sessions',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   createAttendanceSession
 );
 

@@ -9,6 +9,7 @@ interface AttendanceSessionActionsProps {
   onViewReport: () => void;
   onImport: () => void;
   onRefresh: () => void;
+  showAttendanceStation?: boolean;
 }
 
 export const AttendanceSessionActions: React.FC<AttendanceSessionActionsProps> = ({
@@ -19,12 +20,13 @@ export const AttendanceSessionActions: React.FC<AttendanceSessionActionsProps> =
   onViewReport,
   onImport,
   onRefresh,
+  showAttendanceStation = true,
 }) => {
   const sessionClosed = ['CLOSED', 'ENDED'].includes(String(selectedSession?.status || '').toUpperCase());
 
   return (
     <div data-testid="attendance-session-actions" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-      {!sessionClosed && (
+      {(!selectedSession || !sessionClosed) && (
         <button type="button" onClick={onStartAttendance} className="btn-primary btn-sm" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
           <Plus size={14} /> <span>START ATTENDANCE</span>
         </button>
@@ -39,11 +41,11 @@ export const AttendanceSessionActions: React.FC<AttendanceSessionActionsProps> =
               <span>Session ended. Start a new attendance to scan again</span>
               <button type="button" onClick={onStartAttendance} className="btn-primary btn-sm">START ATTENDANCE</button>
             </div>
-          ) : (
+          ) : showAttendanceStation ? (
             <button type="button" onClick={onOpenAttendanceStation} className="btn-primary btn-sm" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
               <Shield size={14} /> <span>ATTENDANCE STATION</span>
             </button>
-          )}
+          ) : null}
           <button type="button" onClick={onViewReport} className="btn-secondary btn-sm" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
             <FileText size={14} /> <span>VIEW REPORT</span>
           </button>

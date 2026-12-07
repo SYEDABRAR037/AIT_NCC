@@ -241,7 +241,7 @@ export async function getApprovedLeaveCadetIds(db: any, cadetIds: string[], date
 
 export const previewAttendanceEligibility = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    if (!req.user || !['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) {
+    if (!req.user || !['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
       res.status(403).json({ success: false, message: 'You are not authorized to calculate attendance eligibility.' });
       return;
     }
@@ -286,8 +286,9 @@ export const createAttendanceSession = async (req: AuthRequest, res: Response): 
       return;
     }
 
-    // Role check: Only Platoon Senior, Senior, and Admin can start attendance
-    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'].includes(req.user.role)) {
+    // Session creation opens the manual attendance workflow. Scanner access has
+    // a separate, narrower role guard on POST /sessions/:sessionId/start.
+    if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
       res.status(403).json({
         success: false,
         message: 'Unauthorized: Only Platoon Seniors and Seniors can start attendance sessions.',

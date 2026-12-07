@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build && node ./scripts/generate-redirects.cjs",
     "preview": "vite preview",
     "test:enrollment-modal-stability": "node tests/cadet-enrollment-modal-stability.test.mjs",
-    "test:scanner-layout": "playwright test"
+    "test:scanner-layout": "playwright test",
+    "test:attendance-layout": "playwright test"
   },
   "dependencies": {
     "@vladmandic/face-api": "^1.7.15",

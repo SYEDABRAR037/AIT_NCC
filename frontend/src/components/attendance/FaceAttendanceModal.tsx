@@ -205,7 +205,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
     <div
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
-      style={{ position: 'fixed', inset: 0, zIndex: 1400, display: 'grid', placeItems: 'center', padding: '1rem', overflow: 'hidden', background: 'rgba(5, 17, 31, 0.82)' }}
+      style={{ position: 'fixed', inset: 0, zIndex: 10000, display: 'grid', placeItems: 'center', padding: '1rem', overflow: 'hidden', background: 'rgba(5, 17, 31, 0.82)' }}
     >
       <section
         role="dialog"

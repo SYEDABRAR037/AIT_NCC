@@ -350,6 +350,8 @@ async function runTests(): Promise<void> {
       leaveFindFirst: prisma.leave.findFirst,
       leaveFindMany: prisma.leave.findMany,
       trainingSessionFindFirst: prisma.trainingSession.findFirst,
+      trainingSessionFindMany: prisma.trainingSession.findMany,
+      trainingSessionCreate: prisma.trainingSession.create,
       trainingSessionFindUnique: prisma.trainingSession.findUnique,
       trainingSessionUpdateMany: prisma.trainingSession.updateMany,
       trainingSessionUpdate: prisma.trainingSession.update,
@@ -375,13 +377,17 @@ async function runTests(): Promise<void> {
     });
     (prisma.user.findUnique as any) = async ({ where }: any) => users[where.id] || null;
     (prisma.user.findFirst as any) = async ({ where }: any) => users[where.id] || null;
-    (prisma.user.findMany as any) = async () => [users['cadet-1']];
+    (prisma.user.findMany as any) = async ({ select }: any = {}) => [select?.id && !select?.fullName ? { id: 'cadet-1' } : {
+      ...users['cadet-1'], trainingAttendances: [],
+    }];
     (prisma.platoonSeniorAssignment.findMany as any) = async () => [{ platoon: { name: 'Senior Division' } }];
-    (prisma.drillInstructorAssignment.findMany as any) = async () => [];
+    (prisma.drillInstructorAssignment.findMany as any) = async ({ where }: any = {}) => where?.drillInstructorId === 'di-1' ? [{ platoon: { name: 'Senior Division' } }] : [];
     (prisma.seniorAssignment.findMany as any) = async ({ where }: any) => where?.seniorId === 'senior-unit-1' ? [{ cadetId: 'cadet-1' }] : [];
     (prisma.leave.findFirst as any) = async () => null;
     (prisma.leave.findMany as any) = async () => [];
     (prisma.trainingSession.findFirst as any) = async ({ where }: any) => (where.id === sessionRow.id ? { ...sessionRow } : null);
+    (prisma.trainingSession.findMany as any) = async () => [];
+    (prisma.trainingSession.create as any) = async ({ data }: any) => Object.assign(sessionRow, data, { id: `manual-session-${data.creatorRole}` });
     (prisma.trainingSession.findUnique as any) = async ({ where }: any) => (where.id === sessionRow.id ? { ...sessionRow } : null);
     const matchesWhere = (row: any, where: any): boolean => {
       if (!where) return true;
@@ -671,7 +677,53 @@ async function runTests(): Promise<void> {
       assert.equal(reportBody.hisSws.present, 1);
       assert.equal(reportBody.correctionLogs.length, 1);
 
-      console.log('[PASS] MOCK Test 4: HTTP scanner RBAC (SENIOR/PLATOON_SENIOR only), local scan clearance, hosted hard-deny, consent lifecycle, operator lock, pause/resume, corrections & report');
+      // All three manual operators must be able to create a session, read its
+      // assigned roster, and record attendance. Only scanner endpoints have
+      // the narrower SENIOR / PLATOON_SENIOR policy.
+      for (const operator of [
+        ['di-1', 'DRILL_INSTRUCTOR'],
+        ['senior-unit-1', 'SENIOR'],
+        ['senior-1', 'PLATOON_SENIOR'],
+      ]) {
+        attendanceRows.length = 0;
+        const auth = { authorization: `Bearer ${tokenFor(operator[0], operator[1])}` };
+        const eligibility = await fetch(`${base}/api/attendance/sessions/eligibility-preview`, {
+          method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+          body: JSON.stringify({ activity: 'Manual role regression', date: '2026-12-01' }),
+        });
+        assert.equal(eligibility.status, 200, `${operator[1]} can preview eligible manual attendance`);
+
+        const created = await fetch(`${base}/api/attendance/sessions`, {
+          method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+          body: JSON.stringify({ activity: 'Manual role regression', date: '2026-12-01', location: 'Parade Ground' }),
+        });
+        assert.equal(created.status, 201, `${operator[1]} can create a manual session`);
+        const createdBody = await created.json() as any;
+        assert.equal(createdBody.session.status, 'ACTIVE');
+        const manualSessionId = createdBody.session.id;
+
+        const roster = await fetch(`${base}/api/attendance/sessions/${manualSessionId}/eligible-cadets`, { headers: auth });
+        assert.equal(roster.status, 200, `${operator[1]} can open the manual roster`);
+        assert.equal(((await roster.json()) as any).cadets[0].id, 'cadet-1');
+
+        const marked = await fetch(`${base}/api/attendance/sessions/${manualSessionId}/mark`, {
+          method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' },
+          // EXCUSED proves the manual write path without exercising outbound
+          // attendance notification delivery from this synthetic test.
+          body: JSON.stringify({ cadetId: 'cadet-1', status: 'EXCUSED' }),
+        });
+        assert.equal(marked.status, 200, `${operator[1]} can manually mark attendance`);
+        assert.equal(((await marked.json()) as any).record.verificationMethod, 'MANUAL_AUDITED');
+
+        if (operator[1] === 'DRILL_INSTRUCTOR') {
+          const scannerStart = await fetch(`${base}/api/attendance/sessions/${manualSessionId}/start`, {
+            method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({}),
+          });
+          assert.equal(scannerStart.status, 403, 'Drill Instructor manual access does not grant scanner access');
+        }
+      }
+
+      console.log('[PASS] MOCK Test 4: HTTP manual-session creation, roster and marking for DI/SENIOR/PLATOON_SENIOR; scanner remains restricted to SENIOR/PLATOON_SENIOR; local scan clearance, hosted hard-deny, consent lifecycle, operator lock, pause/resume, corrections & report');
     } finally {
       server.close();
       (prisma.authSession.findFirst as any) = originals.authFindFirst;
@@ -684,6 +736,8 @@ async function runTests(): Promise<void> {
       (prisma.leave.findFirst as any) = originals.leaveFindFirst;
       (prisma.leave.findMany as any) = originals.leaveFindMany;
       (prisma.trainingSession.findFirst as any) = originals.trainingSessionFindFirst;
+      (prisma.trainingSession.findMany as any) = originals.trainingSessionFindMany;
+      (prisma.trainingSession.create as any) = originals.trainingSessionCreate;
       (prisma.trainingSession.findUnique as any) = originals.trainingSessionFindUnique;
       (prisma.trainingSession.updateMany as any) = originals.trainingSessionUpdateMany;
       (prisma.trainingSession.update as any) = originals.trainingSessionUpdate;
