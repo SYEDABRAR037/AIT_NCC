@@ -25,7 +25,7 @@ async function expectInViewport(locator, viewport) {
 }
 
 for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
-  test(`manual attendance modal pins header and footer after close at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+  test(`manual attendance modal pins header and footer and returns to report after end at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await page.route('**/api/attendance/sessions/synthetic-layout-session/eligible-cadets', async (route) => {
       await route.fulfill({
@@ -60,28 +60,59 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
     expect(initialDocument.height).toBeLessThanOrEqual(initialDocument.viewport);
     expect(initialDocument.scrollY).toBe(0);
 
-    await page.getByRole('button', { name: 'End session' }).click();
-    await page.getByRole('button', { name: 'Confirm end' }).click();
-    await expect(page.getByText(/Attendance session ended/)).toBeVisible();
-    await expect(page.getByText('Expected: 24')).toBeVisible();
-
     const closeX = page.getByRole('button', { name: 'Close attendance session panel' });
     const footerClose = page.getByTestId('manual-attendance-footer').getByRole('button', { name: 'Close' });
     await expectInViewport(closeX, viewport);
     await expectInViewport(footerClose, viewport);
 
-    const closedDocument = await page.evaluate(() => ({
+    const beforeEndDocument = await page.evaluate(() => ({
       height: document.documentElement.scrollHeight,
       viewport: window.innerHeight,
       scrollY: window.scrollY,
     }));
-    expect(closedDocument.height).toBeLessThanOrEqual(closedDocument.viewport);
-    expect(closedDocument.scrollY).toBe(0);
+    expect(beforeEndDocument.height).toBeLessThanOrEqual(beforeEndDocument.viewport);
+    expect(beforeEndDocument.scrollY).toBe(0);
 
     await page.screenshot({ path: testInfo.outputPath(`attendance-modal-${viewport.width}x${viewport.height}.png`), fullPage: true });
-    await closeX.click();
-    await expect(page.getByTestId('close-count')).toHaveText('1');
-    await footerClose.click();
-    await expect(page.getByTestId('close-count')).toHaveText('2');
+    await page.getByRole('button', { name: 'End session' }).click();
+    await page.getByRole('button', { name: 'Confirm end' }).click();
+    await expect(page.getByTestId('ended-session-report')).toBeVisible();
+    await expect(page.getByTestId('manual-attendance-dialog')).toHaveCount(0);
+  });
+
+  test(`closed session keeps roster readable and disables manual marking at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.route('**/api/attendance/sessions/synthetic-layout-session/eligible-cadets', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, cadets: syntheticCadets }),
+      });
+    });
+    await page.goto('/tests/fixtures/attendance-modal-layout.html?closed');
+    await expect(page.getByTestId('closed-session-message')).toContainText('Session closed');
+    await expect(page.getByRole('button', { name: 'End session' })).toHaveCount(0);
+    const markButtons = page.getByRole('button', { name: 'MARK PRESENT' });
+    await expect(markButtons).toHaveCount(19);
+    for (const button of await markButtons.all()) await expect(button).toBeDisabled();
+    await expect(page.getByText('Synthetic Cadet 24')).toBeVisible();
   });
 }
+
+test('closed session actions preserve roster and report while offering a new attendance action', async ({ page }) => {
+  await page.goto('/tests/fixtures/attendance-modal-layout.html?closed-actions');
+  await expect(page.getByTestId('closed-session-start-notice')).toContainText('Session ended. Start a new attendance to scan again');
+  await expect(page.getByRole('button', { name: 'ATTENDANCE STATION' })).toHaveCount(0);
+  const start = page.getByRole('button', { name: 'START ATTENDANCE' });
+  const roster = page.getByRole('button', { name: 'VIEW SESSION ROSTER' });
+  const report = page.getByRole('button', { name: 'VIEW REPORT' });
+  await expect(start).toBeVisible();
+  await expect(roster).toBeVisible();
+  await expect(report).toBeVisible();
+  await start.click();
+  await roster.click();
+  await report.click();
+  await expect(page.getByTestId('start-count')).toHaveText('1');
+  await expect(page.getByTestId('roster-count')).toHaveText('1');
+  await expect(page.getByTestId('report-count')).toHaveText('1');
+});

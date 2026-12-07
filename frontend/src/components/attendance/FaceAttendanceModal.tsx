@@ -19,6 +19,7 @@ interface FaceAttendanceModalProps {
   onClose: () => void;
   onOpenScanner: () => void;
   onSessionUpdated: () => void;
+  onSessionEnded: (sessionId: string) => void;
 }
 
 interface ManualRosterCadet {
@@ -41,6 +42,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   onClose,
   onOpenScanner,
   onSessionUpdated,
+  onSessionEnded,
 }) => {
   const [cadets, setCadets] = useState<ManualRosterCadet[]>([]);
   const [loadingRoster, setLoadingRoster] = useState(true);
@@ -51,7 +53,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   const [presentCount, setPresentCount] = useState(session.presentCount || 0);
   const [endConfirmationOpen, setEndConfirmationOpen] = useState(false);
   const [endingSession, setEndingSession] = useState(false);
-  const [sessionClosed, setSessionClosed] = useState(session.status === 'CLOSED');
+  const [sessionClosed, setSessionClosed] = useState(['CLOSED', 'ENDED'].includes(String(session.status).toUpperCase()));
   const [closedSummary, setClosedSummary] = useState<{ expected: number; present: number; absent: number; excused: number } | null>(null);
   const localDevelopmentUi = import.meta.env.DEV && isLoopbackHost(typeof window !== 'undefined' ? window.location.hostname : '');
   const localVolunteerMode = isLocalVolunteerUiEnabled({
@@ -185,7 +187,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
         setSessionClosed(true);
         setEndConfirmationOpen(false);
         setFeedback(`Attendance session ended. Present: ${finalSummary.present}, Excused: ${finalSummary.excused}, Absent: ${finalSummary.absent}.`);
-        onSessionUpdated();
+        onSessionEnded(session.id);
       } else {
         setFeedback(data?.message || 'The attendance session could not be ended.');
       }
@@ -259,6 +261,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
 
         {loadingRoster && <p role="status"><Clock size={15} /> Loading authorized roster…</p>}
         {rosterError && <p role="alert" style={{ color: 'var(--color-error)' }}>{rosterError}</p>}
+        {sessionClosed && <p role="status" data-testid="closed-session-message" style={{ margin: '0 0 0.75rem', padding: '0.65rem 0.8rem', borderRadius: 6, background: 'rgba(245, 158, 11, 0.12)', color: 'var(--color-warning, #b45309)', fontWeight: 700 }}>Session closed. Attendance can no longer be changed.</p>}
         {!loadingRoster && !rosterError && (
           <div style={{ display: 'grid', gap: '0.45rem' }}>
             {filteredCadets.map((cadet) => {
