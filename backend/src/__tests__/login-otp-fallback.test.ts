@@ -38,6 +38,9 @@ const fakePrisma: any = {
         if (data.verifiedAt) challenge.verifiedAt = data.verifiedAt;
         if (data.proofExpiresAt) challenge.proofExpiresAt = data.proofExpiresAt;
         if (data.attemptCount?.increment) challenge.attemptCount += data.attemptCount.increment;
+        if (data.sendCount?.increment) challenge.sendCount += data.sendCount.increment;
+        if (data.expiresAt) challenge.expiresAt = data.expiresAt;
+        if (data.lastSentAt) challenge.lastSentAt = data.lastSentAt;
         count += 1;
       }
       return { count };
@@ -178,10 +181,31 @@ const run = async () => {
   assert.strictEqual(emailSuccessRes.statusCode, 200);
   assert.strictEqual(emailSuccessRes.body.success, true);
   assert.strictEqual(challenges.get(emailSuccessRes.body.challengeId).destination, 'cadet@example.test');
+  const registrationChallenge = challenges.get(emailSuccessRes.body.challengeId);
+  const initialOtpHash = registrationChallenge.otpHash;
+  registrationChallenge.lastSentAt = new Date(Date.now() - 31_000);
+  deliveryCalls.length = 0;
+  const resendRes: any = response();
+  await resendAuthOtp({ ip: 'registration-email-resend', body: { challengeId: registrationChallenge.id, name: 'Synthetic Cadet' } } as any, resendRes);
+  assert.strictEqual(resendRes.statusCode, 200);
+  assert.strictEqual(resendRes.body.success, true);
+  assert.deepStrictEqual(deliveryCalls, ['email']);
+  assert.strictEqual(registrationChallenge.sendCount, 2);
+  assert.notStrictEqual(registrationChallenge.otpHash, initialOtpHash, 'Resend rotates the stored OTP hash.');
+  const earlyResend: any = response();
+  await resendAuthOtp({ ip: 'registration-email-resend-too-soon', body: { challengeId: registrationChallenge.id, name: 'Synthetic Cadet' } } as any, earlyResend);
+  assert.strictEqual(earlyResend.statusCode, 429, 'The existing resend wait remains enforced.');
   const emailVerifyRes: any = response();
   await verifyRegistrationOtp({ ip: 'registration-email-verify', body: { channel: 'email', challengeId: emailSuccessRes.body.challengeId, otp: deliveredEmailOtp } } as any, emailVerifyRes);
   assert.strictEqual(emailVerifyRes.statusCode, 200);
   assert.strictEqual(emailVerifyRes.body.verified, true);
+  const expiredOtpRequest: any = response();
+  await requestRegistrationOtp({ ip: 'registration-email-expired-request', body: { channel: 'email', destination: 'expired-cadet@example.test', name: 'Synthetic Cadet' } } as any, expiredOtpRequest);
+  const expiredChallenge = challenges.get(expiredOtpRequest.body.challengeId);
+  expiredChallenge.expiresAt = new Date(Date.now() - 1_000);
+  const expiredVerifyRes: any = response();
+  await verifyRegistrationOtp({ ip: 'registration-email-expired', body: { channel: 'email', challengeId: expiredChallenge.id, otp: deliveredEmailOtp } } as any, expiredVerifyRes);
+  assert.strictEqual(expiredVerifyRes.statusCode, 400, 'An expired registration challenge cannot be verified.');
 
   deliveryCalls.length = 0;
   challenges.clear();
