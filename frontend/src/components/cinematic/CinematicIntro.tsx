@@ -70,26 +70,17 @@ export const CinematicIntro: React.FC<CinematicIntroProps> = ({ onIntroComplete 
 
   return (
     <div className={`cinematic-container ${isCurtainOpen ? 'completed' : ''}`} aria-hidden="true">
-      {/* Intro Stage with Logos and Loading Progress */}
+      <img
+        className="cinematic-background-image"
+        src="/assets/ncc-campus-splash.png"
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        fetchPriority="high"
+      />
+
+      {/* Keep the live loading progress over the image's dark lower area. */}
       <div className={`intro-stage ${isIntroFading ? 'fade-out' : ''}`}>
-        <div className="intro-logos-wrapper">
-          <img
-            src="/assets/logos/ncc_logo.png"
-            alt="National Cadet Corps Official Crest"
-            className="intro-logo-item"
-          />
-          <img
-            src="/assets/logos/ait_logo.gif"
-            alt="Army Institute of Technology Pune Crest"
-            className="intro-logo-item"
-          />
-        </div>
-
-        <div className="intro-title-group">
-          <h1>NCC DIGITAL COMMAND</h1>
-          <h2>Army Institute of Technology, Pune</h2>
-        </div>
-
         <div className="intro-progress-container">
           <div className="progress-track">
             <div className="progress-fill" style={{ width: `${progress}%` }} />

@@ -10,9 +10,6 @@
   overflow: hidden;
   pointer-events: all;
   background-color: var(--color-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
   transition: opacity 0.8s ease, visibility 0.8s ease;
 }
 
@@ -22,19 +19,36 @@
   pointer-events: none;
 }
 
-/* Intro Stage (Logo + Progress) */
+.cinematic-background-image {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  background: var(--color-primary);
+  pointer-events: none;
+  user-select: none;
+}
+
+/* The supplied background already contains the crests and institutional title. */
 .intro-stage {
   position: absolute;
+  left: 50%;
+  bottom: clamp(1rem, 4vh, 2.4rem);
   z-index: 100001;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 2rem;
+  padding: 0 1rem;
+  transform: translateX(-50%);
   transition: opacity 0.6s ease;
-  max-width: 600px;
-  width: 90%;
+  max-width: 640px;
+  width: min(100% - 2rem, 640px);
 }
 
 .intro-stage.fade-out {
@@ -42,45 +56,10 @@
   pointer-events: none;
 }
 
-.intro-logos-wrapper {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2rem;
-  margin-bottom: 2rem;
-}
-
-.intro-logo-item {
-  width: 90px;
-  height: 90px;
-  object-fit: contain;
-  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.4));
-}
-
-.intro-title-group h1 {
-  font-family: var(--font-display);
-  color: var(--color-background);
-  font-size: 1.5rem;
-  letter-spacing: 0.12em;
-  margin-bottom: 0.5rem;
-  text-transform: uppercase;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
-}
-
-.intro-title-group h2 {
-  font-size: 0.95rem;
-  color: var(--color-disabled);
-  letter-spacing: 0.18em;
-  font-weight: 600;
-  text-transform: uppercase;
-  margin-bottom: 2rem;
-}
-
 /* Progress Counter */
 .intro-progress-container {
   width: 100%;
-  max-width: 320px;
-  margin-top: 1rem;
+  max-width: 560px;
 }
 
 .progress-track {
@@ -129,15 +108,15 @@
 .curtain-panel {
   width: 50%;
   height: 100%;
-  background-color: var(--color-primary);
-  /* Natural woven cloth texture using repetitive CSS gradient folds */
+  background-color: rgba(7, 26, 51, 0.05);
+  /* Translucent folds keep the campus scene visible during the existing reveal. */
   background-image: repeating-linear-gradient(
     90deg,
-    var(--color-primary) 0px,
-    var(--color-primary) 30px,
-    var(--color-secondary) 60px,
-    var(--color-primary) 90px,
-    var(--color-primary) 120px
+    rgba(7, 26, 51, 0.06) 0px,
+    rgba(7, 26, 51, 0.02) 30px,
+    rgba(22, 44, 72, 0.08) 60px,
+    rgba(7, 26, 51, 0.04) 90px,
+    rgba(7, 26, 51, 0.06) 120px
   );
   position: relative;
   will-change: transform;
@@ -148,16 +127,14 @@
 .curtain-left {
   left: 0;
   transform: translateX(0);
-  box-shadow: inset -15px 0 25px rgba(0, 0, 0, 0.8), 10px 0 30px rgba(0, 0, 0, 0.6);
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
 }
 
 /* Right Curtain */
 .curtain-right {
   right: 0;
   transform: translateX(0);
-  box-shadow: inset 15px 0 25px rgba(0, 0, 0, 0.8), -10px 0 30px rgba(0, 0, 0, 0.6);
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
 }
 
 /* Reveal State: curtains sweep apart to the left and right */
@@ -171,14 +148,35 @@
 
 /* Curtain Golden / Silver Institutional Trim at bottom */
 .curtain-panel::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 12px;
-  background: linear-gradient(90deg, var(--color-border-dark), var(--color-accent), var(--color-border-dark));
-  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  content: none;
+}
+
+/* Portrait layouts keep the full, branded image uncropped and place progress
+   inside its dark lower band. The image scales to viewport width in portrait. */
+@media (max-width: 600px) and (orientation: portrait) {
+  .intro-stage {
+    bottom: calc((100dvh - min(100dvh, 60.42vw)) / 2 + env(safe-area-inset-bottom) + 0.2rem);
+    width: min(88vw, 560px);
+    padding: 0 0.35rem;
+  }
+
+  .intro-progress-container {
+    max-width: none;
+  }
+
+  .progress-track {
+    height: 3px;
+  }
+
+  .progress-indicator {
+    margin-top: 0.3rem;
+    font-size: clamp(0.55rem, 2.7vw, 0.72rem);
+    letter-spacing: 0.035em;
+  }
+
+  .progress-percentage {
+    font-size: clamp(0.68rem, 3vw, 0.82rem);
+  }
 }
 
 /* Reduced Motion Mode Override */
