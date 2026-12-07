@@ -141,31 +141,36 @@ nohup bash -c '
 ' kiosk-frontend "$FRONTEND_ENV_FILE" "$FRONTEND_ROOT" 2>&1 | nohup python3 "$LOG_MASKER" >> "$FRONTEND_LOG" 2>&1 < /dev/null &
 printf '%s\n' "$!" > "$KIOSK_LOG_DIR/frontend.pid"
 
-service_http() { curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$1" 2>/dev/null || true; }
+service_http() { local timeout=3; [[ $# -lt 2 ]] || timeout="$2"; curl -sS -o /dev/null -w '%{http_code}' --max-time "$timeout" "$1" 2>/dev/null || true; }
 face_health() {
-  curl -fsS --max-time 12 http://127.0.0.1:8765/health 2>/dev/null | python3 -c '
+  response="$(curl -sS --max-time 8 -w $'\n%{http_code}' http://127.0.0.1:8765/health 2>/dev/null || true)"
+  face_code="${response##*$'\n'}"
+  face_body="${response%$'\n'*}"
+  if [[ "$face_code" == 200 ]]; then face_ok=true; fi
+  FACE_HEALTH_DETAIL="$(printf '%s' "$face_body" | python3 -c '
 import json,sys
 try:
     h=json.load(sys.stdin)
-    print("ready" if h.get("model_ready") is True and h.get("active_liveness_mode") == "off" else "not-ready")
+    mode=h.get("active_liveness_mode")
+    mode=mode if mode in ("off","blink","random") else "missing-or-invalid"
+    model=h.get("model_ready") is True
+    print("model_ready=%s;active_liveness_mode=%s" % (str(model).lower(), mode))
 except Exception:
-    print("unavailable")
-' 2>/dev/null || echo unavailable
+    print("health JSON unavailable")
+' 2>/dev/null || echo 'health JSON unavailable')"
+  [[ "$face_code" == 200 && "$FACE_HEALTH_DETAIL" == 'model_ready=true;active_liveness_mode=off' ]] && face_ready=true
 }
-pg_ok=false; mail_ok=false; face_ok=false; face_ready=false; backend_ok=false; ready_ok=false; frontend_ok=false
-for attempt in {1..40}; do
+pg_ok=false; mail_ok=false; face_ok=false; face_ready=false; FACE_HEALTH_DETAIL='health not checked'; backend_ok=false; ready_ok=false; frontend_ok=false
+health_deadline=$((SECONDS + 120))
+while (( SECONDS < health_deadline )); do
   [[ "$pg_ok" == true ]] || { docker exec "$POSTGRES_ID" pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1 && pg_ok=true; }
-  [[ "$mail_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:8025/)" == 200 ]] && mail_ok=true; }
-  [[ "$face_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:8765/health)" == 200 ]] && face_ok=true; }
-  if [[ "$face_ready" != true ]]; then
-    face_state="$(face_health)"
-    [[ "$face_state" != ready ]] || face_ready=true
-  fi
-  [[ "$backend_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:5050/api/health)" == 200 ]] && backend_ok=true; }
-  [[ "$ready_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:5050/api/health/ready)" == 200 ]] && ready_ok=true; }
-  [[ "$frontend_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:3000/login)" == 200 ]] && frontend_ok=true; }
+  [[ "$mail_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:8025/ 2)" == 200 ]] && mail_ok=true; }
+  [[ "$face_ready" == true ]] || face_health
+  [[ "$backend_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:5050/api/health 2)" == 200 ]] && backend_ok=true; }
+  [[ "$ready_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:5050/api/health/ready 2)" == 200 ]] && ready_ok=true; }
+  [[ "$frontend_ok" == true ]] || { [[ "$(service_http http://127.0.0.1:3000/login 2)" == 200 ]] && frontend_ok=true; }
   if [[ "$pg_ok$mail_ok$face_ok$face_ready$backend_ok$ready_ok$frontend_ok" == truetruetruetruetruetruetrue ]]; then break; fi
-  sleep 3
+  sleep 2
 done
 
 failed=0
@@ -182,7 +187,14 @@ if [[ "$mail_ok" != true ]]; then capture_container_log "$MAILPIT_ID" "$KIOSK_LO
 report_service "PostgreSQL 17 (existing loopback container)" "$pg_ok" "$KIOSK_LOG_DIR/postgres.log" "pg_isready + database identity"
 report_service "Mailpit (existing loopback container)" "$mail_ok" "$KIOSK_LOG_DIR/mailpit.log" "HTTP 200"
 report_service "Face service (/health; ACTIVE_LIVENESS=off)" "$face_ok" "$FACE_LOG" "HTTP 200"
-report_service "Face-service models + ACTIVE_LIVENESS=off" "$face_ready" "$FACE_LOG" "model_ready=true and active_liveness_mode=off"
+if [[ "$face_ready" == true ]]; then
+  echo "🟢 Face-service models + ACTIVE_LIVENESS=off: $FACE_HEALTH_DETAIL passed"
+else
+  echo "🔴 Face-service models + ACTIVE_LIVENESS=off: $FACE_HEALTH_DETAIL (requires model_ready=true and active_liveness_mode=off)" >&2
+  echo "Last 20 masked log lines for face-service:" >&2
+  show_masked_tail "$FACE_LOG" >&2
+  failed=1
+fi
 report_service "Backend (/api/health)" "$backend_ok" "$BACKEND_LOG" "HTTP 200"
 report_service "Backend readiness (/api/health/ready; DB SELECT 1)" "$ready_ok" "$BACKEND_LOG" "HTTP 200 + database readiness"
 report_service "Frontend (/login)" "$frontend_ok" "$FRONTEND_LOG" "HTTP 200"
