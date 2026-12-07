@@ -17,5 +17,6 @@ test('registration keeps email proof and routes the requested platoon without de
   assert.match(component, /verifyRegistrationOtp\(activeOtp\.channel, activeOtp\.id, otp\)/);
   assert.match(component, /if \(!verifiedEmail \|\| !emailProofId\)/);
   assert.match(component, /name="requestedPlatoonName"/);
-  assert.match(component, /const payload = \{ \.\.\.formData, emailChallengeId: emailProofId \}/);
+  assert.match(component, /platoon: formData\.requestedPlatoonName/);
+  assert.match(component, /emailChallengeId: emailProofId/);
 });

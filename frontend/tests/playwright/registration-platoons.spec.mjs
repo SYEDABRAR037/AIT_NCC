@@ -89,6 +89,7 @@ test('mocked registration preserves OTP proof and omits removed optional fields 
   expect(submittedPayload).toMatchObject({
     fullName: 'Synthetic Test Applicant',
     requestedPlatoonName: 'Senior Division',
+    platoon: 'Senior Division',
     emailChallengeId: 'mock-registration-challenge',
   });
   expect(submittedPayload).not.toHaveProperty('profilePhotoUrl');
