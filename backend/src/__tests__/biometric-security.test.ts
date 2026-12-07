@@ -185,16 +185,31 @@ async function runTestSuite() {
     for (const enabled of ['true', 'false']) {
       process.env.ENABLE_BIOMETRIC_ATTENDANCE = enabled;
       process.env.BIOMETRIC_PROVIDER = 'mock';
-      const request = {
+      const requestFor = (role: string) => ({
         params: { sessionId: 'synthetic-session' },
-        user: { id: 'synthetic-staff', role: 'ADMIN_ANO', fullName: 'Synthetic Staff' },
+        user: { id: 'synthetic-staff', role, fullName: 'Synthetic Staff' },
         body: { descriptor: new Array(128).fill(0.01), qualityScore: 1, biometricConsent: true, livenessVerified: true, challengeToken: 'fixture-token' },
-      };
-      for (const handler of [issueVerificationChallenge, verifyFaceAttendance, enrollBiometricTemplate, getBiometricEnrollmentRoster, getEligibleBiometrics]) {
+      });
+      const authorizedUnavailableHandlers = [
+        [issueVerificationChallenge, 'PLATOON_SENIOR'],
+        [verifyFaceAttendance, 'PLATOON_SENIOR'],
+        [enrollBiometricTemplate, 'ADMIN_ANO'],
+        [getBiometricEnrollmentRoster, 'ADMIN_ANO'],
+        [getEligibleBiometrics, 'PLATOON_SENIOR'],
+      ] as const;
+      for (const [handler, role] of authorizedUnavailableHandlers) {
         const response = createMockRes();
-        await handler(request as any, response as any);
+        await handler(requestFor(role) as any, response as any);
         assert.strictEqual(response.statusCode, 503);
         assert.strictEqual(response.body.code, 'BIOMETRIC_PROVIDER_NOT_CLEARED');
+      }
+
+      for (const role of ['CADET', 'DRILL_INSTRUCTOR', 'ADMIN_ANO']) {
+        for (const handler of [issueVerificationChallenge, verifyFaceAttendance, getEligibleBiometrics]) {
+          const response = createMockRes();
+          await handler(requestFor(role) as any, response as any);
+          assert.strictEqual(response.statusCode, 403, `${role} must be rejected by scanner controller role checks`);
+        }
       }
     }
     assert.strictEqual(unexpectedDatabaseReads, 0, 'legacy biometric controllers stop before database reads');

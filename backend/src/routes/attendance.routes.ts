@@ -40,6 +40,7 @@ import { denyUnclearedBiometricProvider } from '../middleware/biometricProviderC
 
 const router = Router();
 const biometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 5, fileSize: 2 * 1024 * 1024 } }).array('frames', 5);
+const scannerOperatorRoles = ['PLATOON_SENIOR', 'SENIOR'] as const;
 
 router.use(authenticateToken);
 
@@ -86,31 +87,31 @@ router.get(
 
 router.post(
   '/sessions/:sessionId/start',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   startAttendanceScanner
 );
 
 router.post(
   '/sessions/:sessionId/heartbeat',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   heartbeatAttendanceScanner
 );
 
 router.post(
   '/sessions/:sessionId/pause',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   pauseAttendanceScanner
 );
 
 router.post(
   '/sessions/:sessionId/resume',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   resumeAttendanceScanner
 );
 
 router.post(
   '/sessions/:sessionId/verify',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   denyUnclearedBiometricProvider,
   verifyFaceAttendance
 );
@@ -119,7 +120,7 @@ router.post(
 // fail-closed on test, staging and production runtimes.
 router.post(
   '/sessions/:sessionId/scan',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  requireRole([...scannerOperatorRoles]),
   denyUnclearedBiometricProvider,
   biometricFrames,
   scanVolunteerFaceAttendance
@@ -158,7 +159,7 @@ router.get(
 // Issue single-use verification challenge token (required before face verification)
 router.get(
   '/sessions/:sessionId/verification-challenge',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   denyUnclearedBiometricProvider,
   issueVerificationChallenge
 );
@@ -166,7 +167,7 @@ router.get(
 // Live Face Verification (Platoon Senior, Senior, Admin/ANO, and Drill Instructor)
 router.post(
   '/sessions/:sessionId/verify-face',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   denyUnclearedBiometricProvider,
   verifyFaceAttendance
 );
@@ -174,7 +175,7 @@ router.post(
 // Pre-load Eligible Biometrics for fast local verification (Platoon Senior, Senior, Admin/ANO, Drill Instructor)
 router.get(
   '/sessions/:sessionId/eligible-biometrics',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   denyUnclearedBiometricProvider,
   getEligibleBiometrics
 );

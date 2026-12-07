@@ -294,6 +294,9 @@ async function runTests(): Promise<void> {
     const users: Record<string, any> = {
       'senior-1': { id: 'senior-1', fullName: 'Senior 1', role: 'PLATOON_SENIOR', status: 'ACTIVE', platoonName: 'Senior Division' },
       'senior-2': { id: 'senior-2', fullName: 'Senior 2', role: 'PLATOON_SENIOR', status: 'ACTIVE', platoonName: 'Senior Division' },
+      'senior-unit-1': { id: 'senior-unit-1', fullName: 'Senior Unit 1', role: 'SENIOR', status: 'ACTIVE', platoonName: 'Senior Division' },
+      'ano-1': { id: 'ano-1', fullName: 'ANO One', role: 'ADMIN_ANO', status: 'ACTIVE', platoonName: null },
+      'di-1': { id: 'di-1', fullName: 'Drill Instructor One', role: 'DRILL_INSTRUCTOR', status: 'ACTIVE', platoonName: null },
       'cadet-1': { id: 'cadet-1', fullName: 'Cadet 1', role: 'CADET', status: 'ACTIVE', platoonName: 'Senior Division', regimentalNumber: 'MH25SD101', collegeRollNumber: 'R101', wingCategory: 'HIS_SWS' },
       'cadet-2': { id: 'cadet-2', fullName: 'Cadet 2', role: 'CADET', status: 'ACTIVE', platoonName: 'Senior Wing', regimentalNumber: 'MH25SW102', collegeRollNumber: 'R102', wingCategory: 'HER_SWS' },
     };
@@ -366,7 +369,7 @@ async function runTests(): Promise<void> {
     (prisma.user.findMany as any) = async () => [users['cadet-1']];
     (prisma.platoonSeniorAssignment.findMany as any) = async () => [{ platoon: { name: 'Senior Division' } }];
     (prisma.drillInstructorAssignment.findMany as any) = async () => [];
-    (prisma.seniorAssignment.findMany as any) = async () => [];
+    (prisma.seniorAssignment.findMany as any) = async ({ where }: any) => where?.seniorId === 'senior-unit-1' ? [{ cadetId: 'cadet-1' }] : [];
     (prisma.leave.findFirst as any) = async () => null;
     (prisma.leave.findMany as any) = async () => [];
     (prisma.trainingSession.findFirst as any) = async ({ where }: any) => (where.id === sessionRow.id ? { ...sessionRow } : null);
@@ -519,12 +522,81 @@ async function runTests(): Promise<void> {
       assert.equal(withdrawRes.status, 200);
       assert.equal(((await withdrawRes.json()) as any).enrollmentStatus, 'REVOKED');
 
-      // 4d. Unauthorized scanner access & single-operator lock + pause/resume
+      // 4d. Scanner start is restricted to the two current attendance operators.
       const cadetStartRes = await fetch(`${base}/api/attendance/sessions/sess-http-1/start`, {
         method: 'POST',
         headers: { authorization: `Bearer ${tokenFor('cadet-1', 'CADET')}`, 'content-type': 'application/json' },
       });
       assert.equal(cadetStartRes.status, 403);
+
+      for (const denied of [
+        ['ano-1', 'ADMIN_ANO'],
+        ['di-1', 'DRILL_INSTRUCTOR'],
+      ]) {
+        const deniedStart = await fetch(`${base}/api/attendance/sessions/sess-http-1/start`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tokenFor(denied[0], denied[1])}`, 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(deniedStart.status, 403, `${denied[1]} cannot start the scanner`);
+      }
+
+      const hostedEnv = Object.fromEntries(['NODE_ENV', 'BIOMETRICS_ENABLED', 'BIOMETRIC_LOCAL_VOLUNTEER_MODE', 'RENDER', 'RENDER_SERVICE_ID', 'VERCEL', 'VERCEL_ENV', 'NETLIFY', 'CONTEXT'].map((key) => [key, process.env[key]]));
+      try {
+        process.env.NODE_ENV = 'development';
+        process.env.BIOMETRICS_ENABLED = 'true';
+        process.env.BIOMETRIC_LOCAL_VOLUNTEER_MODE = 'true';
+        for (const key of ['RENDER', 'RENDER_SERVICE_ID', 'VERCEL', 'VERCEL_ENV', 'NETLIFY', 'CONTEXT']) delete process.env[key];
+
+        // The empty frame payload is intentionally invalid: HTTP 400 proves the
+        // local path passed both route RBAC and the development clearance gate.
+        for (const operator of [
+          ['senior-unit-1', 'SENIOR'],
+          ['senior-1', 'PLATOON_SENIOR'],
+        ]) {
+          const localScan = await fetch(`${base}/api/attendance/sessions/sess-http-1/scan`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${tokenFor(operator[0], operator[1])}` },
+          });
+          assert.equal(localScan.status, 400, `${operator[1]} passes RBAC and local clearance before frame validation`);
+        }
+
+        for (const denied of [
+          ['cadet-1', 'CADET'],
+          ['di-1', 'DRILL_INSTRUCTOR'],
+          ['ano-1', 'ADMIN_ANO'],
+        ]) {
+          const deniedScan = await fetch(`${base}/api/attendance/sessions/sess-http-1/scan`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${tokenFor(denied[0], denied[1])}` },
+          });
+          assert.equal(deniedScan.status, 403, `${denied[1]} is rejected before local face processing`);
+        }
+
+        process.env.NODE_ENV = 'production';
+        const hostedScan = await fetch(`${base}/api/attendance/sessions/sess-http-1/scan`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tokenFor('senior-1', 'PLATOON_SENIOR')}` },
+        });
+        assert.equal(hostedScan.status, 503, 'hosted biometric scanning remains denied even for an authorized operator');
+        assert.equal(((await hostedScan.json()) as any).code, 'BIOMETRIC_PROVIDER_NOT_CLEARED');
+      } finally {
+        for (const [key, value] of Object.entries(hostedEnv)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+
+      // Both authorized roles can acquire scanner access on the local/dev path.
+      const seniorStart = await fetch(`${base}/api/attendance/sessions/sess-http-1/start`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${tokenFor('senior-unit-1', 'SENIOR')}`, 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(seniorStart.status, 200);
+      sessionRow.activeOperatorId = null;
+      sessionRow.operatorLeaseToken = null;
+      sessionRow.operatorLockExpiresAt = null;
 
       const start1 = await fetch(`${base}/api/attendance/sessions/sess-http-1/start`, {
         method: 'POST',
@@ -579,7 +651,7 @@ async function runTests(): Promise<void> {
       assert.equal(reportBody.hisSws.present, 1);
       assert.equal(reportBody.correctionLogs.length, 1);
 
-      console.log('[PASS] MOCK Test 4: HTTP RBAC, consent lifecycle, hard-deny 503, operator lock, pause/resume, corrections & report');
+      console.log('[PASS] MOCK Test 4: HTTP scanner RBAC (SENIOR/PLATOON_SENIOR only), local scan clearance, hosted hard-deny, consent lifecycle, operator lock, pause/resume, corrections & report');
     } finally {
       server.close();
       (prisma.authSession.findFirst as any) = originals.authFindFirst;

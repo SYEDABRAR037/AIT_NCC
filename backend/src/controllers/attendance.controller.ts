@@ -1254,7 +1254,7 @@ export const bulkImportAttendance = async (req: AuthRequest, res: Response): Pro
 // Required before every face verification request — prevents replay, forgery, and cross-session attacks.
 export const issueVerificationChallenge = async (req: AuthRequest, res: Response): Promise<void> => {
   if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
-  if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
+  if (!['PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
     res.status(403).json({ success: false, message: 'Unauthorized: Insufficient role clearance for biometric verification.' });
     return;
   }
@@ -1264,7 +1264,7 @@ export const issueVerificationChallenge = async (req: AuthRequest, res: Response
 // 8. Live Face Verification & Instant Cadet Identification
 export const verifyFaceAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
   if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
-  if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
+  if (!['PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
     res.status(403).json({ success: false, message: 'Unauthorized: Insufficient role clearance for biometric verification.' });
     return;
   }
@@ -1835,7 +1835,7 @@ export const getSessionEligibleCadets = async (req: AuthRequest, res: Response):
 
 export const getEligibleBiometrics = async (req: AuthRequest, res: Response): Promise<void> => {
   if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
-  if (!['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'].includes(req.user.role)) {
+  if (!['PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
     res.status(403).json({ success: false, message: 'Unauthorized biometric access.' });
     return;
   }
