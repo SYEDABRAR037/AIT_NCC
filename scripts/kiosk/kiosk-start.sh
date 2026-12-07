@@ -115,30 +115,30 @@ FACE_LOG="$KIOSK_LOG_DIR/face-service.log"
 FRONTEND_LOG="$KIOSK_LOG_DIR/frontend.log"
 : > "$BACKEND_LOG"; : > "$FACE_LOG"; : > "$FRONTEND_LOG"
 
-(
-  cd "$FACE_ROOT"
-  set -a; source "$LOCAL_ENV_FILE"; set +a
+nohup bash -c '
+  set -a; source "$1"; set +a
+  cd "$2"
   export BIOMETRICS_ENABLED=true FACE_SERVICE_MODE=local-volunteer FACE_MODEL_ARTIFACTS_CLEARED=true
-  export FACE_MODELS_DIR="$FACE_ROOT/models" ACTIVE_LIVENESS=off
-  exec "$FACE_ROOT/.venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 8765
-) > >(python3 "$LOG_MASKER" >> "$FACE_LOG") 2>&1 &
+  export FACE_MODELS_DIR="$2/models" ACTIVE_LIVENESS=off
+  exec "$2/.venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 8765
+' kiosk-face "$LOCAL_ENV_FILE" "$FACE_ROOT" 2>&1 | nohup python3 "$LOG_MASKER" >> "$FACE_LOG" 2>&1 < /dev/null &
 printf '%s\n' "$!" > "$KIOSK_LOG_DIR/face-service.pid"
 
-(
-  cd "$BACKEND_ROOT"
-  set -a; source "$LOCAL_ENV_FILE"; set +a
+nohup bash -c '
+  set -a; source "$1"; set +a
+  cd "$2"
   export NODE_ENV=development PORT=5050 NCC_LOCAL_BIND_LOOPBACK=true PRISMA_DONT_LOAD_DOTENV=1
   export FACE_SERVICE_URL=http://127.0.0.1:8765
   exec npm run dev
-) > >(python3 "$LOG_MASKER" >> "$BACKEND_LOG") 2>&1 &
+' kiosk-backend "$LOCAL_ENV_FILE" "$BACKEND_ROOT" 2>&1 | nohup python3 "$LOG_MASKER" >> "$BACKEND_LOG" 2>&1 < /dev/null &
 printf '%s\n' "$!" > "$KIOSK_LOG_DIR/backend.pid"
 
-(
-  cd "$FRONTEND_ROOT"
-  set -a; source "$FRONTEND_ENV_FILE"; set +a
+nohup bash -c '
+  set -a; source "$1"; set +a
+  cd "$2"
   export VITE_API_BASE_URL=http://127.0.0.1:5050 VITE_PUBLIC_PREVIEW_MODE=false
   exec npm run dev -- --host 127.0.0.1 --port 3000 --strictPort
-) > >(python3 "$LOG_MASKER" >> "$FRONTEND_LOG") 2>&1 &
+' kiosk-frontend "$FRONTEND_ENV_FILE" "$FRONTEND_ROOT" 2>&1 | nohup python3 "$LOG_MASKER" >> "$FRONTEND_LOG" 2>&1 < /dev/null &
 printf '%s\n' "$!" > "$KIOSK_LOG_DIR/frontend.pid"
 
 service_http() { curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$1" 2>/dev/null || true; }
