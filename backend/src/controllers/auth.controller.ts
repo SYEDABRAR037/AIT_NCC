@@ -5,7 +5,8 @@ import jwt from 'jsonwebtoken';
 import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { OtpPurpose } from '@prisma/client';
-import { startLoginOtp } from './otpAuth.controller';
+import { issueAuthenticatedLoginSession, startLoginOtp } from './otpAuth.controller';
+import { isSyntheticPasswordOnlyLoginAllowed } from '../services/syntheticTestAuthPolicy';
 import { normalizePhoneNumber } from '../services/attendanceNotification.service';
 import { ProcessLocalRateLimitStore } from '../services/rateLimitStore';
 import { validatePassword } from '../services/passwordPolicy';
@@ -247,6 +248,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         role: true,
         status: true,
         profilePhotoUrl: true,
+        enrollmentDetails: true,
         passwordHash: true,
         emailVerified: true,
         mobileVerified: true,
@@ -341,6 +343,13 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     // Fail closed for missing or unknown account roles/statuses.
     if (!isLoginAccountStatusEligible(user.role, user.status)) {
       res.status(403).json({ success: false, status: user.status, message: 'Your account is not eligible to sign in.' });
+      return;
+    }
+
+    if (isSyntheticPasswordOnlyLoginAllowed({ user, identifier: cleanIdentifier, env: process.env })) {
+      await issueAuthenticatedLoginSession(user, req.body?.rememberMe === true, res, {
+        auditAction: 'AUTH_SYNTHETIC_PASSWORD_ONLY_LOGIN_SUCCEEDED',
+      });
       return;
     }
 
