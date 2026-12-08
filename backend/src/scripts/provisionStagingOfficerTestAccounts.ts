@@ -118,20 +118,20 @@ function validGmailLocalPart(value: string): boolean {
 }
 
 export const PLATOON_SENIOR_LOGIN_USERNAME = 'platoon.senior.test';
+export const SENIOR_LOGIN_USERNAME = 'senior.test';
+export const SENIOR_TEST_EMAIL = 'senior.test@ncc.local.test';
 
 export function buildOfficerSpecs(config: Pick<OfficerProvisioningConfig, 'roles' | 'seniorEmail' | 'platoonSeniorEmail'>): OfficerSpec[] {
   if (config.roles !== OFFICER_TEST_ROLES.join(',')) fail('EXPLICIT_OFFICER_ROLE_SET_REQUIRED');
   const seniorEmail = config.seniorEmail.trim().toLowerCase();
   const platoonSeniorEmail = config.platoonSeniorEmail.trim().toLowerCase();
-  const seniorMatch = seniorEmail.match(/^([a-z0-9](?:[a-z0-9.]*[a-z0-9])?)@gmail\.com$/);
+  if (seniorEmail !== SENIOR_TEST_EMAIL) fail('SENIOR_TEST_EMAIL_MUST_USE_RESERVED_SYNTHETIC_IDENTITY');
   const isSyntheticPlatoonEmail = platoonSeniorEmail === 'platoon.senior.test@ncc.local.test';
   const platoonMatch = platoonSeniorEmail.match(/^([a-z0-9](?:[a-z0-9.]*[a-z0-9])?)\+ncc-test-platoon-senior@gmail\.com$/);
-  if (!seniorMatch || !validGmailLocalPart(seniorMatch[1])) fail('TEST_EMAIL_CONFIG_INVALID');
   if (!isSyntheticPlatoonEmail && (!platoonMatch || !validGmailLocalPart(platoonMatch[1]))) fail('TEST_EMAIL_CONFIG_INVALID');
   if (new Set([seniorEmail, platoonSeniorEmail]).size !== 2) fail('TEST_IDENTIFIERS_MUST_BE_UNIQUE');
-  if (platoonMatch && seniorMatch[1].replace(/\./g, '') === platoonMatch[1].replace(/\./g, '')) fail('TEST_GMAIL_INBOXES_MUST_BE_DISTINCT');
   return [
-    { role: 'SENIOR', fullName: 'TEST Phase 4.4 Officer Senior', email: seniorEmail, regimentalNumber: 'TEST-P44O-SEN-0001', collegeRollNumber: 'TEST-P44O-ROLL-SEN-0001', emailVerified: false },
+    { role: 'SENIOR', fullName: 'TEST Phase 4.4 Officer Senior', email: seniorEmail, regimentalNumber: SENIOR_LOGIN_USERNAME, collegeRollNumber: 'TEST-P44O-ROLL-SEN-0001', emailVerified: false },
     { role: 'PLATOON_SENIOR', fullName: 'TEST Phase 4.4 Officer Platoon Senior', email: platoonSeniorEmail, regimentalNumber: PLATOON_SENIOR_LOGIN_USERNAME, collegeRollNumber: 'TEST-P44O-ROLL-PS-0001', emailVerified: false },
   ];
 }
@@ -145,7 +145,7 @@ function formatOfficerCredentials(specs: OfficerSpec[], passwords: Map<'SENIOR' 
   for (const spec of specs) {
     const password = passwords.get(spec.role);
     if (!password) fail('CREDENTIAL_SET_INCOMPLETE');
-    const loginUsername = spec.role === 'PLATOON_SENIOR' ? spec.regimentalNumber : spec.email;
+    const loginUsername = spec.regimentalNumber;
     lines.push(
       `Role: ${spec.role}`,
       `Login Username: ${loginUsername}`,

@@ -6,7 +6,12 @@ import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { OtpPurpose } from '@prisma/client';
 import { issueAuthenticatedLoginSession, startLoginOtp } from './otpAuth.controller';
-import { isSyntheticPasswordOnlyLoginAllowed } from '../services/syntheticTestAuthPolicy';
+import {
+  isPinnedStagingRenderRuntime,
+  hasRestrictedStagingAdminIdentity,
+  isRestrictedStagingAdminCandidate,
+  isSyntheticPasswordOnlyLoginAllowed,
+} from '../services/syntheticTestAuthPolicy';
 import { normalizePhoneNumber } from '../services/attendanceNotification.service';
 import { ProcessLocalRateLimitStore } from '../services/rateLimitStore';
 import { validatePassword } from '../services/passwordPolicy';
@@ -343,6 +348,12 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     // Fail closed for missing or unknown account roles/statuses.
     if (!isLoginAccountStatusEligible(user.role, user.status)) {
       res.status(403).json({ success: false, status: user.status, message: 'Your account is not eligible to sign in.' });
+      return;
+    }
+
+    if (hasRestrictedStagingAdminIdentity(user) &&
+      (!isPinnedStagingRenderRuntime(process.env) || !isRestrictedStagingAdminCandidate(user))) {
+      res.status(403).json({ success: false, message: 'This synthetic staging Admin account is available only as its exact read-only fixture on the pinned staging service.' });
       return;
     }
 

@@ -15,7 +15,7 @@ const configText = [
   `NCC_STAGING_OFFICERS_DATABASE_URL=postgresql://postgres:dummy-test-password@db.${EXPECTED_PROJECT_REF}.supabase.co:5432/postgres?sslmode=require&sslaccept=strict&sslrootcert=%2Ftmp%2Ftest-ca.pem`,
   'NCC_STAGING_OFFICERS_SSL_ROOT_CERT=/tmp/test-ca.pem',
   'NCC_STAGING_OFFICERS_TEST_ROLES=SENIOR,PLATOON_SENIOR',
-  'NCC_STAGING_OFFICERS_TEST_EMAIL_SENIOR=owner.senior.inbox@gmail.com',
+  'NCC_STAGING_OFFICERS_TEST_EMAIL_SENIOR=senior.test@ncc.local.test',
   'NCC_STAGING_OFFICERS_TEST_EMAIL_PLATOON_SENIOR=phase44dedicated+ncc-test-platoon-senior@gmail.com',
 ].join('\n');
 
@@ -96,15 +96,18 @@ function emptyPrisma(options: { collidingIdentifier?: any; reservedPlatoonUser?:
 
 async function run(): Promise<void> {
   const config = parseOfficerConfig(configText);
-  assert.equal(config.seniorEmail, 'owner.senior.inbox@gmail.com');
+  assert.equal(config.seniorEmail, 'senior.test@ncc.local.test');
   assert.equal(config.platoonSeniorEmail, 'phase44dedicated+ncc-test-platoon-senior@gmail.com');
   assert.doesNotThrow(() => assertOfficerTarget({ ...config, roles: config.roles }));
 
   const specs = buildOfficerSpecs(config);
   assert.deepEqual(specs.map(({ role }) => role), ['SENIOR', 'PLATOON_SENIOR']);
+  assert.equal(specs[0].email, 'senior.test@ncc.local.test');
+  assert.equal(specs[0].regimentalNumber, 'senior.test');
+  assert.equal(specs[1].regimentalNumber, 'platoon.senior.test');
   assert.throws(() => buildOfficerSpecs({ ...config, roles: 'SENIOR,PLATOON_SENIOR,ADMIN_ANO' }), /EXPLICIT_OFFICER_ROLE_SET_REQUIRED/);
+  assert.throws(() => buildOfficerSpecs({ ...config, seniorEmail: 'syedabrar190507@gmail.com' }), /SENIOR_TEST_EMAIL_MUST_USE_RESERVED_SYNTHETIC_IDENTITY/);
   assert.throws(() => buildOfficerSpecs({ ...config, platoonSeniorEmail: 'phase44dedicated@gmail.com' }), /TEST_EMAIL_CONFIG_INVALID/);
-  assert.throws(() => buildOfficerSpecs({ ...config, platoonSeniorEmail: 'owner.senior.inbox+ncc-test-platoon-senior@gmail.com' }), /TEST_GMAIL_INBOXES_MUST_BE_DISTINCT/);
   assert.doesNotThrow(() => buildOfficerSpecs({ ...config, platoonSeniorEmail: 'platoon.senior.test@ncc.local.test' }));
 
   const { prisma, writes } = emptyPrisma();
@@ -124,6 +127,7 @@ async function run(): Promise<void> {
   assert.equal(generated.length, 2);
   assert.equal(credentials.state.writes, 1);
   assert.match(credentials.state.contents, /Role: SENIOR/);
+  assert.match(credentials.state.contents, /Login Username: senior\.test/);
   assert.match(credentials.state.contents, /Role: PLATOON_SENIOR/);
   assert.doesNotMatch(credentials.state.contents, /ADMIN_ANO|CADET|phase44-officer-scope-cadet/);
   assert.deepEqual(writes, ['platoon', 'user:SENIOR', 'user:PLATOON_SENIOR', 'user:CADET', 'senior-assignment', 'platoon-senior-assignment']);

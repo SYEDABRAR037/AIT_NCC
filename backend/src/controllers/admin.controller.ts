@@ -4,6 +4,7 @@ import { prisma } from '../db';
 import { canTransitionCampParticipantStatus } from '../services/workflowPolicy';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { Role, AccountStatus } from '@prisma/client';
+import { isRestrictedStagingAdminCandidate } from '../services/syntheticTestAuthPolicy';
 
 // 1. List Users with Search, Role, Status, and Platoon Filters
 export const listUsers = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -410,8 +411,9 @@ export const createPlatoon = async (req: AuthRequest, res: Response): Promise<vo
 };
 
 // 7. ANO / Admin Command Center Dashboard Summary (Zero Analytics / Zero Reports)
-export const getAdminDashboardSummary = async (_req: AuthRequest, res: Response): Promise<void> => {
+export const getAdminDashboardSummary = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    const restrictedReadOnlyAccount = Boolean(req.user && isRestrictedStagingAdminCandidate(req.user));
     const [
       totalStrength,
       activeCadets,
@@ -433,7 +435,9 @@ export const getAdminDashboardSummary = async (_req: AuthRequest, res: Response)
       prisma.leave.count({ where: { status: 'PENDING' } }),
       prisma.camp.count({ where: { startDate: { gte: new Date() } } }),
       prisma.event.count({ where: { eventDate: { gte: new Date() }, status: 'PUBLISHED' } }),
-      prisma.auditLog.findMany({ take: 8, orderBy: { createdAt: 'desc' } }),
+      restrictedReadOnlyAccount
+        ? Promise.resolve([])
+        : prisma.auditLog.findMany({ take: 8, orderBy: { createdAt: 'desc' } }),
     ]);
 
     res.json({
@@ -451,6 +455,7 @@ export const getAdminDashboardSummary = async (_req: AuthRequest, res: Response)
         upcomingCamps,
         upcomingEvents,
         recentAuditLogs,
+        ...(restrictedReadOnlyAccount ? { restrictedReadOnlyAccount: true } : {}),
       },
     });
   } catch (error) {

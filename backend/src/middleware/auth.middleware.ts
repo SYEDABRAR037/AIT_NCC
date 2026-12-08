@@ -4,6 +4,12 @@ import { prisma } from '../db';
 import { Role, AccountStatus } from '@prisma/client';
 import { isSessionActive } from '../services/sessionPolicy';
 import { isLoginAccountStatusEligible } from '../services/loginEligibility';
+import {
+  isPinnedStagingRenderRuntime,
+  hasRestrictedStagingAdminIdentity,
+  isRestrictedStagingAdminCandidate,
+  isRestrictedStagingAdminRequestAllowed,
+} from '../services/syntheticTestAuthPolicy';
 
 export interface AuthRequest extends Request {
   authSessionId?: string;
@@ -16,6 +22,7 @@ export interface AuthRequest extends Request {
     role: Role;
     status: AccountStatus;
     platoonName: string;
+    enrollmentDetails?: string | null;
     profilePhotoUrl?: string | null;
   };
 }
@@ -75,6 +82,7 @@ export const authenticateToken = async (
         role: true,
         status: true,
         platoonName: true,
+        enrollmentDetails: true,
         profilePhotoUrl: true,
       },
     });
@@ -127,6 +135,13 @@ export const authenticateToken = async (
     if (!isLoginAccountStatusEligible(user.role, user.status)) {
       res.status(403).json({ success: false, status: user.status, message: 'Your account is not eligible to use this service.' });
       return;
+    }
+
+    if (hasRestrictedStagingAdminIdentity(user)) {
+      if (!isPinnedStagingRenderRuntime(process.env) || !isRestrictedStagingAdminCandidate(user) || !isRestrictedStagingAdminRequestAllowed(req.method, req.originalUrl)) {
+        res.status(403).json({ success: false, message: 'This synthetic staging Admin account is limited to read-only dashboard access.' });
+        return;
+      }
     }
 
     req.user = user;

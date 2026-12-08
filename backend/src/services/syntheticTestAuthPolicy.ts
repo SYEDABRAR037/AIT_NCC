@@ -8,12 +8,12 @@ export interface SyntheticPasswordOnlyCandidate {
   collegeRollNumber: string;
   email: string;
   platoonName: string;
-  enrollmentDetails: string | null;
+  enrollmentDetails?: string | null;
 }
 
 export interface SyntheticPasswordOnlyEvaluation {
   allowed: boolean;
-  scope?: 'isolated-admin' | 'staging-officers';
+  scope?: 'isolated-admin' | 'staging-officers' | 'staging-readonly-admin';
   reason: string;
 }
 
@@ -23,17 +23,28 @@ export const STAGING_OFFICER_TEST_CONSTANTS = Object.freeze({
   renderExternalUrl: 'https://ait-ncc-backend-staging.onrender.com',
   platoonName: 'TEST-PHASE44-OFFICERS',
   enrollmentDetails: 'Synthetic officer-panel scope fixture; no real cadet data.',
-  seniorEmail: 'syedabrar190507@gmail.com',
+  seniorUsername: 'senior.test',
+  seniorEmail: 'senior.test@ncc.local.test',
   seniorFullName: 'TEST Phase 4.4 Officer Senior',
-  seniorRegimentalNumber: 'TEST-P44O-SEN-0001',
+  seniorRegimentalNumber: 'senior.test',
   seniorCollegeRollNumber: 'TEST-P44O-ROLL-SEN-0001',
   platoonSeniorUsername: 'platoon.senior.test',
   platoonSeniorFullName: 'TEST Phase 4.4 Officer Platoon Senior',
   platoonSeniorCollegeRollNumber: 'TEST-P44O-ROLL-PS-0001',
 });
 
-export const ISOLATED_ADMIN_TEST_CONSTANTS = Object.freeze({
+export const STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS = Object.freeze({
   username: 'admin.ano.test',
+  regimentalNumber: 'admin.ano.test',
+  email: 'admin.ano.test@ncc.local.test',
+  fullName: 'TEST Phase 4.4 Staging Read-only Admin ANO',
+  collegeRollNumber: 'TEST-P44-ROLL-ADMIN-STG-0001',
+  platoonName: 'TEST-PHASE44-READONLY-ADMIN',
+  enrollmentDetails: 'Synthetic staging read-only ADMIN_ANO fixture; no real cadet data.',
+});
+
+export const ISOLATED_ADMIN_TEST_CONSTANTS = Object.freeze({
+  username: 'admin.ano.local.test',
   fullName: 'TEST Phase 4.4 Isolated Admin ANO',
   collegeRollNumber: 'TEST-P44-ROLL-ADMIN-0001',
   platoonName: 'TEST-PHASE44-ADMIN-ISO',
@@ -53,16 +64,45 @@ function hasAnyEnv(env: SyntheticPasswordOnlyEnvironment, keys: readonly string[
   return keys.some((key) => Boolean(env[key]?.trim()));
 }
 
-function isPinnedStagingRenderRuntime(env: SyntheticPasswordOnlyEnvironment): boolean {
+export function isPinnedStagingRenderRuntime(env: SyntheticPasswordOnlyEnvironment): boolean {
   return (
     env.NODE_ENV === 'production' &&
     env.RENDER === 'true' &&
     env.RENDER_SERVICE_ID === STAGING_OFFICER_TEST_CONSTANTS.renderServiceId &&
     env.RENDER_SERVICE_NAME === STAGING_OFFICER_TEST_CONSTANTS.renderServiceName &&
+    env.RENDER_GIT_BRANCH === 'ncc-backend-staging' &&
     env.RENDER_EXTERNAL_URL === STAGING_OFFICER_TEST_CONSTANTS.renderExternalUrl &&
-    env.IS_PULL_REQUEST !== 'true' &&
+    env.IS_PULL_REQUEST === 'false' &&
     env.NCC_SYNTHETIC_PASSWORD_ONLY_EXPECTED_SERVICE_ID === STAGING_OFFICER_TEST_CONSTANTS.renderServiceId
   );
+}
+
+export function isRestrictedStagingAdminCandidate(user: SyntheticPasswordOnlyCandidate): boolean {
+  return user.role === 'ADMIN_ANO' &&
+    user.fullName === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.fullName &&
+    user.regimentalNumber.trim().toLowerCase() === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.username &&
+    user.collegeRollNumber === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.collegeRollNumber &&
+    user.email.trim().toLowerCase() === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.email &&
+    user.platoonName === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.platoonName &&
+    user.enrollmentDetails === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.enrollmentDetails;
+}
+
+/** Reserve any account carrying a unique staging Admin identifier so marker edits cannot remove its restrictions. */
+export function hasRestrictedStagingAdminIdentity(user: SyntheticPasswordOnlyCandidate): boolean {
+  return user.role === 'ADMIN_ANO' && (
+    user.regimentalNumber.trim().toLowerCase() === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.username ||
+    user.email.trim().toLowerCase() === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.email ||
+    user.collegeRollNumber === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.collegeRollNumber
+  );
+}
+
+/** Only the aggregate admin dashboard and the account's own identity may be read by the staging fixture. */
+export function isRestrictedStagingAdminRequestAllowed(method: string, originalUrl: string): boolean {
+  let pathname: string;
+  try { pathname = new URL(originalUrl, 'http://ncc.internal').pathname.replace(/\/+$/, '') || '/'; }
+  catch { return false; }
+  return method.toUpperCase() === 'GET' &&
+    (pathname === '/api/auth/me' || pathname === '/api/admin/dashboard');
 }
 
 function isLocalNonProductionRuntime(env: SyntheticPasswordOnlyEnvironment): boolean {
@@ -78,7 +118,7 @@ function isLocalNonProductionRuntime(env: SyntheticPasswordOnlyEnvironment): boo
 }
 
 /**
- * Narrow allowlist gating password-only login for three explicit synthetic test accounts.
+ * Narrow allowlist gating password-only login for exact staging synthetic staff and the isolated local Admin fixture.
  * Intentionally ignores NCC_STAGING_LOGIN_OTP_EXEMPTION_ENABLED so no broad OTP bypass exists.
  */
 export function evaluateSyntheticPasswordOnlyLogin(options: {
@@ -116,10 +156,14 @@ export function evaluateSyntheticPasswordOnlyLogin(options: {
   const normalizedRegimentalNumber = user.regimentalNumber.trim().toLowerCase();
 
   if (user.role === 'ADMIN_ANO') {
-    if (!localNonProd || pinnedStagingRender || env.NCC_ISOLATED_ADMIN_BACKEND !== 'true') {
-      return { allowed: false, reason: 'ISOLATED_ADMIN_RUNTIME_REQUIRED' };
+    const matchesStagingAdminFixture =
+      normalizedIdentifier === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.username &&
+      isRestrictedStagingAdminCandidate(user);
+    if (pinnedStagingRender && matchesStagingAdminFixture) {
+      return { allowed: true, scope: 'staging-readonly-admin', reason: 'APPROVED_STAGING_READ_ONLY_ADMIN_FIXTURE' };
     }
-    const matchesAdminFixture =
+
+    const matchesIsolatedAdminFixture =
       normalizedIdentifier === ISOLATED_ADMIN_TEST_CONSTANTS.username &&
       normalizedRegimentalNumber === ISOLATED_ADMIN_TEST_CONSTANTS.username &&
       user.fullName === ISOLATED_ADMIN_TEST_CONSTANTS.fullName &&
@@ -128,9 +172,9 @@ export function evaluateSyntheticPasswordOnlyLogin(options: {
       user.enrollmentDetails === ISOLATED_ADMIN_TEST_CONSTANTS.enrollmentDetails &&
       normalizedEmail.endsWith('@ncc.local.test');
 
-    return matchesAdminFixture
+    return localNonProd && !pinnedStagingRender && env.NCC_ISOLATED_ADMIN_BACKEND === 'true' && matchesIsolatedAdminFixture
       ? { allowed: true, scope: 'isolated-admin', reason: 'APPROVED_ISOLATED_ADMIN_FIXTURE' }
-      : { allowed: false, reason: 'ADMIN_FIXTURE_MISMATCH' };
+      : { allowed: false, reason: pinnedStagingRender ? 'STAGING_ADMIN_FIXTURE_MISMATCH' : 'ISOLATED_ADMIN_RUNTIME_REQUIRED' };
   }
 
   if (env.NCC_ISOLATED_ADMIN_BACKEND === 'true') {
@@ -139,7 +183,7 @@ export function evaluateSyntheticPasswordOnlyLogin(options: {
 
   if (user.role === 'SENIOR') {
     const matchesSeniorFixture =
-      normalizedIdentifier === STAGING_OFFICER_TEST_CONSTANTS.seniorEmail &&
+      normalizedIdentifier === STAGING_OFFICER_TEST_CONSTANTS.seniorUsername &&
       normalizedEmail === STAGING_OFFICER_TEST_CONSTANTS.seniorEmail &&
       user.fullName === STAGING_OFFICER_TEST_CONSTANTS.seniorFullName &&
       user.regimentalNumber === STAGING_OFFICER_TEST_CONSTANTS.seniorRegimentalNumber &&
