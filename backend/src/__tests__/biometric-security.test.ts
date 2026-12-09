@@ -1,16 +1,22 @@
 import './test-isolation-guard';
 import assert from 'assert';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { prisma } from '../db';
 import { isValidFaceDescriptor } from '../utils/biometricDescriptor';
 import { encryptBiometricPayload, BIOMETRIC_CONSENT_PURPOSE, BIOMETRIC_DESCRIPTOR_FORMAT } from '../services/biometricCrypto.service';
 import * as attendanceNotificationService from '../services/attendanceNotification.service';
 import {
+  enrollBiometricTemplate,
   issueVerificationChallenge as issueVerificationChallengeHandler,
   verifyFaceAttendance as verifyFaceAttendanceHandler,
   getEligibleBiometrics,
   markAttendance,
   revokeBiometricConsent,
 } from '../controllers/attendance.controller';
+import { requireRole } from '../middleware/auth.middleware';
+
+const attendanceRoutesSource = readFileSync(resolve(__dirname, '../routes/attendance.routes.ts'), 'utf8');
 
 // Controller unit tests model the authenticated middleware's durable session context.
 const issueVerificationChallenge = (req: any, res: any) => issueVerificationChallengeHandler({
@@ -108,7 +114,12 @@ async function runTestSuite() {
   const originalSessionFindUnique = prisma.trainingSession.findUnique;
   const originalUserFindMany = prisma.user.findMany;
   const originalUserFindFirst = prisma.user.findFirst;
+  const originalUserFindUnique = prisma.user.findUnique;
   const originalBiometricFindMany = prisma.biometricTemplate.findMany;
+  const originalBiometricFindUnique = prisma.biometricTemplate.findUnique;
+  const originalBiometricCreate = prisma.biometricTemplate.create;
+  const originalBiometricUpdate = prisma.biometricTemplate.update;
+  const originalBiometricUpsert = prisma.biometricTemplate.upsert;
   const originalLeaveFindFirst = prisma.leave.findFirst;
   const originalAttendanceFindUnique = prisma.trainingAttendance.findUnique;
   const originalSeniorAssignmentFindMany = prisma.seniorAssignment.findMany;
@@ -146,6 +157,80 @@ async function runTestSuite() {
   console.log('---------------------------------------------------------------');
   console.log('  PART A: UNIT TESTS (ISOLATED CONTRACT & POLICY VERIFICATIONS)');
   console.log('---------------------------------------------------------------\n');
+
+  // --------------------------------------------------------------------------
+  // Enrollment remains unavailable until trusted server-side capture and
+  // institutional approval exist. Client assertions must not touch the DB.
+  // --------------------------------------------------------------------------
+  try {
+    let databaseCalls = 0;
+    let bodyReads = 0;
+    const forbiddenDatabaseCall = async () => {
+      databaseCalls++;
+      throw new Error('Disabled enrollment must not access Prisma.');
+    };
+    (prisma.user as any).findUnique = forbiddenDatabaseCall;
+    (prisma.user as any).findMany = forbiddenDatabaseCall;
+    (prisma.biometricTemplate as any).findUnique = forbiddenDatabaseCall;
+    (prisma.biometricTemplate as any).findMany = forbiddenDatabaseCall;
+    (prisma.biometricTemplate as any).create = forbiddenDatabaseCall;
+    (prisma.biometricTemplate as any).update = forbiddenDatabaseCall;
+    (prisma.biometricTemplate as any).upsert = forbiddenDatabaseCall;
+    (prisma.auditLog as any).create = forbiddenDatabaseCall;
+    (prisma as any).$transaction = forbiddenDatabaseCall;
+
+    const enrollmentResponse = createMockRes();
+    await enrollBiometricTemplate({
+      user: { id: 'synthetic-senior', role: 'SENIOR', fullName: 'Synthetic Senior' },
+      get body() {
+        bodyReads++;
+        return {
+          cadetId: 'synthetic-cadet',
+          descriptor: new Array(128).fill(0.1),
+          qualityScore: 1,
+          biometricConsent: true,
+          replaceExisting: true,
+        };
+      },
+    } as any, enrollmentResponse as any);
+
+    assert.strictEqual(enrollmentResponse.statusCode, 503);
+    assert.strictEqual(enrollmentResponse.body.code, 'BIOMETRIC_ENROLLMENT_DISABLED');
+    assert.match(enrollmentResponse.body.message, /unavailable pending institutional approval and technical clearance/i);
+    assert.strictEqual(bodyReads, 0, 'the handler must not inspect client enrollment assertions');
+    assert.strictEqual(databaseCalls, 0, 'the handler must not read or write Prisma');
+    recordResult('Biometric enrollment fails closed before reading client data or calling Prisma', true);
+  } catch (err: any) {
+    recordResult('Biometric enrollment fails closed before request data and Prisma', false, err.message);
+  } finally {
+    (prisma.user as any).findUnique = originalUserFindUnique;
+    (prisma.user as any).findMany = originalUserFindMany;
+    (prisma.biometricTemplate as any).findUnique = originalBiometricFindUnique;
+    (prisma.biometricTemplate as any).findMany = originalBiometricFindMany;
+    (prisma.biometricTemplate as any).create = originalBiometricCreate;
+    (prisma.biometricTemplate as any).update = originalBiometricUpdate;
+    (prisma.biometricTemplate as any).upsert = originalBiometricUpsert;
+    (prisma.auditLog as any).create = originalAuditLogCreate;
+    (prisma as any).$transaction = originalTransaction;
+  }
+
+  // The enrollment route's role guard remains authoritative for non-reviewers.
+  try {
+    assert.match(attendanceRoutesSource, /router\.use\(authenticateToken\)/);
+    assert.match(attendanceRoutesSource, /router\.post\(\s*'\/biometrics\/enroll',\s*requireRole\(\['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'\]\),\s*enrollBiometricTemplate\s*\)/);
+    const deniedResponse = createMockRes();
+    let nextCalled = false;
+    requireRole(['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'] as any)(
+      { user: { id: 'synthetic-cadet', role: 'CADET' } } as any,
+      deniedResponse as any,
+      () => { nextCalled = true; },
+    );
+    assert.strictEqual(deniedResponse.statusCode, 403);
+    assert.strictEqual(nextCalled, false);
+    recordResult('Biometric enrollment role guard continues to reject unauthorized roles', true);
+  } catch (err: any) {
+    recordResult('Biometric enrollment role guard', false, err.message);
+  }
 
   // --------------------------------------------------------------------------
   // Unit Test 1: Automatic biometric attendance is disabled by default
