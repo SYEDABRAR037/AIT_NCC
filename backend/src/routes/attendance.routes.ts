@@ -121,12 +121,12 @@ router.get(
   getSessionNotificationsLedger
 );
 
-// Biometric Enrollment (Store 128-d face descriptors)
+// The controller returns an enrollment-specific disabled response before the generic provider gate.
 router.post(
   '/biometrics/enroll',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
-  denyUnclearedBiometricProvider,
-  enrollBiometricTemplate
+  enrollBiometricTemplate,
+  denyUnclearedBiometricProvider
 );
 
 router.get(

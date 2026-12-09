@@ -1,5 +1,7 @@
 import './test-isolation-guard';
 import assert from 'assert';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { prisma } from '../db';
 import { isValidFaceDescriptor } from '../utils/biometricDescriptor';
 import * as attendanceNotificationService from '../services/attendanceNotification.service';
@@ -13,6 +15,9 @@ import {
   markAttendance,
   revokeBiometricConsent,
 } from '../controllers/attendance.controller';
+import { requireRole } from '../middleware/auth.middleware';
+
+const attendanceRoutesSource = readFileSync(resolve(__dirname, '../routes/attendance.routes.ts'), 'utf8');
 
 // Controller unit tests model the authenticated middleware's durable session context.
 const issueVerificationChallenge = (req: any, res: any) => issueVerificationChallengeHandler({
@@ -182,7 +187,7 @@ async function runTestSuite() {
         user: { id: 'synthetic-staff', role: 'ADMIN_ANO', fullName: 'Synthetic Staff' },
         body: { descriptor: new Array(128).fill(0.01), qualityScore: 1, biometricConsent: true, livenessVerified: true, challengeToken: 'fixture-token' },
       };
-      for (const handler of [issueVerificationChallenge, verifyFaceAttendance, enrollBiometricTemplate, getBiometricEnrollmentRoster, getEligibleBiometrics]) {
+      for (const handler of [issueVerificationChallenge, verifyFaceAttendance, getBiometricEnrollmentRoster, getEligibleBiometrics]) {
         const response = createMockRes();
         await handler(request as any, response as any);
         assert.strictEqual(response.statusCode, 503);
@@ -202,13 +207,89 @@ async function runTestSuite() {
     else process.env.BIOMETRIC_PROVIDER = priorProvider;
   }
 
+  const originalEnrollmentPrismaMethods = {
+    userFindMany: prisma.user.findMany,
+    biometricFindUnique: prisma.biometricTemplate.findUnique,
+    biometricFindMany: prisma.biometricTemplate.findMany,
+    biometricCreate: prisma.biometricTemplate.create,
+    biometricUpdate: prisma.biometricTemplate.update,
+    biometricUpsert: prisma.biometricTemplate.upsert,
+    auditCreate: prisma.auditLog.create,
+    transaction: prisma.$transaction,
+    seniorAssignmentFindMany: prisma.seniorAssignment.findMany,
+    platoonAssignmentFindMany: prisma.platoonSeniorAssignment.findMany,
+  };
   try {
+    const forbiddenDatabaseOperation = async () => {
+      unexpectedDatabaseReads += 1;
+      throw new Error('Enrollment-disabled handler must not access Prisma.');
+    };
+    (prisma.user as any).findMany = forbiddenDatabaseOperation;
+    (prisma.biometricTemplate as any).findUnique = forbiddenDatabaseOperation;
+    (prisma.biometricTemplate as any).findMany = forbiddenDatabaseOperation;
+    (prisma.biometricTemplate as any).create = forbiddenDatabaseOperation;
+    (prisma.biometricTemplate as any).update = forbiddenDatabaseOperation;
+    (prisma.biometricTemplate as any).upsert = forbiddenDatabaseOperation;
+    (prisma.auditLog as any).create = forbiddenDatabaseOperation;
+    (prisma as any).$transaction = forbiddenDatabaseOperation;
+    (prisma.seniorAssignment as any).findMany = forbiddenDatabaseOperation;
+    (prisma.platoonSeniorAssignment as any).findMany = forbiddenDatabaseOperation;
+
+    const enrollmentResponse = createMockRes();
+    let bodyReads = 0;
+    await enrollBiometricTemplate({
+      user: { id: 'synthetic-senior', role: 'SENIOR', fullName: 'Synthetic Senior' },
+      get body() {
+        bodyReads += 1;
+        return {
+          cadetId: 'synthetic-cadet',
+          descriptor: new Array(128).fill(0.1),
+          qualityScore: 1,
+          biometricConsent: true,
+          replaceExisting: true,
+        };
+      },
+    } as any, enrollmentResponse as any);
+    assert.strictEqual(enrollmentResponse.statusCode, 503);
+    assert.strictEqual(enrollmentResponse.body.code, 'BIOMETRIC_ENROLLMENT_DISABLED');
+    assert.match(enrollmentResponse.body.message, /unavailable pending institutional approval and technical clearance/i);
+    assert.strictEqual(bodyReads, 0, 'client descriptor, quality score, and consent claim are not read');
+    assert.strictEqual(unexpectedDatabaseReads, 0, 'enrollment does not read or write Prisma');
+    recordResult('Biometric enrollment returns the dedicated 503 before body or database access', true);
+
+  } catch (error: any) {
+    recordResult('Biometric enrollment returns dedicated disabled response without side effects', false, error.message);
+  } finally {
+    (prisma.user as any).findMany = originalEnrollmentPrismaMethods.userFindMany;
+    (prisma.biometricTemplate as any).findUnique = originalEnrollmentPrismaMethods.biometricFindUnique;
+    (prisma.biometricTemplate as any).findMany = originalEnrollmentPrismaMethods.biometricFindMany;
+    (prisma.biometricTemplate as any).create = originalEnrollmentPrismaMethods.biometricCreate;
+    (prisma.biometricTemplate as any).update = originalEnrollmentPrismaMethods.biometricUpdate;
+    (prisma.biometricTemplate as any).upsert = originalEnrollmentPrismaMethods.biometricUpsert;
+    (prisma.auditLog as any).create = originalEnrollmentPrismaMethods.auditCreate;
+    (prisma as any).$transaction = originalEnrollmentPrismaMethods.transaction;
+    (prisma.seniorAssignment as any).findMany = originalEnrollmentPrismaMethods.seniorAssignmentFindMany;
+    (prisma.platoonSeniorAssignment as any).findMany = originalEnrollmentPrismaMethods.platoonAssignmentFindMany;
+  }
+
+  try {
+    assert.match(attendanceRoutesSource, /router\.use\(authenticateToken\)/);
+    assert.match(attendanceRoutesSource, /router\.post\(\s*'\/biometrics\/enroll',\s*requireRole\(\['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'\]\),\s*enrollBiometricTemplate,\s*denyUnclearedBiometricProvider\s*\)/);
     const unauthenticated = createMockRes();
     await enrollBiometricTemplate({ body: {} } as any, unauthenticated as any);
     assert.strictEqual(unauthenticated.statusCode, 401);
     const wrongRole = createMockRes();
     await enrollBiometricTemplate({ user: { id: 'synthetic-cadet', role: 'CADET' }, body: {} } as any, wrongRole as any);
     assert.strictEqual(wrongRole.statusCode, 403);
+    let nextCalled = false;
+    const routeRoleResponse = createMockRes();
+    requireRole(['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'] as any)(
+      { user: { id: 'synthetic-cadet', role: 'CADET' } } as any,
+      routeRoleResponse as any,
+      () => { nextCalled = true; },
+    );
+    assert.strictEqual(routeRoleResponse.statusCode, 403);
+    assert.strictEqual(nextCalled, false);
     recordResult('Authentication and role checks remain enforced before unavailable-provider response', true);
   } catch (error: any) {
     recordResult('Authentication and role checks remain enforced', false, error.message);
