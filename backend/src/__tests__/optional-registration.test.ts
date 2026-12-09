@@ -38,7 +38,7 @@ async function run() {
   let lastCreatedUserData: any = null;
   const consumedProofIds: string[] = [];
   let templateCreateCalls = 0;
-  let duplicateMode = false;
+  let duplicateField: 'email' | 'regimentalNumber' | 'collegeRollNumber' | null = null;
   (prisma.platoon as any).findUnique = async ({ where }: any) => where.name === 'Alpha' ? { name: 'Alpha' } : null;
   const now = new Date();
   const proofs: Record<string, any> = {
@@ -48,7 +48,11 @@ async function run() {
 
   try {
     (prisma.otpChallenge as any).findUnique = async ({ where }: any) => proofs[where.id];
-    (prisma.user as any).findFirst = async () => duplicateMode ? { id: 'synthetic-existing-account' } : null;
+    (prisma.user as any).findFirst = async ({ where }: any) => {
+      const matchingField = (['email', 'regimentalNumber', 'collegeRollNumber'] as const)
+        .find((field) => Object.prototype.hasOwnProperty.call(where || {}, field));
+      return matchingField && matchingField === duplicateField ? { id: 'synthetic-existing-account' } : null;
+    };
     (prisma as any).$transaction = async (callback: any) => callback({
       otpChallenge: { updateMany: async ({ where }: any) => {
         consumedProofIds.push(where.id);
@@ -116,10 +120,13 @@ async function run() {
     await register(createRequest({ requestedPlatoonName: 'Invented Platoon' }) as any, unknownPlatoonResponse as any);
     assert.strictEqual(unknownPlatoonResponse.statusCode, 400, 'Applicants cannot create or assign an unconfigured platoon.');
 
-    duplicateMode = true;
-    const duplicateResponse = createResponse();
-    await register(createRequest() as any, duplicateResponse as any);
-    assert.strictEqual(duplicateResponse.statusCode, 409);
+    for (const field of ['email', 'regimentalNumber', 'collegeRollNumber'] as const) {
+      duplicateField = field;
+      const duplicateResponse = createResponse();
+      await register(createRequest() as any, duplicateResponse as any);
+      assert.strictEqual(duplicateResponse.statusCode, 409, `${field} duplicate is rejected`);
+      assert.strictEqual(duplicateResponse.body.field, field);
+    }
     assert.strictEqual(userCreateCalls, 2);
 
     console.log('[PASS] Registration succeeds without biometric fields and does not create biometric templates');
@@ -127,7 +134,7 @@ async function run() {
     console.log('[PASS] Valid mobile with verified email succeeds without mobile OTP and stores mobileVerified=false');
     console.log('[PASS] Missing or invalid mobile number is rejected');
     console.log('[PASS] Unverified email proof is rejected');
-    console.log('[PASS] Existing required-field, password, OTP proof, and duplicate-account validations remain enforced');
+    console.log('[PASS] Required-field, password, verified OTP, and duplicate email/regimental/college roll checks remain enforced');
   } finally {
     (prisma.otpChallenge as any).findUnique = originals.findChallenge;
     (prisma.otpChallenge as any).updateMany = originals.updateChallenges;

@@ -301,7 +301,9 @@ NCC Digital Command & Cadet Management System`;
       const response = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: { 'api-key': process.env.BREVO_API_KEY!, 'Content-Type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ sender: { email: mailFrom, name: mailFromName }, to: [{ email: recipientEmail }], subject, textContent, htmlContent }),
+        // Brevo accepts one content representation per request. Keep the plain
+        // text body for SMTP and Mailpit, but send only the HTML body to Brevo.
+        body: JSON.stringify({ sender: { email: mailFrom, name: mailFromName }, to: [{ email: recipientEmail }], subject, htmlContent }),
         signal: controller.signal,
       });
       if (!response.ok) {

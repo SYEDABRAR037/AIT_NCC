@@ -38,7 +38,9 @@ async function run(): Promise<void> {
       assert.equal((init?.method || 'GET'), 'POST');
       const body = JSON.parse(String(init?.body));
       assert.equal(body.to[0].email, 'synthetic-cadet@example.test');
-      assert.equal(body.textContent.includes(syntheticOtp), true);
+      assert.equal(typeof body.htmlContent, 'string');
+      assert.equal(body.htmlContent.includes(syntheticOtp), true);
+      assert.equal(Object.hasOwn(body, 'textContent'), false, 'Brevo receives exactly one body representation.');
       return { ok: true, status: 201, json: async () => ({ messageId: 'mock-message-id' }) } as Response;
     }) as typeof fetch;
     const success = await sendOtpEmail({ recipientEmail: 'synthetic-cadet@example.test', cadetName: 'Synthetic Cadet', otp: syntheticOtp, purpose: 'registration' });
@@ -58,6 +60,7 @@ async function run(): Promise<void> {
     assert.equal(failure.failureCode, 'EMAIL_PROVIDER_REJECTED');
     assert.equal(calls, 1, 'A Brevo failure must not fall through to SMTP or a relay.');
     assert.equal(logs.includes(syntheticOtp), false, 'Provider logs never include an OTP.');
+    assert.doesNotMatch(logs, /synthetic-test-key|synthetic-cadet@example\.test/);
     console.log('[PASS] MOCK Brevo rejection is reported safely and does not fall through to another provider.');
 
     clearMailEnv();
