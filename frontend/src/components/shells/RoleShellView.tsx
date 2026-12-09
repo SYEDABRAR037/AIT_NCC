@@ -44,6 +44,8 @@ import { AccountSecurityView } from './AccountSecurityView';
 
 const FaceAttendanceModal = React.lazy(() => import('../attendance/FaceAttendanceModal').then((module) => ({ default: module.FaceAttendanceModal })));
 const FaceEnrollmentModal = React.lazy(() => import('../attendance/FaceEnrollmentModal').then((module) => ({ default: module.FaceEnrollmentModal })));
+const CircularFaceScanner = React.lazy(() => import('../attendance/CircularFaceScanner').then((module) => ({ default: module.CircularFaceScanner })));
+const SessionReportModal = React.lazy(() => import('../attendance/SessionReportModal').then((module) => ({ default: module.SessionReportModal })));
 
 
 interface RoleShellViewProps {
@@ -169,6 +171,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
   const [eligibilityLoading, setEligibilityLoading] = useState(false);
   const [eligibilityError, setEligibilityError] = useState(false);
   const [manualRosterOpen, setManualRosterOpen] = useState(false);
+  const [circularScannerActive, setCircularScannerActive] = useState(false);
+  const [reportSessionId, setReportSessionId] = useState<string | null>(null);
   const [enrollCadetTarget, setEnrollCadetTarget] = useState<any | null>(null);
 
   useEffect(() => {
@@ -2510,13 +2514,31 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                       <Plus size={14} /> <span>START ATTENDANCE</span>
                     </button>
                     {selectedAttendanceSession && (
-                      <button
-                        onClick={() => setManualRosterOpen(true)}
-                        className="btn-secondary btn-sm"
-                        style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
-                      >
-                        <ClipboardCheck size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'OPEN MANUAL ROSTER'}</span>
-                      </button>
+                      <>
+                        {role === 'SENIOR' && !['CLOSED', 'CLOSING'].includes(String(selectedAttendanceSession.status).toUpperCase()) && (
+                          <button
+                            onClick={() => setCircularScannerActive(true)}
+                            className="btn-primary btn-sm"
+                            style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                          >
+                            <Shield size={14} /> <span>ATTENDANCE STATION</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setManualRosterOpen(true)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
+                        >
+                          <ClipboardCheck size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'OPEN MANUAL ATTENDANCE'}</span>
+                        </button>
+                        <button
+                          onClick={() => setReportSessionId(selectedAttendanceSession.id)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <FileText size={14} /> <span>REPORT</span>
+                        </button>
+                      </>
                     )}
                     <button
                       onClick={() => setAttendanceImportModal(true)}
@@ -3142,13 +3164,31 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                       <Plus size={14} /> <span>START ATTENDANCE</span>
                     </button>
                     {selectedAttendanceSession && (
-                      <button
-                        onClick={() => setManualRosterOpen(true)}
-                        className="btn-secondary btn-sm"
-                        style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
-                      >
-                        <ClipboardCheck size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'OPEN MANUAL ROSTER'}</span>
-                      </button>
+                      <>
+                        {!['CLOSED', 'CLOSING'].includes(String(selectedAttendanceSession.status).toUpperCase()) && (
+                          <button
+                            onClick={() => setCircularScannerActive(true)}
+                            className="btn-primary btn-sm"
+                            style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                          >
+                            <Shield size={14} /> <span>ATTENDANCE STATION</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setManualRosterOpen(true)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
+                        >
+                          <ClipboardCheck size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'OPEN MANUAL ATTENDANCE'}</span>
+                        </button>
+                        <button
+                          onClick={() => setReportSessionId(selectedAttendanceSession.id)}
+                          className="btn-secondary btn-sm"
+                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                        >
+                          <FileText size={14} /> <span>REPORT</span>
+                        </button>
+                      </>
                     )}
                     <button
                       onClick={() => setAttendanceImportModal(true)}
@@ -4552,6 +4592,34 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               if (selectedAttendanceSession?.id) {
                 fetchSessionDetails(selectedAttendanceSession.id);
               }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* Camera-based attendance station; manual attendance remains a separate fallback. */}
+      {circularScannerActive && selectedAttendanceSession && (
+        <Suspense fallback={<div role="status" aria-live="polite">Loading attendance station…</div>}>
+          <CircularFaceScanner
+            session={selectedAttendanceSession}
+            onClose={() => setCircularScannerActive(false)}
+            onOpenReport={(sessionId) => setReportSessionId(sessionId)}
+            onSessionUpdated={() => {
+              fetchAttendanceSessions();
+              if (selectedAttendanceSession?.id) fetchSessionDetails(selectedAttendanceSession.id);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {reportSessionId && (
+        <Suspense fallback={<div role="status" aria-live="polite">Loading attendance report…</div>}>
+          <SessionReportModal
+            sessionId={reportSessionId}
+            onClose={() => setReportSessionId(null)}
+            onCorrected={() => {
+              fetchAttendanceSessions();
+              if (selectedAttendanceSession?.id) fetchSessionDetails(selectedAttendanceSession.id);
             }}
           />
         </Suspense>
