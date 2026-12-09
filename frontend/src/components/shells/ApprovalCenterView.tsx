@@ -10,6 +10,15 @@ import {
   Eye,
 } from 'lucide-react';
 import { safeApiFetch } from '../../utils/api';
+import { currentApplicationReviewCycle, getAnoFinalApprovalGate } from '../../utils/applicationReviewGate.mjs';
+
+const biometricAvailabilityMessage = 'Biometric enrollment and automated verification are currently unavailable. Biometric enrollment is not required. Manual attendance remains supported.';
+
+const BiometricAvailabilityNote: React.FC = () => (
+  <p role="note" style={{ color: 'var(--navy-text-muted)', fontSize: '0.76rem', margin: '0.5rem 0' }}>
+    {biometricAvailabilityMessage}
+  </p>
+);
 
 interface ApprovalCenterViewProps {
   role?: string;
@@ -53,6 +62,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
   const [processingCadetId, setProcessingCadetId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const processingRef = useRef(false);
+  const dossierApprovalGate = viewCadetDossier ? getAnoFinalApprovalGate(viewCadetDossier) : null;
 
   const fetchAllData = async () => {
     setLoading(true);
@@ -166,6 +176,11 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
 
   const handleFinalApproval = async (cadet: any) => {
     if (processingRef.current) return;
+    const approvalGate = getAnoFinalApprovalGate(cadet);
+    if (!approvalGate.ready) {
+      setFeedback({ kind: 'error', message: `Final approval is unavailable. Pending stage: ${approvalGate.pendingStage}.` });
+      return;
+    }
     const input = approvalInputs[cadet.id] || { remarks: '', platoonName: '' };
     if (!input.platoonName) {
       setFeedback({ kind: 'error', message: 'Select an official platoon assignment before final approval. The requested platoon is only a preference.' });
@@ -328,24 +343,15 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
             </div>
           ) : (
             registrations.map((cadet) => {
-              const reviewHistory = cadet.applicationReviews || [];
-              // The pending endpoint returns review history newest-first. Sort
-              // chronologically before locating a correction-cycle boundary so
-              // the stepper reflects the same cycle as backend authorization.
-              const chronologicalReviewHistory = [...reviewHistory].sort((left: any, right: any) =>
-                new Date(left.createdAt || 0).getTime() - new Date(right.createdAt || 0).getTime()
-              );
-              const lastCycleReset = chronologicalReviewHistory.reduce((last: number, review: any, index: number) =>
-                ['RETURN', 'HOLD', 'CORRECTION_REQUESTED'].includes(String(review.action).toUpperCase()) ? index : last, -1);
-              const currentCycleReviews = chronologicalReviewHistory.slice(lastCycleReset + 1);
+              const currentCycleReviews = currentApplicationReviewCycle(cadet.applicationReviews || []);
               const seniorReview = currentCycleReviews.find((r: any) =>
-                (r.stage === 'SENIOR_REVIEW' || r.stage === 'SENIOR_FORWARDED') && ['FORWARD', 'APPROVE'].includes(r.action)
+                (r.stage === 'SENIOR_REVIEW' || r.stage === 'SENIOR_FORWARDED') && ['FORWARD', 'APPROVE', 'REJECT'].includes(String(r.action).toUpperCase())
               );
               const hasSeniorReviewed = !!seniorReview;
               const seniorReviewerName = seniorReview?.reviewer?.fullName || 'Senior Cadet';
 
               const platoonReview = currentCycleReviews.find((r: any) =>
-                (r.stage === 'PLATOON_SENIOR_REVIEW' || r.stage === 'PLATOON_SENIOR_FORWARDED') && ['FORWARD', 'APPROVE'].includes(r.action)
+                (r.stage === 'PLATOON_SENIOR_REVIEW' || r.stage === 'PLATOON_SENIOR_FORWARDED') && ['FORWARD', 'APPROVE', 'REJECT'].includes(String(r.action).toUpperCase())
               );
               const hasPlatoonReviewed = !!platoonReview;
               const platoonReviewerName = platoonReview?.reviewer?.fullName || 'Platoon Senior';
@@ -353,6 +359,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
               const isSeniorOfficer = role === 'SENIOR';
               const isPlatoonSeniorOfficer = role === 'PLATOON_SENIOR';
               const isAnoOfficer = role === 'ADMIN_ANO';
+              const anoApprovalGate = getAnoFinalApprovalGate(cadet);
 
               return (
                 <div key={cadet.id} className="institutional-card" style={{ borderLeft: '4px solid var(--navy-primary)' }}>
@@ -367,15 +374,6 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                         </span>
                         <span className="badge-institutional">Requested: {cadet.requestedPlatoonName || cadet.platoonName || 'Unassigned'}</span>
                         {cadet.cadetCategory && <span className="badge-institutional">{cadet.cadetCategory === 'SW' ? 'Senior Wing' : cadet.cadetCategory === 'SD' ? 'Senior Division' : cadet.cadetCategory}</span>}
-                        {cadet.biometricTemplate ? (
-                          <span className="badge-institutional" style={{ background: 'var(--color-success-soft)', color: 'var(--color-success)' }}>
-                            ✓ Biometrics Ready
-                          </span>
-                        ) : (
-                          <span className="badge-institutional" style={{ background: 'var(--color-error-soft)', color: 'var(--color-error)' }}>
-                            Face Not Registered
-                          </span>
-                        )}
                       </div>
                       <div style={{ fontSize: '0.85rem', color: 'var(--navy-text-muted)', marginTop: '0.35rem' }}>
                         Regimental No: <strong>{cadet.regimentalNumber}</strong> &bull; Roll: <strong>{cadet.collegeRollNumber}</strong> &bull; Email: <strong>{cadet.email}</strong> &bull; Branch: <strong>{cadet.branch} ({cadet.year})</strong>
@@ -396,10 +394,11 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                         <>
                           <button
                             onClick={() => void handleFinalApproval(cadet)}
-                            disabled={processingCadetId === cadet.id}
+                            disabled={processingCadetId === cadet.id || !anoApprovalGate.ready}
+                            title={anoApprovalGate.pendingStage ? `Pending stage: ${anoApprovalGate.pendingStage}` : undefined}
                             className="btn-primary btn-sm"
                           >
-                            {processingCadetId === cadet.id ? 'Processing…' : 'Sanction & Commission (ACTIVE)'}
+                            {processingCadetId === cadet.id ? 'Processing…' : 'Final Approval'}
                           </button>
                           <button
                             onClick={() => setActionModal({ type: 'registration', item: cadet, action: 'RETURN' })}
@@ -496,6 +495,13 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                     </div>
                   </div>
 
+                  <BiometricAvailabilityNote />
+                  {isAnoOfficer && !anoApprovalGate.ready && (
+                    <p role="status" style={{ color: 'var(--navy-text-muted)', fontSize: '0.82rem', margin: '0 0 0.75rem' }}>
+                      Pending stage: {anoApprovalGate.pendingStage}.
+                    </p>
+                  )}
+
                   {isAnoOfficer && (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
                       <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 700, color: 'var(--navy-primary)' }}>
@@ -540,10 +546,12 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                         </div>
                       </div>
                       <div>
-                        <div style={{ fontSize: '0.74rem', fontWeight: 800, color: hasPlatoonReviewed || hasSeniorReviewed ? 'var(--color-primary)' : 'var(--color-disabled)' }}>
-                          4. ANO Final Approval
+                        <div style={{ fontSize: '0.74rem', fontWeight: 800, color: anoApprovalGate.ready ? 'var(--color-primary)' : 'var(--color-disabled)' }}>
+                          {anoApprovalGate.ready ? '● 4. ANO Final Approval' : '4. ANO Final Approval'}
                         </div>
-                        <div style={{ fontSize: '0.68rem', color: 'var(--color-text-secondary)' }}>Associate NCC Officer</div>
+                        <div style={{ fontSize: '0.68rem', color: 'var(--color-text-secondary)' }}>
+                          {anoApprovalGate.ready ? 'Final approval available' : `Pending: ${anoApprovalGate.pendingStage}`}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1053,56 +1061,12 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                 </div>
               </div>
 
-              {/* Biometric Status Section (Phase 8 Validation) */}
+              {/* Biometric availability is informational and independent of enrollment metadata. */}
               <div>
                 <h4 style={{ fontSize: '0.85rem', color: 'var(--navy-primary)', letterSpacing: '0.05em', borderBottom: '1px solid var(--color-border)', paddingBottom: '0.4rem', marginBottom: '0.75rem' }}>
-                  BIOMETRIC &amp; FACIAL RECOGNITION STATUS
+                  ATTENDANCE OPTIONS
                 </h4>
-                {viewCadetDossier.biometricTemplate ? (
-                  <div
-                    style={{
-                      backgroundColor: 'var(--color-success-soft)',
-                      border: '1px solid var(--color-success-border)',
-                      borderRadius: '6px',
-                      padding: '0.85rem 1rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.75rem',
-                    }}
-                  >
-                    <CheckCircle2 size={22} style={{ color: 'var(--color-success)', flexShrink: 0 }} />
-                    <div>
-                      <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-success)' }}>
-                        BIOMETRIC ENROLLMENT METADATA RECORDED
-                      </div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--color-success)', marginTop: '0.15rem' }}>
-                        Enrollment metadata is on record. Quality Score: {(viewCadetDossier.biometricTemplate.qualityScore * 100).toFixed(0)}%. Recorded: {new Date(viewCadetDossier.biometricTemplate.registeredAt).toLocaleDateString()}. Automated attendance remains unavailable.
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    style={{
-                      backgroundColor: 'var(--color-error-soft)',
-                      border: '1px solid var(--color-error-border)',
-                      borderRadius: '6px',
-                      padding: '0.85rem 1rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.75rem',
-                    }}
-                  >
-                    <X size={22} style={{ color: 'var(--color-error)', flexShrink: 0 }} />
-                    <div>
-                      <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-error)' }}>
-                        NO ENROLLMENT METADATA
-                      </div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--color-error)', marginTop: '0.15rem' }}>
-                        Face enrollment is unavailable and is not required. Manual attendance remains the supported muster workflow.
-                      </div>
-                    </div>
-                  </div>
-                )}
+                <BiometricAvailabilityNote />
               </div>
 
               {/* NCC Enrollment Details / Prior Experience */}
@@ -1201,15 +1165,22 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                 Close Dossier
               </button>
 
-              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.5rem' }}>
+                {role === 'ADMIN_ANO' && !dossierApprovalGate?.ready && (
+                  <p role="status" style={{ color: 'var(--navy-text-muted)', fontSize: '0.8rem', margin: 0 }}>
+                    Pending stage: {dossierApprovalGate?.pendingStage}.
+                  </p>
+                )}
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 {role === 'ADMIN_ANO' ? (
                   <>
                     <button
                       onClick={() => void handleFinalApproval(viewCadetDossier)}
-                      disabled={processingCadetId === viewCadetDossier.id}
+                      disabled={processingCadetId === viewCadetDossier.id || !dossierApprovalGate?.ready}
+                      title={dossierApprovalGate?.pendingStage ? `Pending stage: ${dossierApprovalGate.pendingStage}` : undefined}
                       className="btn-primary btn-sm"
                     >
-                      {processingCadetId === viewCadetDossier.id ? 'Processing…' : 'Sanction & Commission (ACTIVE)'}
+                      {processingCadetId === viewCadetDossier.id ? 'Processing…' : 'Final Approval'}
                     </button>
                     <button
                       onClick={() => setActionModal({ type: 'registration', item: viewCadetDossier, action: 'RETURN' })}
@@ -1249,6 +1220,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                     </button>
                   </>
                 )}
+                </div>
               </div>
             </div>
           </div>
