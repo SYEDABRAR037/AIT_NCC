@@ -38,11 +38,66 @@ test('admin directory exposes enrollment availability details without an active 
   assert.match(adminDirectory, /totalActiveCadets !== null \? totalActiveCadets : '—'/);
   assert.match(adminDirectory, /Count includes only CADET accounts with ACTIVE status/);
   assert.match(styles, /\.cadet-directory-scroll\s*\{[^}]*overflow-x:\s*auto/s);
-  assert.match(styles, /\.cadet-directory-table\s*\{[^}]*min-width:\s*1080px/s);
+  assert.match(styles, /\.cadet-directory-table\s*\{[^}]*min-width:\s*1120px/s);
   assert.match(styles, /\.cadet-directory-table th\s*\{[^}]*white-space:\s*normal/s);
-  assert.match(styles, /nth-child\(2\) \{ width: 15%; \}/);
-  assert.match(styles, /nth-child\(5\) \{ width: 8%; \}/);
-  assert.match(styles, /@media \(max-width: 850px\)/);
+  const widths = [...styles.matchAll(/\.cadet-directory-table th:nth-child\(\d+\) \{ width: (\d+%); \}/g)]
+    .map((match) => Number.parseInt(match[1], 10));
+  assert.deepEqual(widths, [19, 15, 13, 8, 18, 27]);
+  assert.equal(widths.reduce((total, width) => total + width, 0), 100);
+  assert.match(styles, /@media \(max-width: 1100px\)/);
+});
+
+test('admin directory has exactly six columns and no mentor or role selector', () => {
+  const table = adminDirectory.match(/<table className="cadet-directory-table"[\s\S]*?<\/table>/)?.[0];
+  assert.ok(table, 'admin directory table is present');
+  const headings = [...table.matchAll(/<th[^>]*>([^<]+)<\/th>/g)].map((match) => match[1].trim());
+  assert.equal(headings.length, 6);
+  assert.deepEqual(headings, [
+    'Cadet / Officer',
+    'Regimental No',
+    'Wing / Platoon',
+    'NCC Rank',
+    'Status',
+    'Admin Actions',
+  ]);
+  assert.match(table, /<td colSpan=\{6\}/);
+  assert.doesNotMatch(table, /Senior Mentor|mentorAssignment|type: 'senior'/i);
+  assert.doesNotMatch(table, /data-label="Role"|type: 'role'|type === 'role'|value="(?:CADET|SENIOR|PLATOON_SENIOR|ADMIN_ANO)"/);
+  assert.doesNotMatch(adminDirectory, /handleAssignSenior|type === 'senior'|handleUpdateRole|type === 'role'/);
+});
+
+test('status labels stay readable while option values retain backend enums and lifecycle rules', () => {
+  const table = adminDirectory.match(/<table className="cadet-directory-table"[\s\S]*?<\/table>/)?.[0] || '';
+  const statusSelect = table.match(/<select\s+className="admin-directory-status-select"[\s\S]*?<\/select>/)?.[0];
+  assert.ok(statusSelect, 'status select is present');
+  for (const [value, label] of [
+    ['UNDER_REVIEW', 'Under review'],
+    ['APPROVED', 'Approved'],
+    ['ACTIVE', 'Active'],
+    ['HOLD', 'On hold'],
+    ['REJECTED', 'Rejected'],
+    ['INACTIVE', 'Inactive — use lifecycle action'],
+    ['PASSED_OUT', 'Passed out — use lifecycle action'],
+  ]) {
+    assert.match(statusSelect, new RegExp(`<option value="${value}"[^>]*>${label}<\\/option>`));
+  }
+  assert.match(statusSelect, /value=\{pendingAction[^\n]+: u\.status\}/);
+  assert.match(statusSelect, /disabled=\{u\.role === 'CADET' && \['INACTIVE', 'PASSED_OUT'\]\.includes\(u\.status\)\}/);
+  assert.match(statusSelect, /disabled=\{u\.role === 'CADET'\}/);
+});
+
+test('admin directory action controls remain wired and use a responsive action grid', () => {
+  const table = adminDirectory.match(/<table className="cadet-directory-table"[\s\S]*?<\/table>/)?.[0] || '';
+  assert.match(table, /className="admin-directory-actions"/);
+  assert.match(table, /setSelectedCadetForProfile\(u\)/);
+  assert.match(table, /handleUpdateStatus\(u\.id, 'APPROVED'\)/);
+  assert.match(table, /action: 'REACTIVATE'/);
+  assert.match(table, /action: 'DEACTIVATE'/);
+  assert.match(table, /setRankTarget\(u\)/);
+  assert.match(table, /Enrollment unavailable/);
+  assert.match(styles, /\.admin-directory-actions\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+  assert.match(styles, /\.admin-directory-action--danger/);
+  assert.match(styles, /\.admin-directory-biometric-status\s*\{\s*grid-column:\s*1 \/ -1;/);
 });
 
 test('unavailable enrollment modal uses accessible design-system dialog and stays camera-free', () => {

@@ -231,7 +231,7 @@ th {
 
 .cadet-directory-table {
   width: 100%;
-  min-width: 1080px;
+  min-width: 1120px;
   table-layout: fixed;
 }
 
@@ -243,14 +243,12 @@ th {
   overflow-wrap: anywhere;
 }
 
-.cadet-directory-table th:nth-child(1) { width: 20%; }
+.cadet-directory-table th:nth-child(1) { width: 19%; }
 .cadet-directory-table th:nth-child(2) { width: 15%; }
-.cadet-directory-table th:nth-child(3) { width: 12%; }
-.cadet-directory-table th:nth-child(4) { width: 12%; }
-.cadet-directory-table th:nth-child(5) { width: 8%; }
-.cadet-directory-table th:nth-child(6) { width: 10%; }
-.cadet-directory-table th:nth-child(7) { width: 10%; }
-.cadet-directory-table th:nth-child(8) { width: 13%; }
+.cadet-directory-table th:nth-child(3) { width: 13%; }
+.cadet-directory-table th:nth-child(4) { width: 8%; }
+.cadet-directory-table th:nth-child(5) { width: 18%; }
+.cadet-directory-table th:nth-child(6) { width: 27%; }
 
 .cadet-directory-table th {
   white-space: normal;
@@ -263,10 +261,21 @@ th {
 
 .cadet-directory-table select {
   max-width: 100%;
-  min-height: 32px;
+  min-height: 40px;
   width: 100%;
   font-size: 0.74rem !important;
   white-space: normal;
+}
+
+.admin-directory-status-select {
+  min-height: 42px !important;
+  padding: 0.4rem 0.55rem !important;
+  border-radius: 6px;
+  background: var(--white-pure);
+  font-size: 0.82rem !important;
+  font-weight: 650;
+  line-height: 1.3;
+  cursor: pointer;
 }
 
 .cadet-directory-table button {
@@ -275,28 +284,48 @@ th {
   text-align: left;
 }
 
+.admin-directory-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 0.45rem;
+}
+
+.admin-directory-actions .admin-directory-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0.4rem 0.5rem;
+  font-size: 0.76rem;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.admin-directory-action--approve,
+.admin-directory-action--reactivate {
+  color: var(--color-background);
+  background: var(--color-success);
+  border-color: var(--color-success);
+}
+
+.admin-directory-action--danger {
+  color: var(--color-error);
+  border-color: var(--color-error);
+}
+
+.admin-directory-biometric-status { grid-column: 1 / -1; }
+
 .cadet-directory-scroll:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
 
-@media (max-width: 1100px) and (min-width: 851px) {
-  .cadet-directory-table { font-size: 0.75rem !important; }
-  .cadet-directory-table th,
-  .cadet-directory-table td { padding: 0.4rem 0.32rem; }
-  .cadet-directory-table th:nth-child(1) { width: 17%; }
-  .cadet-directory-table th:nth-child(2) { width: 12%; }
-  .cadet-directory-table th:nth-child(3) { width: 12%; }
-  .cadet-directory-table th:nth-child(4) { width: 11%; }
-  .cadet-directory-table th:nth-child(5) { width: 6%; }
-  .cadet-directory-table th:nth-child(6) { width: 10%; }
-  .cadet-directory-table th:nth-child(7) { width: 10%; }
-  .cadet-directory-table th:nth-child(8) { width: 22%; }
-  .cadet-directory-table th { white-space: normal; }
-  .cadet-directory-table select { padding: 0.22rem !important; font-size: 0.68rem !important; }
-}
-
-@media (max-width: 850px) {
+@media (max-width: 1100px) {
   .cadet-directory-scroll { overflow: visible; border: 0; background: transparent; }
   .cadet-directory-table,
   .cadet-directory-table tbody { display: block; width: 100%; min-width: 0; }
@@ -332,9 +361,10 @@ th {
   }
   .cadet-directory-table tbody td[colspan] { display: block; text-align: center !important; }
   .cadet-directory-table tbody td[colspan]::before { content: none; }
-  .cadet-directory-table select { min-height: 38px; font-size: 0.78rem !important; }
-  .cadet-directory-table td[data-label="Admin Actions"] > div { width: 100%; display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem !important; }
+  .cadet-directory-table select { min-height: 42px; font-size: 0.8rem !important; }
+  .cadet-directory-table td[data-label="Admin Actions"] > .admin-directory-actions { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cadet-directory-table td[data-label="Admin Actions"] button { justify-content: center; min-height: 36px; }
+  .admin-directory-actions .admin-directory-action { min-height: 42px; font-size: 0.82rem; }
 }
 
 .cadet-active-count { display: inline-flex; align-items: center; gap: 0.65rem; padding: 0.5rem 0.7rem; color: var(--navy-primary); background: var(--color-info-soft); border: 1px solid var(--color-info-border); border-radius: 8px; font-size: 0.85rem; }
