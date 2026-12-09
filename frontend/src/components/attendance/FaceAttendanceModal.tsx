@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle, Clock, ScanFace, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle, ClipboardCheck, Clock, X } from 'lucide-react';
 import { safeApiFetch } from '../../utils/api';
 
 interface FaceAttendanceModalProps {
@@ -28,10 +28,8 @@ interface ManualRosterCadet {
 }
 
 /**
- * The scanner shell remains available for session context, but does not open a
- * camera, load a face model, create descriptors, or call biometric endpoints.
- * Staff use the existing audited manual attendance endpoint until a real
- * recognition and PAD provider is separately cleared and integrated.
+ * This session view is a manual roster only. It does not open a camera, load a
+ * face model, create descriptors, or call biometric endpoints.
  */
 export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
   session,
@@ -141,10 +139,10 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
       style={{ position: 'fixed', inset: 0, zIndex: 1400, display: 'grid', placeItems: 'center', padding: '1rem', background: 'rgba(5, 17, 31, 0.82)' }}
     >
-      <section role="dialog" aria-modal="true" aria-labelledby="attendance-scanner-title" style={{ width: 'min(100%, 760px)', maxHeight: '92vh', overflow: 'auto', padding: '1.25rem', color: 'var(--color-background)', background: 'var(--navy-primary)', border: '1px solid var(--navy-border)', borderRadius: '14px' }}>
+      <section role="dialog" aria-modal="true" aria-labelledby="manual-roster-title" style={{ width: 'min(100%, 760px)', maxHeight: '92vh', overflow: 'auto', padding: '1.25rem', color: 'var(--color-background)', background: 'var(--navy-primary)', border: '1px solid var(--navy-border)', borderRadius: '14px' }}>
         <header style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start' }}>
           <div>
-            <h2 id="attendance-scanner-title" style={{ margin: 0 }}>Attendance session</h2>
+            <h2 id="manual-roster-title" style={{ margin: 0 }}>Manual attendance roster</h2>
             <p style={{ margin: '0.35rem 0 0', color: 'var(--color-disabled)' }}>{session.title} · {session.activity}</p>
             <p style={{ margin: '0.25rem 0 0', color: 'var(--color-disabled)', fontSize: '0.82rem' }}>{session.targetPlatoon || 'Unit Contingent'} · {new Date(session.date).toLocaleDateString()}</p>
           </div>
@@ -154,14 +152,14 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
         <div role="status" style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', margin: '1rem 0', padding: '0.85rem', border: '1px solid rgba(245, 158, 11, 0.5)', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)' }}>
           <AlertTriangle size={20} aria-hidden="true" />
           <div>
-            <strong>Biometric verification unavailable</strong>
-            <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>No technically cleared recognition and presentation-attack provider is connected. This screen does not open the camera or process face data. Use the authorized manual attendance list.</div>
+            <strong>Manual attendance</strong>
+            <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>Use the authorized roster below to record attendance. Manual marking is audited and confirmed by the server.</div>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '0.5rem 0 1rem' }}>
           <div aria-hidden="true" style={{ width: 92, height: 92, flex: '0 0 92px', display: 'grid', placeItems: 'center', borderRadius: '50%', border: '2px dashed var(--color-gold)', color: 'var(--color-gold)' }}>
-            <ScanFace size={40} strokeWidth={1.4} />
+            <ClipboardCheck size={40} strokeWidth={1.4} />
           </div>
           <div>
             <div style={{ fontWeight: 800 }}>MANUAL ATTENDANCE MODE</div>
@@ -174,7 +172,7 @@ export const FaceAttendanceModal: React.FC<FaceAttendanceModalProps> = ({
           <input aria-label="Search eligible cadets" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name or number" style={{ maxWidth: 260, width: '100%', padding: '0.55rem 0.7rem', borderRadius: 6, border: '1px solid var(--navy-border)' }} />
         </div>
 
-        {loadingRoster && <p role="status"><Clock size={15} /> Loading authorized roster…</p>}
+        {loadingRoster && <p role="status"><Clock size={15} /> Loading authorized manual attendance roster…</p>}
         {rosterError && <p role="alert" style={{ color: 'var(--color-error)' }}>{rosterError}</p>}
         {!loadingRoster && !rosterError && (
           <div style={{ display: 'grid', gap: '0.45rem', maxHeight: '34vh', overflowY: 'auto' }}>

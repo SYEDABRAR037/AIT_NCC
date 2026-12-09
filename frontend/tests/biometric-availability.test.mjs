@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { getAnoFinalApprovalGate } from '../src/utils/applicationReviewGate.mjs';
 
 const scanner = readFileSync(new URL('../src/components/attendance/FaceAttendanceModal.tsx', import.meta.url), 'utf8');
 const enrollment = readFileSync(new URL('../src/components/attendance/FaceEnrollmentModal.tsx', import.meta.url), 'utf8');
@@ -13,7 +14,48 @@ test('scanner remains camera-free and uses only the authorized manual attendance
   assert.doesNotMatch(scanner, /getUserMedia|face-api|verify-face|eligible-biometrics|verification-challenge/);
   assert.match(scanner, /eligible-cadets/);
   assert.match(scanner, /sessions\/\$\{session\.id\}\/mark/);
-  assert.match(scanner, /Biometric verification unavailable/);
+  assert.match(scanner, /Manual attendance roster/);
+  assert.match(scanner, /Loading authorized manual attendance roster/);
+  assert.doesNotMatch(scanner, /facial verification|face recognition|biometric attendance/i);
+});
+
+test('final ANO approval requires both current-cycle reviews and ANO_REVIEW status', () => {
+  const senior = { stage: 'SENIOR_REVIEW', action: 'FORWARD', createdAt: '2026-12-01T00:00:00Z' };
+  const platoon = { stage: 'PLATOON_SENIOR_REVIEW', action: 'FORWARD', createdAt: '2026-12-02T00:00:00Z' };
+
+  const noReviews = getAnoFinalApprovalGate({ status: 'UNDER_REVIEW', applicationReviews: [] });
+  assert.equal(noReviews.ready, false);
+  assert.equal(noReviews.pendingStage, 'Senior review');
+
+  const seniorOnly = getAnoFinalApprovalGate({ status: 'UNDER_REVIEW', applicationReviews: [senior] });
+  assert.equal(seniorOnly.ready, false);
+  assert.equal(seniorOnly.pendingStage, 'Platoon Senior review');
+
+  const bothButWrongStatus = getAnoFinalApprovalGate({ status: 'UNDER_REVIEW', applicationReviews: [senior, platoon] });
+  assert.equal(bothButWrongStatus.ready, false);
+  assert.equal(bothButWrongStatus.pendingStage, 'ANO_REVIEW status (current status: UNDER_REVIEW)');
+
+  const ready = getAnoFinalApprovalGate({ status: 'ANO_REVIEW', applicationReviews: [senior, platoon] });
+  assert.equal(ready.ready, true);
+  assert.equal(ready.pendingStage, null);
+
+  const returnedCycle = getAnoFinalApprovalGate({
+    status: 'UNDER_REVIEW',
+    applicationReviews: [senior, platoon, { stage: 'ANO_REVIEW', action: 'RETURN', createdAt: '2026-12-03T00:00:00Z' }],
+  });
+  assert.equal(returnedCycle.ready, false);
+  assert.equal(returnedCycle.pendingStage, 'Senior review');
+});
+
+test('queue card, dossier and final approval handler share the same approval gate', () => {
+  const approvals = readFileSync(new URL('../src/components/shells/ApprovalCenterView.tsx', import.meta.url), 'utf8');
+  assert.match(approvals, /getAnoFinalApprovalGate\(cadet\)/);
+  assert.match(approvals, /if \(!approvalGate\.ready\)[\s\S]*Pending stage:/);
+  assert.match(approvals, /disabled=\{processingCadetId === cadet\.id \|\| !anoApprovalGate\.ready\}/);
+  assert.match(approvals, /disabled=\{processingCadetId === viewCadetDossier\.id \|\| !dossierApprovalGate\?\.ready\}/);
+  assert.match(approvals, /Pending stage: \{anoApprovalGate\.pendingStage\}/);
+  assert.match(approvals, /'Final Approval'/);
+  assert.doesNotMatch(approvals, /Sanction & Commission \(ACTIVE\)/);
 });
 
 test('enrollment does not open camera or submit templates and explains technical provider readiness', () => {
@@ -23,6 +65,25 @@ test('enrollment does not open camera or submit templates and explains technical
   assert.match(enrollment, /Camera access remains off/);
   assert.match(enrollment, /does not request camera permission, capture images or descriptors/);
   assert.match(enrollment, /does not request camera permission, capture images or descriptors,[\s\S]*or send or store biometric data/);
+});
+
+test('approval views never imply biometric readiness or require enrollment', () => {
+  const approvals = readFileSync(new URL('../src/components/shells/ApprovalCenterView.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(approvals, /Face Not Registered|Biometrics Ready|qualityScore|registeredAt|biometricTemplate/);
+  assert.equal((approvals.match(/BiometricAvailabilityNote \/>/g) || []).length, 2);
+  assert.match(approvals, /Biometric enrollment and automated verification are currently unavailable\. Biometric enrollment is not required\. Manual attendance remains supported\./);
+});
+
+test('attendance shell advertises the manual roster and preserves the manual attendance component', () => {
+  assert.match(adminDirectory, /name: 'Manual Attendance'/);
+  assert.match(adminDirectory, /Squad Attendance<\/h2>/);
+  assert.match(adminDirectory, /Platoon Attendance<\/h2>/);
+  assert.match(adminDirectory, /OPEN MANUAL ROSTER/);
+  assert.match(adminDirectory, /<ClipboardCheck size=\{14\}/);
+  assert.match(adminDirectory, /Loading manual attendance roster/);
+  assert.doesNotMatch(adminDirectory, /Attendance Scanner|Squad Attendance &amp; Biometrics|Platoon Attendance & Biometrics|LIVE FACE SCANNER|OPEN FACIAL SCANNER|verify facial biometrics/);
+  assert.match(scanner, /sessions\/\$\{session\.id\}\/mark/);
+  assert.match(scanner, /sessions\/\$\{session\.id\}\/end/);
 });
 
 test('homepage does not promise active biometric enrollment', () => {

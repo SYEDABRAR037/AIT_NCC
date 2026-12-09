@@ -17,7 +17,7 @@ import {
   XCircle,
   AlertTriangle,
   User,
-  Camera,
+  ClipboardCheck,
   Check,
   X,
   Eye,
@@ -168,7 +168,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
   const [eligibleCadetCount, setEligibleCadetCount] = useState<number | null>(null);
   const [eligibilityLoading, setEligibilityLoading] = useState(false);
   const [eligibilityError, setEligibilityError] = useState(false);
-  const [biometricCameraActive, setBiometricCameraActive] = useState(false);
+  const [manualRosterOpen, setManualRosterOpen] = useState(false);
   const [enrollCadetTarget, setEnrollCadetTarget] = useState<any | null>(null);
 
   useEffect(() => {
@@ -546,7 +546,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
         fetchAttendanceSessions();
         if (data.session) {
           setSelectedAttendanceSession(data.session);
-          setBiometricCameraActive(true);
+          setManualRosterOpen(true);
         }
       } else {
         alert(data?.message || 'Failed to create attendance session');
@@ -1054,7 +1054,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             { id: 'approvals', name: 'Central Approval Desk' },
             { id: 'inquiries', name: 'Official Inquiries' },
             { id: 'leave', name: 'Leave Sanctions' },
-            { id: 'attendance', name: 'Attendance Scanner' },
+            { id: 'attendance', name: 'Manual Attendance' },
             { id: 'cadets', name: 'My Platoon Cadets' },
             { id: 'camps', name: 'Camps & Nominations' },
             { id: 'duties', name: 'Duty & Ceremonial Detail' },
@@ -1073,7 +1073,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             { id: 'approvals', name: 'Central Approval Desk' },
             { id: 'inquiries', name: 'Official Inquiries' },
             { id: 'leave', name: 'Leave Sanctions' },
-            { id: 'attendance', name: 'Attendance Scanner' },
+            { id: 'attendance', name: 'Manual Attendance' },
             { id: 'assigned', name: 'My Cadets' },
             { id: 'camps', name: 'Camps & Activities' },
             { id: 'duties', name: 'Duty & Ceremonial Detail' },
@@ -2496,9 +2496,9 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
                   <div>
-                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Squad Attendance &amp; Biometrics</h2>
+                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Squad Attendance</h2>
                     <p style={{ fontSize: '0.9rem', color: 'var(--navy-text-muted)' }}>
-                      Conduct morning muster, schedule physical parades, verify facial biometrics, and track certification eligibility.
+                      Schedule physical parades and record turnout using the authorized manual attendance roster.
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -2511,11 +2511,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     </button>
                     {selectedAttendanceSession && (
                       <button
-                        onClick={() => setBiometricCameraActive(true)}
+                        onClick={() => setManualRosterOpen(true)}
                         className="btn-secondary btn-sm"
                         style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
                       >
-                        <Camera size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'LIVE FACE SCANNER (CAMERA)'}</span>
+                        <ClipboardCheck size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'OPEN MANUAL ROSTER'}</span>
                       </button>
                     )}
                     <button
@@ -2637,11 +2637,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                         </div>
                       </div>
                       <button
-                        onClick={() => setBiometricCameraActive(true)}
+                        onClick={() => setManualRosterOpen(true)}
                         className="btn-secondary btn-sm"
                         style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
                       >
-                        <Camera size={14} /> <span>OPEN FACIAL SCANNER</span>
+                        <ClipboardCheck size={14} /> <span>OPEN MANUAL ROSTER</span>
                       </button>
                     </div>
 
@@ -3128,9 +3128,9 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
                   <div>
-                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Platoon Attendance & Biometrics</h2>
+                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Platoon Attendance</h2>
                     <p style={{ fontSize: '0.9rem', color: 'var(--navy-text-muted)' }}>
-                      Conduct morning muster, schedule physical parades, verify facial biometrics, and track certification eligibility.
+                      Schedule physical parades and record turnout using the authorized manual attendance roster.
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -3143,11 +3143,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     </button>
                     {selectedAttendanceSession && (
                       <button
-                        onClick={() => setBiometricCameraActive(true)}
+                        onClick={() => setManualRosterOpen(true)}
                         className="btn-secondary btn-sm"
                         style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
                       >
-                        <Camera size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'LIVE FACE SCANNER (CAMERA)'}</span>
+                        <ClipboardCheck size={14} /> <span>{selectedAttendanceSession.status === 'CLOSED' ? 'VIEW ABSENT LIST & SUMMARY' : 'OPEN MANUAL ROSTER'}</span>
                       </button>
                     )}
                     <button
@@ -3269,11 +3269,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                         </div>
                       </div>
                       <button
-                        onClick={() => setBiometricCameraActive(true)}
+                        onClick={() => setManualRosterOpen(true)}
                         className="btn-secondary btn-sm"
                         style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
                       >
-                        <Camera size={14} /> <span>OPEN FACIAL SCANNER</span>
+                        <ClipboardCheck size={14} /> <span>OPEN MANUAL ROSTER</span>
                       </button>
                     </div>
 
@@ -4425,9 +4425,9 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
           >
             <div style={{ backgroundColor: 'var(--navy-primary)', color: 'var(--white-pure)', padding: '1rem 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
-                <h3 style={{ fontSize: '1.1rem', color: 'var(--white-pure)', margin: 0 }}>Start Live Attendance Session</h3>
+                <h3 style={{ fontSize: '1.1rem', color: 'var(--white-pure)', margin: 0 }}>Start Manual Attendance Session</h3>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.74rem', color: 'var(--color-disabled)' }}>
-                  Attendance opens in manual mode while biometric verification is unavailable.
+                  Attendance is recorded through the authorized manual roster.
                 </p>
               </div>
               <button onClick={() => setNewAttendanceSessionModal(false)} style={{ background: 'none', border: 'none', color: 'var(--white-pure)', cursor: 'pointer', fontSize: '1.2rem' }}>&times;</button>
@@ -4531,7 +4531,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   disabled={eligibilityLoading || eligibilityError || eligibleCadetCount === null}
                   style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
                 >
-                  <Camera size={14} />
+                  <ClipboardCheck size={14} />
                   <span>START ATTENDANCE SESSION</span>
                 </button>
               </div>
@@ -4540,13 +4540,13 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
         </div>
       )}
 
-      {/* PHASE 11: LIVE FACE ATTENDANCE & BIOMETRIC SCANNER MODAL */}
-      {biometricCameraActive && selectedAttendanceSession && (
-        <Suspense fallback={<div role="status" aria-live="polite">Loading attendance scanner…</div>}>
+      {/* Authorized manual attendance roster */}
+      {manualRosterOpen && selectedAttendanceSession && (
+        <Suspense fallback={<div role="status" aria-live="polite">Loading manual attendance roster…</div>}>
           <FaceAttendanceModal
             session={selectedAttendanceSession}
             token={token || ''}
-            onClose={() => setBiometricCameraActive(false)}
+            onClose={() => setManualRosterOpen(false)}
             onSessionUpdated={() => {
               fetchAttendanceSessions();
               if (selectedAttendanceSession?.id) {
