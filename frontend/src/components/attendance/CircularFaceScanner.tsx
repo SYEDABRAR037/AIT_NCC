@@ -1,0 +1,842 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  ClipboardCheck,
+  Pause,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  Square,
+  UserCheck,
+  Volume2,
+  VolumeX,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { getAuthToken, resolveApiUrl, safeApiFetch } from '../../utils/api';
+import { attendanceMarkFeedback } from '../../utils/nccAttendanceUtils.mjs';
+import { CameraStreamLifecycle } from './cameraStreamLifecycle.mjs';
+import './CircularFaceScanner.css';
+
+export type ScannerUiState =
+  | 'INITIALIZING'
+  | 'READY_TO_SCAN'
+  | 'FACE_DETECTED'
+  | 'VERIFYING'
+  | 'SUCCESS'
+  | 'ALREADY_MARKED'
+  | 'UNKNOWN_FACE'
+  | 'LIVENESS_FAILURE';
+
+interface SessionSummary {
+  id: string;
+  title: string;
+  activity: string;
+  targetPlatoon?: string | null;
+  date: string | Date;
+  expectedCount: number;
+  presentCount: number;
+  status: string;
+}
+
+interface RosterCadet {
+  id: string;
+  fullName: string;
+  regimentalNumber: string;
+  collegeRollNumber?: string | null;
+  platoonName?: string | null;
+  attendanceStatus: string | null;
+}
+
+interface RecentScanEntry {
+  id: string;
+  fullName: string;
+  regimentalNumber: string;
+  platoonName: string;
+  time: string;
+  method: string;
+}
+
+interface CircularFaceScannerProps {
+  session: SessionSummary;
+  onClose: () => void;
+  onSessionUpdated: () => void;
+  onOpenReport?: (sessionId: string) => void;
+}
+
+const SCANNER_COPY: Record<ScannerUiState, { heading: string; detail: string; ringClass: string }> = {
+  INITIALIZING: {
+    heading: 'Initializing camera...',
+    detail: 'Checking biometric provider readiness, session lock, and device permissions.',
+    ringClass: 'state-initializing',
+  },
+  READY_TO_SCAN: {
+    heading: 'Position your face inside the circle.',
+    detail: 'Center one cadet inside the scanning frame with steady lighting.',
+    ringClass: 'state-ready',
+  },
+  FACE_DETECTED: {
+    heading: 'Face detected. Hold still.',
+    detail: 'Validating framing, illumination, sharpness, and single-face visibility...',
+    ringClass: 'state-detected',
+  },
+  VERIFYING: {
+    heading: 'Verifying identity...',
+    detail: 'Running server-side liveness check and 1:1 protected verification...',
+    ringClass: 'state-verifying',
+  },
+  SUCCESS: {
+    heading: 'ATTENDANCE MARKED!',
+    detail: 'Verified and recorded cleanly. Preparing scanner for next cadet...',
+    ringClass: 'state-success',
+  },
+  ALREADY_MARKED: {
+    heading: 'Already marked present.',
+    detail: 'Duplicate attendance prevented cleanly. Ready for next cadet.',
+    ringClass: 'state-warning',
+  },
+  UNKNOWN_FACE: {
+    heading: 'Cadet not recognized.',
+    detail: 'Retry capture or record via authorized manual attendance fallback.',
+    ringClass: 'state-error',
+  },
+  LIVENESS_FAILURE: {
+    heading: 'Unable to verify live presence. Please try again.',
+    detail: 'Presentation attack / spoof suspected or live check failed. Record remains unmarked.',
+    ringClass: 'state-error',
+  },
+};
+
+function playSubtleSuccessTone(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.3);
+  } catch {
+    // Non-critical audio cue
+  }
+}
+
+export const CircularFaceScanner: React.FC<CircularFaceScannerProps> = ({
+  session,
+  onClose,
+  onSessionUpdated,
+  onOpenReport,
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraLifecycleRef = useRef<CameraStreamLifecycle | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const createCameraLifecycle = useCallback(() => {
+    const lifecycle = new CameraStreamLifecycle({
+      mediaDevices: typeof navigator === 'undefined' ? undefined : navigator.mediaDevices,
+      onStream: setCameraStream,
+    });
+    cameraLifecycleRef.current = lifecycle;
+    return lifecycle;
+  }, []);
+  const getCameraLifecycle = useCallback(
+    () => cameraLifecycleRef.current && !cameraLifecycleRef.current.isDisposed
+      ? cameraLifecycleRef.current
+      : createCameraLifecycle(),
+    [createCameraLifecycle],
+  );
+  const [leaseToken, setLeaseToken] = useState<string | null>(null);
+  const [scannerState, setScannerState] = useState<ScannerUiState>('INITIALIZING');
+  const [sessionStatus, setSessionStatus] = useState<string>(session.status || 'ACTIVE');
+  const [providerCleared, setProviderCleared] = useState<boolean>(false);
+  const [lockConflict, setLockConflict] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [manualDrawerOpen, setManualDrawerOpen] = useState<boolean>(false);
+  const [roster, setRoster] = useState<RosterCadet[]>([]);
+  const [rosterSearch, setRosterSearch] = useState<string>('');
+  const [stats, setStats] = useState({
+    expected: session.expectedCount || 0,
+    present: session.presentCount || 0,
+    remaining: Math.max(0, (session.expectedCount || 0) - (session.presentCount || 0)),
+  });
+  const [lastMatched, setLastMatched] = useState<{
+    fullName: string;
+    regimentalNumber: string;
+    platoonName: string;
+    time: string;
+    verificationStatus: string;
+  } | null>(null);
+  const [recentScans, setRecentScans] = useState<RecentScanEntry[]>([]);
+  const [busyAction, setBusyAction] = useState<boolean>(false);
+  const [manualFeedback, setManualFeedback] = useState<string>('');
+  const [localModelReady, setLocalModelReady] = useState(false);
+  const scanInFlightRef = useRef(false);
+
+  const isLocalDevHost = typeof window !== 'undefined'
+    && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  const localVolunteerMode = import.meta.env.DEV
+    && import.meta.env.VITE_LOCAL_BIOMETRIC_VOLUNTEER_MODE === 'true'
+    && isLocalDevHost;
+
+  useEffect(() => {
+    const htmlOverflow = document.documentElement.style.overflow;
+    const bodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = htmlOverflow;
+      document.body.style.overflow = bodyOverflow;
+    };
+  }, []);
+
+  const stopCameraStream = useCallback(() => {
+    cameraLifecycleRef.current?.stop();
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (videoRef.current && cameraStream) {
+      videoRef.current.srcObject = cameraStream;
+    }
+  }, [cameraStream]);
+
+  const refreshLiveData = useCallback(async () => {
+    const [statsRes, rosterRes] = await Promise.all([
+      safeApiFetch(`/api/attendance/sessions/${session.id}/live-stats`),
+      safeApiFetch(`/api/attendance/sessions/${session.id}/eligible-cadets`),
+    ]);
+    if (statsRes.ok && statsRes.data?.stats) {
+      setStats(statsRes.data.stats);
+      if (statsRes.data.sessionStatus) setSessionStatus(statsRes.data.sessionStatus);
+    }
+    if (rosterRes.ok && Array.isArray(rosterRes.data?.cadets)) {
+      setRoster(rosterRes.data.cadets);
+    }
+  }, [session.id]);
+
+  const startCameraIfPermitted = useCallback(async (cleared: boolean, deviceId?: string) => {
+    if (!cleared && !localVolunteerMode) {
+      setCameraError('Camera disabled until biometric recognition and PAD provider clearance are approved.');
+      setScannerState('READY_TO_SCAN');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Browser camera API is unavailable. Use manual attendance fallback.');
+      setScannerState('READY_TO_SCAN');
+      return;
+    }
+    try {
+      const lifecycle = getCameraLifecycle();
+      const stream = await lifecycle.start({
+        video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      if (!stream || !lifecycle.isActive(stream)) return;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (!lifecycle.isActive(stream)) return;
+      setCameras(devices.filter((d) => d.kind === 'videoinput'));
+      setCameraError(null);
+      setScannerState('READY_TO_SCAN');
+    } catch (err: any) {
+      const msg = err?.name === 'NotAllowedError'
+        ? 'Camera permission blocked by browser or site policy. Manual attendance remains ready.'
+        : 'Camera unavailable on this device. Use manual attendance fallback.';
+      setCameraError(msg);
+      setScannerState('READY_TO_SCAN');
+    }
+  }, [getCameraLifecycle, localVolunteerMode]);
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      setScannerState('INITIALIZING');
+      const [policyRes, startRes] = await Promise.all([
+        safeApiFetch('/api/biometric/policy'),
+        safeApiFetch(`/api/attendance/sessions/${session.id}/start`, { method: 'POST', body: JSON.stringify({}) }),
+      ]);
+      if (!active) return;
+
+      const cleared = Boolean(policyRes.ok && policyRes.data?.providerCleared && policyRes.data?.biometricEnabled);
+      setProviderCleared(cleared);
+
+      let scannerAcquired = false;
+      if (!startRes.ok && startRes.status === 409) {
+        setLockConflict(startRes.data?.message || 'Another operator controls this session scanner.');
+        if (startRes.data?.code === 'SESSION_PAUSED') setSessionStatus('PAUSED');
+      } else if (startRes.ok && startRes.data?.session?.status) {
+        setSessionStatus(startRes.data.session.status);
+        scannerAcquired = startRes.data.session.status === 'ACTIVE';
+        setLocalModelReady(Boolean(startRes.data?.localVolunteerBiometric?.available));
+        if (startRes.data?.operatorLock?.leaseToken) {
+          setLeaseToken(startRes.data.operatorLock.leaseToken);
+        }
+      }
+
+      await refreshLiveData();
+      if (scannerAcquired) await startCameraIfPermitted(cleared || (localVolunteerMode && Boolean(startRes.data?.localVolunteerBiometric?.available)));
+      else setScannerState('READY_TO_SCAN');
+    };
+    void init();
+
+    const interval = window.setInterval(() => {
+      void refreshLiveData();
+    }, 8000);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+      cameraLifecycleRef.current?.dispose();
+      cameraLifecycleRef.current = null;
+      if (videoRef.current) videoRef.current.srcObject = null;
+    };
+  }, [localVolunteerMode, refreshLiveData, session.id, startCameraIfPermitted, stopCameraStream]);
+
+  useEffect(() => {
+    if (!leaseToken || sessionStatus !== 'ACTIVE') return;
+    const heartbeatTimer = window.setInterval(async () => {
+      const res = await safeApiFetch(`/api/attendance/sessions/${session.id}/heartbeat`, {
+        method: 'POST',
+        body: JSON.stringify({ leaseToken }),
+      });
+      if (!res.ok && res.status === 409) {
+        setLockConflict(res.data?.message || 'Operator lock expired or superseded.');
+        setLeaseToken(null);
+      }
+    }, 60_000);
+    return () => window.clearInterval(heartbeatTimer);
+  }, [leaseToken, session.id, sessionStatus]);
+
+  const scheduleAutoReady = useCallback(() => {
+    if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = window.setTimeout(() => {
+      setScannerState('READY_TO_SCAN');
+    }, 2400);
+  }, []);
+
+  const handlePauseToggle = async () => {
+    setBusyAction(true);
+    try {
+      const endpoint = sessionStatus === 'PAUSED'
+        ? `/api/attendance/sessions/${session.id}/resume`
+        : `/api/attendance/sessions/${session.id}/pause`;
+      const res = await safeApiFetch(endpoint, { method: 'POST', body: JSON.stringify({}) });
+      if (res.ok && res.data?.session?.status) {
+        setSessionStatus(res.data.session.status);
+        if (res.data.session.status === 'PAUSED') {
+          setLeaseToken(null);
+          stopCameraStream();
+        } else {
+          setLocalModelReady(Boolean(res.data?.localVolunteerBiometric?.available));
+          if (res.data?.operatorLock?.leaseToken) setLeaseToken(res.data.operatorLock.leaseToken);
+          await startCameraIfPermitted(providerCleared || (localVolunteerMode && Boolean(res.data?.localVolunteerBiometric?.available)), selectedDeviceId || undefined);
+        }
+        onSessionUpdated();
+      } else if (!res.ok && res.status === 409) {
+        setLockConflict(res.data?.message || 'Unable to change session state.');
+      }
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleEndSession = async () => {
+    if (busyAction) return;
+    setBusyAction(true);
+    setManualFeedback('');
+    try {
+      stopCameraStream();
+      const res = await safeApiFetch(`/api/attendance/sessions/${session.id}/end`, { method: 'POST' });
+      if (res.ok) {
+        setSessionStatus('CLOSED');
+        onSessionUpdated();
+        onClose();
+        onOpenReport?.(session.id);
+      } else {
+        setManualFeedback(res.data?.message || `Attendance could not be ended (HTTP ${res.status}). Check the connection and retry.`);
+      }
+    } catch (error) {
+      setManualFeedback(error instanceof Error ? `Attendance could not be ended: ${error.message}` : 'Attendance could not be ended. Check the connection and retry.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleManualMark = async (cadet: RosterCadet) => {
+    if (busyAction || sessionStatus !== 'ACTIVE') return;
+    setBusyAction(true);
+    setManualFeedback('');
+    try {
+      const existingStatus = cadet.attendanceStatus;
+      const correctionReason = existingStatus && existingStatus !== 'PRESENT' && existingStatus !== 'MANUAL_PRESENT'
+        ? window.prompt('Enter the reason for correcting this attendance record (at least 8 characters):')?.trim()
+        : undefined;
+      if (existingStatus && existingStatus !== 'PRESENT' && existingStatus !== 'MANUAL_PRESENT' && (!correctionReason || correctionReason.length < 8)) {
+        setManualFeedback('A correction reason of at least 8 characters is required. No change was saved.');
+        return;
+      }
+      const res = await safeApiFetch(`/api/attendance/sessions/${session.id}/mark`, {
+        method: 'PATCH',
+        body: JSON.stringify({ cadetId: cadet.id, status: 'PRESENT', correctionReason }),
+      });
+      if (res.ok && res.data?.success) {
+        if (soundEnabled) playSubtleSuccessTone();
+        const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        setLastMatched({
+          fullName: cadet.fullName,
+          regimentalNumber: cadet.regimentalNumber,
+          platoonName: cadet.platoonName || 'Assigned Platoon',
+          time: nowStr,
+          verificationStatus: 'MANUAL_VERIFIED',
+        });
+        setRecentScans((prev) => [
+          { id: cadet.id, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: nowStr, method: 'MANUAL' },
+          ...prev.slice(0, 5),
+        ]);
+        setScannerState(cadet.attendanceStatus === 'PRESENT' ? 'ALREADY_MARKED' : 'SUCCESS');
+        setManualFeedback(`${cadet.fullName} marked present manually.`);
+        await refreshLiveData();
+        onSessionUpdated();
+        scheduleAutoReady();
+      } else {
+        setManualFeedback(attendanceMarkFeedback({ status: res.status, data: res.data }));
+        if (res.data?.code === 'ALREADY_MARKED') await refreshLiveData();
+      }
+    } catch (error) {
+      setManualFeedback(attendanceMarkFeedback({ data: { message: error instanceof Error ? error.message : undefined } }));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!localVolunteerMode || !localModelReady || !cameraStream || sessionStatus !== 'ACTIVE' || manualDrawerOpen) return;
+    const timer = window.setInterval(async () => {
+      const video = videoRef.current;
+      if (scanInFlightRef.current || busyAction || scannerState !== 'READY_TO_SCAN' || !video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      scanInFlightRef.current = true;
+      setScannerState('FACE_DETECTED');
+      try {
+        const captured: Blob[] = [];
+        for (let index = 0; index < 3; index++) {
+          const canvas = document.createElement('canvas');
+          canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+          const context = canvas.getContext('2d');
+          if (!context || !canvas.width || !canvas.height) throw new Error('Camera frame is not ready.');
+          context.drawImage(video, 0, 0, canvas.width, canvas.height);
+          captured.push(await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Unable to capture scan frame.')), 'image/jpeg', 0.88)));
+          if (index < 2) await new Promise((resolve) => window.setTimeout(resolve, 180));
+        }
+        setScannerState('VERIFYING');
+        const form = new FormData();
+        if (!leaseToken) throw new Error('Scanner lease is unavailable. Reopen the active session to acquire scanner control.');
+        form.append('leaseToken', leaseToken);
+        captured.forEach((frame, index) => form.append('frames', frame, `scan-${index + 1}.jpg`));
+        const response = await fetch(resolveApiUrl(`/api/attendance/sessions/${session.id}/scan`), {
+          method: 'POST', headers: { Authorization: `Bearer ${getAuthToken() || ''}` }, body: form,
+        });
+        const data = await response.json();
+        if (response.ok && data?.success && data?.record?.cadet) {
+          const cadet = data.record.cadet;
+          const now = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          setLastMatched({ fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || 'Assigned Platoon', time: now, verificationStatus: 'SERVER_VERIFIED' });
+          setRecentScans((previous) => [{ id: cadet.id, fullName: cadet.fullName, regimentalNumber: cadet.regimentalNumber, platoonName: cadet.platoonName || '-', time: now, method: 'FACE' }, ...previous.slice(0, 5)]);
+          setManualFeedback(`${cadet.fullName} — Marked Present`);
+          setScannerState('SUCCESS');
+          if (soundEnabled) playSubtleSuccessTone();
+          await refreshLiveData(); onSessionUpdated();
+        } else if (data?.code === 'ALREADY_MARKED' || data?.duplicate) {
+          setScannerState('ALREADY_MARKED');
+          await refreshLiveData();
+        } else if (data?.code === 'LIVENESS_FAILED') {
+          setManualFeedback('Liveness could not be confirmed. No attendance was written.'); setScannerState('LIVENESS_FAILURE');
+        } else {
+          setManualFeedback(data?.message || 'No confident identity match. Use manual attendance if needed.'); setScannerState('UNKNOWN_FACE');
+        }
+        scheduleAutoReady();
+      } catch (error) {
+        setManualFeedback(error instanceof Error ? error.message : 'Face scan failed. Manual attendance remains available.');
+        setScannerState('UNKNOWN_FACE'); scheduleAutoReady();
+      } finally { scanInFlightRef.current = false; }
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [busyAction, cameraStream, leaseToken, localModelReady, localVolunteerMode, manualDrawerOpen, onSessionUpdated, refreshLiveData, scheduleAutoReady, scannerState, session.id, sessionStatus, soundEnabled]);
+
+  // Local development simulator ONLY (never runs biometric acceptance on staging/production)
+  const triggerLocalSimulationState = (target: 'VERIFIED' | 'ALREADY_MARKED' | 'UNKNOWN' | 'LIVENESS') => {
+    if (!isLocalDevHost) return;
+    setScannerState('FACE_DETECTED');
+    window.setTimeout(() => {
+      setScannerState('VERIFYING');
+      window.setTimeout(() => {
+        if (target === 'LIVENESS') { setScannerState('LIVENESS_FAILURE'); return; }
+        if (target === 'UNKNOWN') { setScannerState('UNKNOWN_FACE'); return; }
+        if (target === 'ALREADY_MARKED') { setScannerState('ALREADY_MARKED'); scheduleAutoReady(); return; }
+        const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        setLastMatched({
+          fullName: 'Synthetic Demo Cadet',
+          regimentalNumber: 'SYNTH-TEST-001',
+          platoonName: session.targetPlatoon || 'Alpha',
+          time: nowStr,
+          verificationStatus: 'DEMO_SIMULATION_ONLY',
+        });
+        if (soundEnabled) playSubtleSuccessTone();
+        setScannerState('SUCCESS');
+        scheduleAutoReady();
+      }, 650);
+    }, 450);
+  };
+
+  const copy = SCANNER_COPY[scannerState];
+  const filteredRoster = roster.filter((c) => {
+    const q = rosterSearch.trim().toLowerCase();
+    if (!q) return true;
+    return [c.fullName, c.regimentalNumber, c.collegeRollNumber || ''].some((v) => v.toLowerCase().includes(q));
+  });
+
+  return (
+    <div className="circular-scanner-backdrop" role="dialog" aria-modal="true" aria-label="Attendance Scanner Station">
+      <div className="circular-scanner-shell">
+        <header className="circular-scanner-header">
+          <div>
+            <div style={{ fontSize: '0.72rem', letterSpacing: '0.08em', color: '#86efac', fontWeight: 700 }}>
+              NCC ATTENDANCE STATION · {sessionStatus}
+            </div>
+            <h2 style={{ margin: '0.15rem 0 0', fontSize: '1.1rem', color: '#f8fafc' }}>{session.title}</h2>
+            <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+              {session.activity} · {session.targetPlatoon || 'Unit Contingent'}
+            </div>
+          </div>
+
+          <div className="circular-scanner-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((s) => !s)}
+              className="btn-secondary btn-sm"
+              style={{ background: '#17202e', color: '#cbd5e1', borderColor: '#2c3a4f' }}
+              title={soundEnabled ? 'Mute chime' : 'Enable chime'}
+            >
+              {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+            </button>
+            <button
+              type="button"
+              onClick={handlePauseToggle}
+              disabled={busyAction || sessionStatus === 'CLOSED'}
+              className="btn-secondary btn-sm"
+              style={{ background: '#17202e', color: '#fcd34d', borderColor: '#3f3520', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+            >
+              {sessionStatus === 'PAUSED' ? <Play size={14} /> : <Pause size={14} />}
+              <span>{sessionStatus === 'PAUSED' ? 'Resume' : 'Pause'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleEndSession}
+              disabled={busyAction || sessionStatus === 'CLOSED'}
+              className="btn-primary btn-sm"
+              style={{ background: '#b91c1c', borderColor: '#dc2626', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+            >
+              <Square size={13} />
+              <span>End Attendance</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { stopCameraStream(); onClose(); }}
+              style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '0.3rem' }}
+              aria-label="Close scanner"
+            >
+              <X size={20} />
+            </button>
+          </div>
+        </header>
+
+        {lockConflict && (
+          <div style={{ background: '#3b1d1d', color: '#fecaca', padding: '0.7rem 1.35rem', fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <ShieldAlert size={16} />
+            <span>{lockConflict} Concurrent scanner control is restricted to one authorized operator.</span>
+          </div>
+        )}
+        {manualFeedback && <div role="status" aria-live="polite" style={{ background: '#17202e', color: '#e2e8f0', padding: '0.65rem 1.35rem', fontSize: '0.84rem' }}>{manualFeedback}</div>}
+
+        <div className="circular-scanner-body">
+          {/* Left: Large Circular Camera Viewport */}
+          <div className="circular-viewport-stage">
+            <div className="circular-ring-wrapper">
+              <div className={`circular-ring-border ${copy.ringClass}`} />
+              <div className="circular-camera-mask">
+                {cameraStream ? (
+                  <video ref={videoRef} autoPlay playsInline muted className="circular-camera-video" />
+                ) : (
+                  <div style={{ textAlign: 'center', padding: '1.5rem', color: '#94a3b8' }}>
+                    {scannerState === 'SUCCESS' ? (
+                      <CheckCircle2 size={54} color="#22c55e" />
+                    ) : scannerState === 'LIVENESS_FAILURE' || scannerState === 'UNKNOWN_FACE' ? (
+                      <XCircle size={54} color="#ef4444" />
+                    ) : scannerState === 'ALREADY_MARKED' ? (
+                      <AlertTriangle size={50} color="#f59e0b" />
+                    ) : (
+                      <Camera size={46} color="#64748b" />
+                    )}
+                    <div style={{ marginTop: '0.65rem', fontSize: '0.78rem', lineHeight: 1.45 }}>
+                      {(providerCleared || (localVolunteerMode && localModelReady))
+                        ? cameraError || 'Camera preview standing by'
+                        : 'Biometric recognition disabled pending provider security clearance'}
+                    </div>
+                  </div>
+                )}
+                {(scannerState === 'FACE_DETECTED' || scannerState === 'VERIFYING') && <div className="circular-scan-beam" />}
+              </div>
+            </div>
+
+            <div style={{ textAlign: 'center', maxWidth: '460px' }}>
+              <div
+                style={{
+                  fontSize: '1.22rem',
+                  fontWeight: 800,
+                  color: scannerState === 'SUCCESS'
+                    ? '#4ade80'
+                    : scannerState === 'UNKNOWN_FACE' || scannerState === 'LIVENESS_FAILURE'
+                      ? '#fca5a5'
+                      : scannerState === 'ALREADY_MARKED' || scannerState === 'VERIFYING'
+                        ? '#fcd34d'
+                        : '#f8fafc',
+                }}
+              >
+                {copy.heading}
+              </div>
+              <p style={{ margin: '0.35rem 0 0', fontSize: '0.84rem', color: '#94a3b8' }}>
+                {localVolunteerMode ? 'Local volunteer only: server-side PAD and a 2-of-3 frame identity vote. Production biometric attendance remains disabled.' : copy.detail}
+              </p>
+            </div>
+
+            <div className="circular-quality-pills">
+              <span className={`circular-quality-pill ${cameraStream ? 'ok' : 'warn'}`}>
+                Camera: {cameraStream ? 'Live' : 'Manual / Safe Mode'}
+              </span>
+              <span className={`circular-quality-pill ${providerCleared || (localVolunteerMode && localModelReady) ? 'ok' : 'warn'}`}>
+                Biometric Provider: {providerCleared ? 'Cleared' : localVolunteerMode && localModelReady ? 'Local volunteer mode' : 'Unavailable'}
+              </span>
+              <span className="circular-quality-pill">Session: {sessionStatus}</span>
+            </div>
+
+            <button type="button" className="btn-secondary btn-sm" onClick={() => { stopCameraStream(); setManualDrawerOpen(true); }}>
+              <ClipboardCheck size={14} /> Switch to Manual
+            </button>
+
+            {cameraError && (providerCleared || (localVolunteerMode && localModelReady)) && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={() => void startCameraIfPermitted(true, selectedDeviceId || undefined)}
+              >
+                <RefreshCw size={14} /> Retry Camera
+              </button>
+            )}
+
+            {cameras.length > 1 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
+                <label htmlFor="scanner-camera-select" style={{ color: '#94a3b8' }}>Camera:</label>
+                <select
+                  id="scanner-camera-select"
+                  value={selectedDeviceId}
+                  onChange={(e) => {
+                    setSelectedDeviceId(e.target.value);
+                    void startCameraIfPermitted(providerCleared || (localVolunteerMode && localModelReady), e.target.value);
+                  }}
+                  style={{ background: '#161f2c', color: '#e6edf3', border: '1px solid #2c3a4f', borderRadius: '6px', padding: '0.3rem 0.5rem' }}
+                >
+                  {cameras.map((cam, idx) => (
+                    <option key={cam.deviceId} value={cam.deviceId}>
+                      {cam.label || `Camera ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {(scannerState === 'UNKNOWN_FACE' || scannerState === 'LIVENESS_FAILURE') && (
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setScannerState('READY_TO_SCAN')}
+                  className="btn-secondary btn-sm"
+                  style={{ background: '#1e293b', color: '#f8fafc', borderColor: '#334155', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                >
+                  <RefreshCw size={14} /> Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManualDrawerOpen(true)}
+                  className="btn-primary btn-sm"
+                  style={{ background: '#15803d', borderColor: '#22c55e', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                >
+                  <ClipboardCheck size={14} /> Manual Fallback
+                </button>
+              </div>
+            )}
+
+            {isLocalDevHost && (
+              <div style={{ borderTop: '1px solid #1e293b', paddingTop: '0.75rem', width: '100%', textAlign: 'center' }}>
+                <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginBottom: '0.45rem' }}>
+                  LOCAL DEV SYNTHETIC FIXTURE PREVIEW (NOT REAL RECOGNITION)
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                  <button type="button" onClick={() => triggerLocalSimulationState('VERIFIED')} className="btn-secondary btn-sm">Sim Success</button>
+                  <button type="button" onClick={() => triggerLocalSimulationState('ALREADY_MARKED')} className="btn-secondary btn-sm">Sim Duplicate</button>
+                  <button type="button" onClick={() => triggerLocalSimulationState('UNKNOWN')} className="btn-secondary btn-sm">Sim Unknown</button>
+                  <button type="button" onClick={() => triggerLocalSimulationState('LIVENESS')} className="btn-secondary btn-sm">Sim Liveness Fail</button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right: Telemetry, Last Scan, Recent Scans & Authorized Manual Roster */}
+          <div className="circular-side-panel">
+            <div className="circular-panel-card">
+              <div className="circular-stat-grid">
+                <div className="circular-stat-box">
+                  <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>EXPECTED</div>
+                  <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#e2e8f0' }}>{stats.expected}</div>
+                </div>
+                <div className="circular-stat-box">
+                  <div style={{ fontSize: '0.7rem', color: '#86efac' }}>PRESENT</div>
+                  <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#22c55e' }}>{stats.present}</div>
+                </div>
+                <div className="circular-stat-box">
+                  <div style={{ fontSize: '0.7rem', color: '#fcd34d' }}>REMAINING</div>
+                  <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#f59e0b' }}>{stats.remaining}</div>
+                </div>
+              </div>
+            </div>
+
+            {lastMatched && (
+              <div className="circular-panel-card" style={{ borderColor: '#166534', background: '#0e1b16' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4ade80' }}>LATEST CONFIRMATION</div>
+                <div style={{ fontSize: '1rem', fontWeight: 700, marginTop: '0.2rem' }}>{lastMatched.fullName}</div>
+                <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
+                  {lastMatched.regimentalNumber} · {lastMatched.platoonName}
+                </div>
+                <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: '0.25rem' }}>
+                  {lastMatched.time} · {lastMatched.verificationStatus}
+                </div>
+              </div>
+            )}
+
+            <div className="circular-panel-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
+                <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#cbd5e1' }}>
+                  AUTHORIZED MANUAL FALLBACK ROSTER
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setManualDrawerOpen((v) => !v)}
+                  style={{ background: 'none', border: 'none', color: '#86efac', fontSize: '0.75rem', cursor: 'pointer' }}
+                >
+                  {manualDrawerOpen ? 'Compact' : 'Expand'}
+                </button>
+              </div>
+              <input
+                type="search"
+                placeholder="Search cadet name / regimental no..."
+                value={rosterSearch}
+                onChange={(e) => setRosterSearch(e.target.value)}
+                style={{
+                  width: '100%',
+                  background: '#0c1118',
+                  color: '#e6edf3',
+                  border: '1px solid #293548',
+                  borderRadius: '6px',
+                  padding: '0.45rem 0.65rem',
+                  fontSize: '0.82rem',
+                  marginBottom: '0.6rem',
+                }}
+              />
+              <div style={{ maxHeight: manualDrawerOpen ? '280px' : '170px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                {filteredRoster.length === 0 ? (
+                  <div style={{ fontSize: '0.8rem', color: '#64748b', textAlign: 'center', padding: '0.8rem' }}>
+                    No eligible cadets match your filter.
+                  </div>
+                ) : (
+                  filteredRoster.map((cadet) => {
+                    const marked = cadet.attendanceStatus === 'PRESENT' || cadet.attendanceStatus === 'MANUAL_PRESENT';
+                    return (
+                      <div
+                        key={cadet.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '0.5rem',
+                          padding: '0.45rem 0.6rem',
+                          borderRadius: '8px',
+                          background: '#0c1118',
+                          border: '1px solid #1e293b',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '0.82rem', fontWeight: 600, color: '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {cadet.fullName}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+                            {cadet.regimentalNumber} · {cadet.platoonName || 'Unassigned'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyAction || marked || sessionStatus !== 'ACTIVE'}
+                          onClick={() => handleManualMark(cadet)}
+                          className="btn-primary btn-sm"
+                          style={{
+                            padding: '0.28rem 0.55rem',
+                            fontSize: '0.73rem',
+                            background: marked ? '#14532d' : '#1d4ed8',
+                            borderColor: marked ? '#22c55e' : '#3b82f6',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.25rem',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <UserCheck size={12} />
+                          <span>{marked ? 'Present' : 'Mark'}</span>
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {recentScans.length > 0 && (
+              <div className="circular-panel-card">
+                <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#94a3b8', marginBottom: '0.45rem' }}>
+                  RECENT ACTIVITY
+                </div>
+                {recentScans.map((entry) => (
+                  <div key={`${entry.id}-${entry.time}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', padding: '0.25rem 0', borderBottom: '1px solid #1e293b' }}>
+                    <span>{entry.fullName} ({entry.regimentalNumber})</span>
+                    <span style={{ color: '#86efac' }}>{entry.time} · {entry.method}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
