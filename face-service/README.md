@@ -103,7 +103,11 @@ session-scoped in-memory gallery of only currently authorized, enrolled,
 consenting, non-leave cadets. Scanning requires a 2-of-3 server-side identity
 vote before it calls the canonical attendance write service. Gallery expiry,
 session closure, and current consent/scope checks fail closed. Manual attendance
-is independent of the face service.
+is independent of the face service. The local-only enrollment API is
+`POST /api/attendance/biometrics/volunteer/enroll`; it requires five JPEG
+samples, an authenticated authorized operator, current subject-authored consent,
+and the same local-runtime/database gate. The separate legacy enrollment APIs
+continue to fail closed.
 
 ## Verification limits
 

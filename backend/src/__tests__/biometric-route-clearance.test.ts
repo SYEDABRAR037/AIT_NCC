@@ -15,6 +15,7 @@ const requiredGatedPaths = [
   "'/sessions/:sessionId/verify-face'",
   "'/sessions/:sessionId/eligible-biometrics'",
   "'/biometrics/enroll'",
+  "'/biometrics/volunteer/enroll'",
   "'/biometrics/roster'",
 ];
 

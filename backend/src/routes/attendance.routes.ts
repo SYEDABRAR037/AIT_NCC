@@ -22,7 +22,7 @@ import {
   getSessionLiveStats,
   setAttendanceSessionPaused,
 } from '../controllers/attendance.controller';
-import { scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
+import { enrollVolunteerFace, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
 import {
   correctAttendanceRecord,
   getAttendanceHistory,
@@ -80,6 +80,13 @@ router.post(
   denyUnclearedBiometricProvider,
   biometricFrames,
   scanVolunteerFaceAttendance,
+);
+router.post(
+  '/biometrics/volunteer/enroll',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  denyUnclearedBiometricProvider,
+  biometricFrames,
+  enrollVolunteerFace,
 );
 router.get('/sessions/:sessionId/report', requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']), getSessionFullReport);
 router.post('/sessions/:sessionId/correct', requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']), correctAttendanceRecord);
