@@ -6,15 +6,17 @@ const HOSTED_RUNTIME_MARKERS = [
 
 type RuntimeEnvironment = Record<string, string | undefined>;
 
-function parsePostgresTarget(value: string | undefined): { host: string; database: string } | null {
+function parsePostgresTarget(value: string | undefined): { host: string; port: number; database: string } | null {
   if (!value) return null;
   try {
     const url = new URL(value);
     if (!['postgres:', 'postgresql:'].includes(url.protocol)) return null;
     const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const port = url.port ? Number(url.port) : 5432;
     const database = decodeURIComponent(url.pathname.replace(/^\//, '')).trim();
-    if (!database || !['localhost', '127.0.0.1', '::1'].includes(host)) return null;
-    return { host, database };
+    if (!database || !Number.isInteger(port) || port < 1 || port > 65535
+      || !['localhost', '127.0.0.1', '::1'].includes(host)) return null;
+    return { host, port, database };
   } catch {
     return null;
   }
@@ -28,7 +30,10 @@ function parsePostgresTarget(value: string | undefined): { host: string; databas
 export function hasIsolatedLoopbackBiometricDatabase(env: RuntimeEnvironment = process.env): boolean {
   const runtime = parsePostgresTarget(env.DATABASE_URL);
   const direct = parsePostgresTarget(env.DIRECT_URL);
-  return Boolean(runtime && direct && runtime.database === direct.database);
+  return Boolean(runtime && direct
+    && runtime.host === direct.host
+    && runtime.port === direct.port
+    && runtime.database === direct.database);
 }
 
 export function isLocalBiometricVolunteerRuntime(env: RuntimeEnvironment = process.env): boolean {

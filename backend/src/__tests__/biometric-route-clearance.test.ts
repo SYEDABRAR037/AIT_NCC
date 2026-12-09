@@ -3,6 +3,7 @@ import assert from 'assert';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { denyUnclearedBiometricProvider } from '../middleware/biometricProviderClearance';
+import { hasIsolatedLoopbackBiometricDatabase } from '../services/biometricRuntimePolicy.service';
 import { prisma } from '../db';
 import { getApplicationDetails, getPendingApplications } from '../controllers/review.controller';
 import { listUsers } from '../controllers/admin.controller';
@@ -62,6 +63,39 @@ const deploymentMarkerNames = [
   'WEBSITE_INSTANCE_ID', 'FLY_APP_NAME', 'RAILWAY_ENVIRONMENT',
 ];
 const previousDeploymentMarkers = Object.fromEntries(deploymentMarkerNames.map((name) => [name, process.env[name]]));
+
+const databaseTarget = (host: string, port: number | null, database: string) =>
+  `postgresql://synthetic:synthetic@${host}${port === null ? '' : `:${port}`}/${database}`;
+const isolatedDatabase = (databaseUrl: string, directUrl: string) =>
+  hasIsolatedLoopbackBiometricDatabase({ DATABASE_URL: databaseUrl, DIRECT_URL: directUrl });
+
+assert.equal(
+  isolatedDatabase(databaseTarget('127.0.0.1', 5432, 'ncc_face_volunteer'), databaseTarget('127.0.0.1', 5432, 'ncc_face_volunteer')),
+  true,
+  'same loopback host, port, and database are accepted',
+);
+assert.equal(
+  isolatedDatabase(databaseTarget('127.0.0.1', 5432, 'ncc_face_volunteer'), databaseTarget('127.0.0.1', 5433, 'ncc_face_volunteer')),
+  false,
+  'matching database names on different ports are rejected',
+);
+assert.equal(
+  isolatedDatabase(databaseTarget('127.0.0.1', 5432, 'ncc_face_volunteer'), databaseTarget('localhost', 5432, 'ncc_face_volunteer')),
+  false,
+  'matching database names on different loopback hostnames are rejected',
+);
+assert.equal(
+  isolatedDatabase(databaseTarget('127.0.0.1', null, 'ncc_face_volunteer'), databaseTarget('127.0.0.1', 5432, 'ncc_face_volunteer')),
+  true,
+  'an omitted port and explicit PostgreSQL default port identify the same target',
+);
+assert.equal(
+  isolatedDatabase(databaseTarget('db.example.test', 5432, 'ncc_face_volunteer'), databaseTarget('db.example.test', 5432, 'ncc_face_volunteer')),
+  false,
+  'remote PostgreSQL targets are rejected',
+);
+assert.equal(isolatedDatabase('', databaseTarget('127.0.0.1', 5432, 'ncc_face_volunteer')), false,
+  'missing database URLs fail closed');
 try {
   for (const value of ['true', 'false', '1', '']) {
     process.env.ENABLE_BIOMETRIC_ATTENDANCE = value;
@@ -83,7 +117,7 @@ try {
   process.env.BIOMETRICS_ENABLED = 'true';
   process.env.BIOMETRIC_LOCAL_VOLUNTEER_MODE = 'true';
   process.env.DATABASE_URL = 'postgresql://synthetic:synthetic@127.0.0.1:5432/ncc_face_volunteer';
-  process.env.DIRECT_URL = 'postgresql://synthetic:synthetic@localhost:5432/ncc_face_volunteer';
+  process.env.DIRECT_URL = 'postgresql://synthetic:synthetic@127.0.0.1:5432/ncc_face_volunteer';
   deploymentMarkerNames.forEach((name) => delete process.env[name]);
   let localNextCalled = false;
   denyUnclearedBiometricProvider({} as any, createClearanceResponse() as any, (() => { localNextCalled = true; }) as any);
