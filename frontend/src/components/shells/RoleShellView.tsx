@@ -192,7 +192,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     return () => { cancelled = true; };
   }, [newAttendanceSessionModal, attendanceForm.activity, attendanceForm.date, attendanceForm.targetPlatoon]);
   // Inline confirm state for accidental-change-prone dropdowns
-  const [pendingAction, setPendingAction] = useState<{ userId: string; userName: string; type: 'role' | 'status' | 'platoon' | 'senior'; value: string } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ userId: string; type: 'role' | 'status' | 'platoon'; value: string } | null>(null);
 
   // Notification Gateway State
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -410,24 +410,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       }
     } catch (err) {
       console.error('Fetch pending reviews error:', err);
-    }
-  };
-
-  // Assign Cadet to Senior Mentor
-  const handleAssignSenior = async (cadetId: string, seniorId: string) => {
-    try {
-      const { ok, data } = await safeApiFetch('/api/admin/assignments/senior', {
-        method: 'POST',
-        body: JSON.stringify({ cadetId, seniorId }),
-      });
-      if (ok && data?.success) {
-        fetchAdminUsers();
-        fetchSeniorCadets();
-      } else {
-        alert(data?.message || 'Assignment failed');
-      }
-    } catch (err) {
-      console.error('Assign senior error:', err);
     }
   };
 
@@ -933,7 +915,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     if (type === 'role') await handleUpdateRole(userId, value);
     else if (type === 'status') await handleUpdateStatus(userId, value);
     else if (type === 'platoon') await handleTransferPlatoon(userId, value);
-    else if (type === 'senior') await handleAssignSenior(userId, value);
   };
 
 
@@ -1672,7 +1653,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                         <th style={{ padding: '0.45rem 0.35rem' }}>Cadet / Officer</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Regimental No</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Wing / Platoon</th>
-                        <th style={{ padding: '0.45rem 0.35rem' }}>Senior Mentor</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>NCC Rank</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Role</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Status</th>
@@ -1682,7 +1662,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     <tbody>
                       {usersList.length === 0 ? (
                         <tr>
-                          <td colSpan={8} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--navy-text-muted)' }}>
+                          <td colSpan={7} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--navy-text-muted)' }}>
                             <Users size={36} style={{ margin: '0 auto 0.75rem', opacity: 0.35, color: 'var(--navy-primary)' }} />
                             <div style={{ fontWeight: 700, fontSize: '1.05rem', color: 'var(--navy-primary)', marginBottom: '0.25rem' }}>
                               No Cadets Found
@@ -1708,32 +1688,12 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                           <td data-label="Wing / Platoon" style={{ padding: '0.45rem 0.35rem' }}>
                             <select
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'platoon' ? pendingAction.value : (u.platoonName || 'Senior Division')}
-                              onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'platoon', value: e.target.value })}
+                              onChange={(e) => setPendingAction({ userId: u.id, type: 'platoon', value: e.target.value })}
                               style={{ padding: '0.3rem', fontSize: '0.8rem', borderRadius: '3px', border: '1px solid var(--white-border)', cursor: 'pointer' }}
                             >
                               <option value="Senior Division">Senior Division</option>
                               <option value="Senior Wing">Senior Wing</option>
                             </select>
-                          </td>
-                          <td data-label="Senior Mentor" style={{ padding: '0.45rem 0.35rem' }}>
-                            {u.role === 'CADET' ? (
-                              <select
-                                value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'senior' ? pendingAction.value : (u.mentorAssignment?.senior?.id || '')}
-                                onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'senior', value: e.target.value })}
-                                style={{ padding: '0.3rem', fontSize: '0.8rem', borderRadius: '3px', border: '1px solid var(--white-border)', cursor: 'pointer', maxWidth: '160px' }}
-                              >
-                                <option value="">Unassigned</option>
-                                {usersList
-                                  .filter((s: any) => s.role === 'SENIOR' || s.role === 'PLATOON_SENIOR')
-                                  .map((s: any) => (
-                                    <option key={s.id} value={s.id}>
-                                      {s.fullName} ({s.role === 'SENIOR' ? 'Senior' : 'Platoon Sr.'})
-                                    </option>
-                                  ))}
-                              </select>
-                            ) : (
-                              <span style={{ fontSize: '0.78rem', color: 'var(--navy-text-muted)' }}>Commander</span>
-                            )}
                           </td>
                           <td data-label="NCC Rank" style={{ padding: '0.45rem 0.35rem', fontWeight: 700, color: 'var(--navy-primary)', whiteSpace: 'nowrap' }}>
                             {u.role === 'CADET' ? (u.rank || 'CDT') : '—'}
@@ -1742,7 +1702,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                             <select
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'role' ? pendingAction.value : u.role}
                               disabled={u.id === user?.id}
-                              onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'role', value: e.target.value })}
+                              onChange={(e) => setPendingAction({ userId: u.id, type: 'role', value: e.target.value })}
                               style={{ padding: '0.3rem', fontSize: '0.8rem', borderRadius: '3px', border: '1px solid var(--white-border)', fontWeight: 600, cursor: u.id === user?.id ? 'not-allowed' : 'pointer' }}
                             >
                               <option value="CADET">CADET</option>
@@ -1753,28 +1713,25 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                           </td>
                           <td data-label="Status" style={{ padding: '0.45rem 0.35rem' }}>
                             <select
+                              className="admin-directory-status-select"
+                              aria-label={`Update ${u.fullName}'s status`}
                               value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'status' ? pendingAction.value : u.status}
-                              onChange={(e) => setPendingAction({ userId: u.id, userName: u.fullName, type: 'status', value: e.target.value })}
+                              onChange={(e) => setPendingAction({ userId: u.id, type: 'status', value: e.target.value })}
                               style={{
-                                padding: '0.3rem',
-                                fontSize: '0.8rem',
-                                borderRadius: '3px',
                                 border: pendingAction && pendingAction.userId === u.id && pendingAction.type === 'status' ? '2px solid var(--color-primary)' : '1px solid var(--white-border)',
-                                fontWeight: 600,
-                                cursor: 'pointer',
                                 color: u.status === 'ACTIVE' || u.status === 'APPROVED' ? 'var(--color-success)'
                                   : u.status === 'REJECTED' || u.status === 'INACTIVE' ? 'var(--color-error)'
                                   : u.status === 'UNDER_REVIEW' ? 'var(--color-primary)'
                                   : 'inherit',
                               }}
                             >
-                              <option value="UNDER_REVIEW">UNDER_REVIEW</option>
-                              <option value="APPROVED">APPROVED</option>
-                              <option value="ACTIVE" disabled={u.role === 'CADET' && ['INACTIVE', 'PASSED_OUT'].includes(u.status)}>ACTIVE</option>
-                              <option value="HOLD">HOLD</option>
-                              <option value="REJECTED">REJECTED</option>
-                              <option value="INACTIVE" disabled={u.role === 'CADET'}>INACTIVE (use lifecycle action)</option>
-                              <option value="PASSED_OUT" disabled={u.role === 'CADET'}>PASSED_OUT (use lifecycle action)</option>
+                              <option value="UNDER_REVIEW">Under review</option>
+                              <option value="APPROVED">Approved</option>
+                              <option value="ACTIVE" disabled={u.role === 'CADET' && ['INACTIVE', 'PASSED_OUT'].includes(u.status)}>Active</option>
+                              <option value="HOLD">On hold</option>
+                              <option value="REJECTED">Rejected</option>
+                              <option value="INACTIVE" disabled={u.role === 'CADET'}>Inactive — use lifecycle action</option>
+                              <option value="PASSED_OUT" disabled={u.role === 'CADET'}>Passed out — use lifecycle action</option>
                             </select>
                             {/* Inline confirm for dropdown changes */}
                             {pendingAction && pendingAction.userId === u.id && (
@@ -1796,18 +1753,10 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                             )}
                           </td>
                           <td data-label="Admin Actions" style={{ padding: '0.45rem 0.35rem' }}>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', alignItems: 'flex-start' }}>
+                            <div className="admin-directory-actions">
                               <button
-                                className="btn-secondary btn-sm"
-                                style={{
-                                  padding: '0.25rem 0.6rem',
-                                  fontSize: '0.75rem',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '0.25rem',
-                                  borderColor: 'var(--navy-primary)',
-                                  color: 'var(--navy-primary)',
-                                }}
+                                type="button"
+                                className="btn-secondary btn-sm admin-directory-action"
                                 onClick={() => setSelectedCadetForProfile(u)}
                               >
                                 <Eye size={12} /> View Profile
@@ -1815,16 +1764,8 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               {/* Quick Approve for pending cadets */}
                               {(u.status === 'UNDER_REVIEW' || u.status === 'REJECTED') && (
                                 <button
-                                  className="btn-primary btn-sm"
-                                  style={{
-                                    padding: '0.25rem 0.6rem',
-                                    fontSize: '0.75rem',
-                                    backgroundColor: 'var(--color-success)',
-                                    borderColor: 'var(--color-success)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.25rem',
-                                  }}
+                                  type="button"
+                                  className="btn-primary btn-sm admin-directory-action admin-directory-action--approve"
                                   onClick={() => handleUpdateStatus(u.id, 'APPROVED')}
                                 >
                                   <CheckCircle size={11} /> Approve
@@ -1834,27 +1775,16 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                               {u.role === 'CADET' && u.id !== user?.id && (
                                 ['INACTIVE', 'PASSED_OUT'].includes(u.status) ? (
                                   <button
-                                    className="btn-secondary btn-sm"
-                                    style={{
-                                      padding: '0.25rem 0.6rem',
-                                      fontSize: '0.75rem',
-                                      backgroundColor: 'var(--color-success)',
-                                      borderColor: 'var(--color-success)',
-                                      color: 'var(--color-background)',
-                                    }}
+                                    type="button"
+                                    className="btn-secondary btn-sm admin-directory-action admin-directory-action--reactivate"
                                     onClick={() => setCadetLifecycleTarget({ cadet: u, action: 'REACTIVATE' })}
                                   >
                                     Reactivate
                                   </button>
                                 ) : (
                                   <button
-                                    className="btn-secondary btn-sm"
-                                    style={{
-                                      padding: '0.25rem 0.6rem',
-                                      fontSize: '0.75rem',
-                                      borderColor: 'var(--color-error)',
-                                      color: 'var(--color-error)',
-                                    }}
+                                    type="button"
+                                    className="btn-secondary btn-sm admin-directory-action admin-directory-action--danger"
                                     onClick={() => setCadetLifecycleTarget({ cadet: u, action: 'DEACTIVATE' })}
                                   >
                                     Deactivate
@@ -1862,13 +1792,13 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                                 )
                               )}
                               {u.role === 'CADET' && (
-                                <button className="btn-secondary btn-sm" style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }} onClick={() => setRankTarget(u)}>
+                                <button type="button" className="btn-secondary btn-sm admin-directory-action" onClick={() => setRankTarget(u)}>
                                   Update Rank
                                 </button>
                               )}
                               {/* Enrollment is unavailable; offer status details without an active enrollment action. */}
                               {u.role === 'CADET' && (
-                                <div className="directory-biometric-status">
+                                <div className="directory-biometric-status admin-directory-biometric-status">
                                   <span className="biometric-unavailable-label" aria-label="Biometric enrollment unavailable">
                                     Enrollment unavailable
                                   </span>
