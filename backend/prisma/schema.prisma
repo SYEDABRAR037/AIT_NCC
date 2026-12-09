@@ -31,6 +31,12 @@ enum AccountStatus {
   @@schema("public")
 }
 
+enum CadetCategory {
+  SW
+  SD
+  @@schema("public")
+}
+
 model User {
   id                 String        @id @default(uuid())
   fullName           String
@@ -55,6 +61,8 @@ model User {
   emailVerified      Boolean       @default(false)
   mobileVerified     Boolean       @default(false)
   rank               String        @default("CDT")
+  /// Authoritative NCC division; separate from requested platoon preference.
+  cadetCategory      CadetCategory?
   digitalIdToken     String?       @unique @default(uuid())
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt

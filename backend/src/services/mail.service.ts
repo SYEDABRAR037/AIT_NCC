@@ -302,3 +302,108 @@ NCC Digital Command & Cadet Management System`;
     return { success: false, error: 'Email provider could not accept the message.' };
   }
 };
+
+
+export type TransactionalEmailFailureCode =
+  | 'EMAIL_PROVIDER_CONFIG_INVALID'
+  | 'EMAIL_PROVIDER_CONFIG_MISSING'
+  | 'EMAIL_PROVIDER_REJECTED'
+  | 'EMAIL_PROVIDER_UNAVAILABLE';
+
+export interface TransactionalEmailMessage {
+  recipientEmail: string;
+  subject: string;
+  textContent: string;
+  htmlContent: string;
+  idempotencyKey?: string;
+}
+
+/** Send approval and other non-OTP messages through the configured mail provider. */
+export const sendTransactionalEmail = async ({
+  recipientEmail,
+  subject,
+  textContent,
+  htmlContent,
+  idempotencyKey,
+}: TransactionalEmailMessage): Promise<{ success: boolean; messageId?: string; failureCode?: TransactionalEmailFailureCode }> => {
+  if (process.env.NODE_ENV === 'test' || process.env.PURE_MOCK_TEST === 'true') {
+    return { success: true, messageId: 'mock-transactional-email-' + Date.now() };
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail) || !subject.trim() || !textContent.trim()) {
+    return { success: false, failureCode: 'EMAIL_PROVIDER_CONFIG_INVALID' };
+  }
+  if (idempotencyKey && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+    return { success: false, failureCode: 'EMAIL_PROVIDER_CONFIG_INVALID' };
+  }
+
+  const readiness = getEmailProviderReadiness();
+  // The OTP recovery relay is not a transactional-email fallback.
+  if (!readiness.brevoConfigured && !readiness.smtpConfigured) {
+    return { success: false, failureCode: 'EMAIL_PROVIDER_CONFIG_MISSING' };
+  }
+
+  const sender = (() => {
+    try { return resolveMailSender(); }
+    catch { return null; }
+  })();
+  if (!sender) return { success: false, failureCode: 'EMAIL_PROVIDER_CONFIG_INVALID' };
+
+  if (readiness.brevoConfigured) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': process.env.BREVO_API_KEY!,
+          'Content-Type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender,
+          to: [{ email: recipientEmail }],
+          subject,
+          textContent,
+          htmlContent,
+          ...(idempotencyKey ? { headers: { IdempotencyKey: idempotencyKey } } : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        console.error('[MAIL SERVICE] TRANSACTIONAL_BREVO_REJECTED: HTTP ' + response.status + '.');
+        return { success: false, failureCode: 'EMAIL_PROVIDER_REJECTED' };
+      }
+      const result = await response.json() as { messageId?: string };
+      console.info('[MAIL SERVICE] TRANSACTIONAL_BREVO_ACCEPTED: provider accepted a message.');
+      return { success: true, messageId: result.messageId };
+    } catch (error: any) {
+      const errorName = typeof error?.name === 'string' && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : 'ProviderError';
+      console.error('[MAIL SERVICE] TRANSACTIONAL_BREVO_UNAVAILABLE: ' + errorName + '.');
+      return { success: false, failureCode: 'EMAIL_PROVIDER_UNAVAILABLE' };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  if (!readiness.smtpConfigured) return { success: false, failureCode: 'EMAIL_PROVIDER_CONFIG_MISSING' };
+  try {
+    const client = getTransporter();
+    const info = await client.sendMail({
+      from: '"' + sender.name + '" <' + sender.email + '>',
+      to: recipientEmail,
+      subject,
+      text: textContent,
+      html: htmlContent,
+      ...(idempotencyKey ? {
+        messageId: '<' + idempotencyKey + '@ncc.aitpune.edu.in>',
+        headers: { 'X-NCC-Idempotency-Key': idempotencyKey },
+      } : {}),
+    });
+    return { success: true, messageId: info.messageId };
+  } catch (error: any) {
+    const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : 'SMTP_ERROR';
+    const responseCode = Number.isInteger(error?.responseCode) ? error.responseCode : undefined;
+    console.error('[MAIL SERVICE] TRANSACTIONAL_EMAIL_FAILED:', JSON.stringify({ code, responseCode }));
+    return { success: false, failureCode: 'EMAIL_PROVIDER_UNAVAILABLE' };
+  }
+};

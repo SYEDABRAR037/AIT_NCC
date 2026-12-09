@@ -4,7 +4,7 @@ import { prisma } from '../db';
 import { canTransitionCampParticipantStatus } from '../services/workflowPolicy';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { Role, AccountStatus } from '@prisma/client';
-import { isRestrictedStagingAdminCandidate } from '../services/syntheticTestAuthPolicy';
+import { isRestrictedStagingAdminCandidate, scopeAdminDashboardForRestrictedTestAccount } from '../services/syntheticTestAuthPolicy';
 
 // 1. List Users with Search, Role, Status, and Platoon Filters
 export const listUsers = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -431,7 +431,7 @@ export const getAdminDashboardSummary = async (req: AuthRequest, res: Response):
       prisma.user.count({ where: { role: 'CADET' } }),
       prisma.user.count({ where: { role: 'SENIOR', status: 'ACTIVE' } }),
       prisma.user.count({ where: { role: 'PLATOON_SENIOR', status: 'ACTIVE' } }),
-      prisma.user.count({ where: { role: 'CADET', status: { in: ['UNDER_REVIEW', 'HOLD'] } } }),
+      prisma.user.count({ where: { role: 'CADET', status: { in: ['UNDER_REVIEW', 'HOLD', 'RETURNED', 'ANO_REVIEW'] } } }),
       prisma.leave.count({ where: { status: 'PENDING' } }),
       prisma.camp.count({ where: { startDate: { gte: new Date() } } }),
       prisma.event.count({ where: { eventDate: { gte: new Date() }, status: 'PUBLISHED' } }),
@@ -440,24 +440,22 @@ export const getAdminDashboardSummary = async (req: AuthRequest, res: Response):
         : prisma.auditLog.findMany({ take: 8, orderBy: { createdAt: 'desc' } }),
     ]);
 
-    res.json({
-      success: true,
-      summary: {
-        totalStrength,
-        activeCadets,
-        totalCadets,
-        approvedCadets: activeCadets,
-        seniors,
-        platoonSeniors,
-        drillInstructors: 0,
-        pendingRegistrations,
-        pendingLeaves,
-        upcomingCamps,
-        upcomingEvents,
-        recentAuditLogs,
-        ...(restrictedReadOnlyAccount ? { restrictedReadOnlyAccount: true } : {}),
-      },
-    });
+    const summary = scopeAdminDashboardForRestrictedTestAccount({
+      totalStrength,
+      activeCadets,
+      totalCadets,
+      approvedCadets: activeCadets,
+      seniors,
+      platoonSeniors,
+      drillInstructors: 0,
+      pendingRegistrations,
+      pendingLeaves,
+      upcomingCamps,
+      upcomingEvents,
+      recentAuditLogs,
+      ...(restrictedReadOnlyAccount ? { restrictedReadOnlyAccount: true } : {}),
+    }, restrictedReadOnlyAccount);
+    res.json({ success: true, summary });
   } catch (error) {
     console.error('getAdminDashboardSummary error:', error);
     res.status(500).json({ success: false, message: 'Failed to load command summary' });

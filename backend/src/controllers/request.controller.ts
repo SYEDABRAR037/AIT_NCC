@@ -31,7 +31,6 @@ export const submitRequest = async (req: AuthRequest, res: Response): Promise<vo
     const validTypes = [
       'LEAVE',
       'PROFILE_CORRECTION',
-      'CERTIFICATE_VERIFICATION',
       'CAMP_PARTICIPATION',
       'DUTY_RELATED',
       'DOCUMENT_REQUEST',
@@ -57,8 +56,6 @@ export const submitRequest = async (req: AuthRequest, res: Response): Promise<vo
     let initialReviewerRole: Role = Role.SENIOR;
     if (requestType === 'PROFILE_CORRECTION' || requestType === 'DOCUMENT_REQUEST') {
       initialReviewerRole = Role.PLATOON_SENIOR;
-    } else if (requestType === 'CERTIFICATE_VERIFICATION') {
-      initialReviewerRole = Role.ADMIN_ANO;
     }
 
     const newRequest = await prisma.$transaction(async (tx) => {

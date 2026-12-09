@@ -1,9 +1,31 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
-import nodemailer from 'nodemailer';
 import webpush, { PushSubscription } from 'web-push';
 import { prisma } from '../db';
+import { sendTransactionalEmail } from './mail.service';
+import { escapeHtml } from '../utils/html';
 
 const MAX_ATTEMPTS = 5;
+
+const resolvePublicAppUrl = (): string | null => {
+  const configured = process.env.PUBLIC_APP_URL?.trim();
+  if (!configured) return null;
+  try {
+    const url = new URL(configured);
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+};
+
+const stableNotificationIdempotencyKey = (eventKey: string): string => {
+  const bytes = createHash('sha256').update(eventKey).digest().subarray(0, 16);
+  // UUIDv8 reserves this value for application-defined deterministic UUIDs.
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
 
 const expandRoleBroadcasts = async () => {
   const broadcasts = await prisma.notification.findMany({ where: { userId: null, fanoutAt: null }, take: 10, orderBy: { createdAt: 'asc' } });
@@ -13,7 +35,6 @@ const expandRoleBroadcasts = async () => {
     await prisma.notification.update({ where: { id: broadcast.id }, data: { fanoutAt: new Date(), emailStatus: 'FANOUT', pushStatus: 'FANOUT', nextDeliveryAt: new Date('9999-12-31T00:00:00.000Z') } });
   }
 };
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
 const encryptionKey = (): Buffer => {
   const value = process.env.PUSH_SUBSCRIPTION_ENCRYPTION_KEY || '';
   if (!/^[a-f0-9]{64}$/i.test(value)) throw new Error('Push subscription encryption key is not configured.');
@@ -40,20 +61,6 @@ const getWebPush = () => {
   return webpush;
 };
 
-const sendEmail = async (to: string, title: string, message: string, createdAt: Date, actionUrl?: string | null) => {
-  const host = process.env.SMTP_HOST;
-  const user = process.env.SMTP_USER;
-  const password = process.env.SMTP_PASSWORD;
-  const from = process.env.SMTP_FROM_EMAIL || user;
-  if (!host || !user || !password || !from) throw new Error('SMTP is not configured.');
-  const port = Number(process.env.SMTP_PORT || 465);
-  const transporter = nodemailer.createTransport({ host, port, secure: process.env.SMTP_SECURE === 'true' || port === 465, auth: { user, pass: password }, connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 10000 });
-  const safeTitle = escapeHtml(title);
-  const safeMessage = escapeHtml(message).replace(/\n/g, '<br>');
-  const link = actionUrl ? `<p><a href="${escapeHtml(actionUrl)}">Open NCC AIT Pune</a></p>` : '';
-  await transporter.sendMail({ from: `"NCC AIT Pune" <${from}>`, to, subject: `NCC AIT Pune – ${title}`, text: `${title}\n\n${message}\n\n${createdAt.toISOString()}${actionUrl ? `\n${actionUrl}` : ''}`, html: `<main style="font-family:Arial,sans-serif;color:#0b1f3a"><h1>NCC AIT Pune</h1><h2>${safeTitle}</h2><p>${safeMessage}</p>${link}<small>${createdAt.toISOString()}</small></main>` });
-};
-
 const deliverOne = async (id: string) => {
   const now = new Date();
   const claim = await prisma.notification.updateMany({
@@ -62,7 +69,7 @@ const deliverOne = async (id: string) => {
   });
   if (!claim.count) return;
   try {
-    const notification = await prisma.notification.findUnique({ where: { id }, include: { user: { select: { id: true, email: true } } } });
+    const notification = await prisma.notification.findUnique({ where: { id }, include: { user: { select: { id: true, email: true, emailVerified: true } } } });
     if (!notification) return;
     if (!notification.userId || !notification.user) {
       await prisma.notification.update({ where: { id }, data: { emailStatus: 'SKIPPED', pushStatus: 'SKIPPED', processingLeaseAt: null } });
@@ -70,7 +77,9 @@ const deliverOne = async (id: string) => {
     }
     const preferences = await prisma.notificationPreferences.findUnique({ where: { userId: notification.userId } });
     let nextRetry = new Date(now.getTime() + 60_000);
-    const actionUrl = process.env.PUBLIC_APP_URL || 'https://ncc-aitpune.netlify.app/';
+    // Never fall back to the production site from a staging worker. Staging
+    // must provide its own HTTPS URL; otherwise approval email delivery retries.
+    const actionUrl = resolvePublicAppUrl();
     let lastError: string | null = null;
 
     if (notification.emailStatus === 'PENDING' || notification.emailStatus === 'RETRY') {
@@ -80,12 +89,38 @@ const deliverOne = async (id: string) => {
         await prisma.notification.update({ where: { id }, data: { emailStatus: 'FAILED' } });
       } else {
         try {
-          await sendEmail(notification.user.email, notification.title, notification.message, notification.createdAt, actionUrl);
-          await prisma.notification.update({ where: { id }, data: { emailStatus: 'SENT', emailAttempts: { increment: 1 } } });
+          if (notification.referenceType === 'CADET_REGISTRATION_APPROVAL' && !notification.user.emailVerified) {
+            await prisma.notification.update({ where: { id }, data: { emailStatus: 'FAILED', emailAttempts: { increment: 1 }, deliveryLastError: 'Approval email destination is not verified.' } });
+          } else {
+            if (notification.referenceType === 'CADET_REGISTRATION_APPROVAL' && !actionUrl) {
+              throw new Error('Approval email public HTTPS URL is not configured.');
+            }
+            const subject = notification.referenceType === 'CADET_REGISTRATION_APPROVAL'
+              ? 'Your AIT NCC Cadet Registration Has Been Approved'
+              : `NCC AIT Pune – ${notification.title}`;
+            const body = `${notification.message}${actionUrl ? `\n\nLogin: ${actionUrl}` : ''}`;
+            const safeTitle = escapeHtml(notification.title);
+            const safeMessage = escapeHtml(notification.message).replace(/\n/g, '<br>');
+            const loginLink = actionUrl ? `<p><a href="${escapeHtml(actionUrl)}">Open NCC AIT Pune</a></p>` : '';
+            const sendResult = await sendTransactionalEmail({
+              recipientEmail: notification.user.email,
+              subject,
+              textContent: body,
+              htmlContent: `<main style="font-family:Arial,sans-serif;color:#0b1f3a"><h1>NCC AIT Pune</h1><h2>${safeTitle}</h2><p>${safeMessage}</p>${loginLink}</main>`,
+              ...(notification.referenceType === 'CADET_REGISTRATION_APPROVAL' && notification.eventKey
+                ? { idempotencyKey: stableNotificationIdempotencyKey(notification.eventKey) }
+                : {}),
+            });
+            if (!sendResult.success) throw new Error('Configured email provider rejected the notification.');
+            await prisma.notification.update({ where: { id }, data: { emailStatus: 'SENT', emailAttempts: { increment: 1 } } });
+          }
         } catch (error) {
           const attempts = notification.emailAttempts + 1;
-          nextRetry = new Date(now.getTime() + Math.min(60, 2 ** attempts) * 60_000);
-          lastError = error instanceof Error ? error.message : 'Email delivery failed.';
+          const retryDelayMinutes = notification.referenceType === 'CADET_REGISTRATION_APPROVAL'
+            ? 1
+            : Math.min(60, 2 ** attempts);
+          nextRetry = new Date(now.getTime() + retryDelayMinutes * 60_000);
+          lastError = 'Email delivery failed; retry scheduled.';
           await prisma.notification.update({ where: { id }, data: { emailStatus: attempts >= MAX_ATTEMPTS ? 'FAILED' : 'RETRY', emailAttempts: attempts } });
         }
       }
