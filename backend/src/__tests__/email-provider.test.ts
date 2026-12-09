@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { sendTransactionalEmail } from '../services/mail.service';
+import { sendOtpEmail, sendTransactionalEmail } from '../services/mail.service';
 
 const envKeys = ['NODE_ENV', 'PURE_MOCK_TEST', 'BREVO_API_KEY', 'BREVO_SENDER_EMAIL', 'BREVO_SENDER_NAME', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM_EMAIL'];
 const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
@@ -36,7 +36,29 @@ async function run(): Promise<void> {
     assert.equal(success.messageId, 'mock-approval-message-id');
     assert.equal(body.to[0].email, 'synthetic-cadet@example.test');
     assert.equal(body.headers.IdempotencyKey, '11111111-1111-8111-8111-111111111111');
+    assert.equal(typeof body.htmlContent, 'string');
+    assert.equal('textContent' in body, false);
+    assert.equal(['textContent', 'htmlContent'].filter((key) => key in body).length, 1);
     assert.equal(calls, 1);
+
+    body = undefined;
+    globalThis.fetch = (async (input: any, init: any) => {
+      calls++;
+      assert.equal(String(input), 'https://api.brevo.com/v3/smtp/email');
+      body = JSON.parse(String(init.body));
+      return { ok: true, status: 201, json: async () => ({ messageId: 'mock-otp-message-id' }) } as Response;
+    }) as typeof fetch;
+    const otpResult = await sendOtpEmail({
+      recipientEmail: 'synthetic-cadet@example.test',
+      cadetName: 'TEST Cadet',
+      otp: '000000',
+      purpose: 'login',
+    });
+    assert.equal(otpResult.success, true);
+    assert.equal(typeof body.htmlContent, 'string');
+    assert.equal('textContent' in body, false);
+    assert.equal(['textContent', 'htmlContent'].filter((key) => key in body).length, 1);
+    assert.equal(calls, 2);
 
     globalThis.fetch = (async () => { calls++; return { ok: false, status: 503 } as Response; }) as typeof fetch;
     console.error = (...args: unknown[]) => { logs += args.map(String).join(' '); };
@@ -50,7 +72,7 @@ async function run(): Promise<void> {
     assert.equal(rejected.success, false);
     assert.equal(rejected.failureCode, 'EMAIL_PROVIDER_REJECTED');
     assert.doesNotMatch(logs, /synthetic-test-api-key|password|otp/i);
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
 
     for (const key of ['BREVO_API_KEY', 'BREVO_SENDER_EMAIL', 'BREVO_SENDER_NAME']) delete process.env[key];
     const missing = await sendTransactionalEmail({

@@ -73,6 +73,15 @@ async function run(): Promise<void> {
     assert.equal(state.status, 'UNDER_REVIEW', 'Senior endorsement leaves the application at the intermediate stage.');
     assert.equal(reviews[0].stage, 'SENIOR_REVIEW');
 
+    const reviewsBeforePrematureAdmin = reviews.length;
+    const notificationsBeforePrematureAdmin = notifications.length;
+    const prematureAdminResponse = response();
+    await processReviewAction({ params: { cadetId: state.id }, body: { action: 'APPROVE', remarks: 'Premature final approval.', platoonName: 'Bravo' }, user: { id: 'ano-admin-1', role: 'ADMIN_ANO', fullName: 'ANO', email: 'ano@ait.test', platoonName: 'Alpha' } } as any, prematureAdminResponse as any);
+    assert.equal(prematureAdminResponse.statusCode, 409, 'Admin final approval waits until Platoon Senior review completes.');
+    assert.equal(state.status, 'UNDER_REVIEW', 'Premature final approval does not change the cadet status.');
+    assert.equal(reviews.length, reviewsBeforePrematureAdmin, 'Premature final approval does not create a review record.');
+    assert.equal(notifications.length, notificationsBeforePrematureAdmin, 'Premature final approval does not create a notification.');
+
     const duplicateSeniorResponse = response();
     await processReviewAction({ params: { cadetId: state.id }, body: { action: 'FORWARD', remarks: 'Duplicate.' }, user: { id: 'senior-2', role: 'SENIOR', fullName: 'Second Senior', email: 'senior2@ait.test', platoonName: 'Alpha' } } as any, duplicateSeniorResponse as any);
     assert.equal(duplicateSeniorResponse.statusCode, 409, 'A second Senior cannot forward the same review stage.');
