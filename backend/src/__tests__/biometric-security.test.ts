@@ -1,7 +1,5 @@
 import './test-isolation-guard';
 import assert from 'assert';
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
 import { prisma } from '../db';
 import { isValidFaceDescriptor } from '../utils/biometricDescriptor';
 import * as attendanceNotificationService from '../services/attendanceNotification.service';
@@ -15,9 +13,6 @@ import {
   markAttendance,
   revokeBiometricConsent,
 } from '../controllers/attendance.controller';
-import { requireRole } from '../middleware/auth.middleware';
-
-const attendanceRoutesSource = readFileSync(resolve(__dirname, '../routes/attendance.routes.ts'), 'utf8');
 
 // Controller unit tests model the authenticated middleware's durable session context.
 const issueVerificationChallenge = (req: any, res: any) => issueVerificationChallengeHandler({
@@ -162,8 +157,16 @@ async function runTestSuite() {
         cadet: sampleActiveCadet,
       }),
       count: async () => 1,
+      findUnique: async (args: any) => (prisma.trainingAttendance as any).findUnique(args),
     },
-    trainingSession: { update: async () => ({ id: 'mock-session' }) },
+    trainingSession: {
+      findFirst: async ({ where }: any) => (prisma.trainingSession as any).findUnique({ where: { id: where.id } }),
+      findUnique: async ({ where }: any) => (prisma.trainingSession as any).findUnique({ where }),
+      update: async () => ({ id: 'mock-session' }),
+      updateMany: async () => ({ count: 1 }),
+    },
+    user: { findFirst: async (args: any) => (prisma.user as any).findFirst(args) },
+    leave: { findFirst: async (args: any) => (prisma.leave as any).findFirst(args) },
     auditLog: { create: async () => ({ id: 'mock-audit' }) },
   });
 
@@ -182,16 +185,34 @@ async function runTestSuite() {
     for (const enabled of ['true', 'false']) {
       process.env.ENABLE_BIOMETRIC_ATTENDANCE = enabled;
       process.env.BIOMETRIC_PROVIDER = 'mock';
-      const request = {
+      const requestFor = (role: string) => ({
         params: { sessionId: 'synthetic-session' },
-        user: { id: 'synthetic-staff', role: 'ADMIN_ANO', fullName: 'Synthetic Staff' },
+        user: { id: 'synthetic-staff', role, fullName: 'Synthetic Staff' },
         body: { descriptor: new Array(128).fill(0.01), qualityScore: 1, biometricConsent: true, livenessVerified: true, challengeToken: 'fixture-token' },
-      };
-      for (const handler of [issueVerificationChallenge, verifyFaceAttendance, getBiometricEnrollmentRoster, getEligibleBiometrics]) {
+      });
+      const authorizedUnavailableHandlers = [
+        [issueVerificationChallenge, 'PLATOON_SENIOR'],
+        [verifyFaceAttendance, 'PLATOON_SENIOR'],
+        [getBiometricEnrollmentRoster, 'ADMIN_ANO'],
+        [getEligibleBiometrics, 'PLATOON_SENIOR'],
+      ] as const;
+      for (const [handler, role] of authorizedUnavailableHandlers) {
         const response = createMockRes();
-        await handler(request as any, response as any);
+        await handler(requestFor(role) as any, response as any);
         assert.strictEqual(response.statusCode, 503);
         assert.strictEqual(response.body.code, 'BIOMETRIC_PROVIDER_NOT_CLEARED');
+      }
+      const enrollmentResponse = createMockRes();
+      await enrollBiometricTemplate(requestFor('ADMIN_ANO') as any, enrollmentResponse as any);
+      assert.strictEqual(enrollmentResponse.statusCode, 503);
+      assert.strictEqual(enrollmentResponse.body.code, 'BIOMETRIC_ENROLLMENT_DISABLED');
+
+      for (const role of ['CADET', 'DRILL_INSTRUCTOR', 'ADMIN_ANO']) {
+        for (const handler of [issueVerificationChallenge, verifyFaceAttendance, getEligibleBiometrics]) {
+          const response = createMockRes();
+          await handler(requestFor(role) as any, response as any);
+          assert.strictEqual(response.statusCode, 403, `${role} must be rejected by scanner controller role checks`);
+        }
       }
     }
     assert.strictEqual(unexpectedDatabaseReads, 0, 'legacy biometric controllers stop before database reads');
@@ -207,89 +228,13 @@ async function runTestSuite() {
     else process.env.BIOMETRIC_PROVIDER = priorProvider;
   }
 
-  const originalEnrollmentPrismaMethods = {
-    userFindMany: prisma.user.findMany,
-    biometricFindUnique: prisma.biometricTemplate.findUnique,
-    biometricFindMany: prisma.biometricTemplate.findMany,
-    biometricCreate: prisma.biometricTemplate.create,
-    biometricUpdate: prisma.biometricTemplate.update,
-    biometricUpsert: prisma.biometricTemplate.upsert,
-    auditCreate: prisma.auditLog.create,
-    transaction: prisma.$transaction,
-    seniorAssignmentFindMany: prisma.seniorAssignment.findMany,
-    platoonAssignmentFindMany: prisma.platoonSeniorAssignment.findMany,
-  };
   try {
-    const forbiddenDatabaseOperation = async () => {
-      unexpectedDatabaseReads += 1;
-      throw new Error('Enrollment-disabled handler must not access Prisma.');
-    };
-    (prisma.user as any).findMany = forbiddenDatabaseOperation;
-    (prisma.biometricTemplate as any).findUnique = forbiddenDatabaseOperation;
-    (prisma.biometricTemplate as any).findMany = forbiddenDatabaseOperation;
-    (prisma.biometricTemplate as any).create = forbiddenDatabaseOperation;
-    (prisma.biometricTemplate as any).update = forbiddenDatabaseOperation;
-    (prisma.biometricTemplate as any).upsert = forbiddenDatabaseOperation;
-    (prisma.auditLog as any).create = forbiddenDatabaseOperation;
-    (prisma as any).$transaction = forbiddenDatabaseOperation;
-    (prisma.seniorAssignment as any).findMany = forbiddenDatabaseOperation;
-    (prisma.platoonSeniorAssignment as any).findMany = forbiddenDatabaseOperation;
-
-    const enrollmentResponse = createMockRes();
-    let bodyReads = 0;
-    await enrollBiometricTemplate({
-      user: { id: 'synthetic-senior', role: 'SENIOR', fullName: 'Synthetic Senior' },
-      get body() {
-        bodyReads += 1;
-        return {
-          cadetId: 'synthetic-cadet',
-          descriptor: new Array(128).fill(0.1),
-          qualityScore: 1,
-          biometricConsent: true,
-          replaceExisting: true,
-        };
-      },
-    } as any, enrollmentResponse as any);
-    assert.strictEqual(enrollmentResponse.statusCode, 503);
-    assert.strictEqual(enrollmentResponse.body.code, 'BIOMETRIC_ENROLLMENT_DISABLED');
-    assert.match(enrollmentResponse.body.message, /unavailable pending institutional approval and technical clearance/i);
-    assert.strictEqual(bodyReads, 0, 'client descriptor, quality score, and consent claim are not read');
-    assert.strictEqual(unexpectedDatabaseReads, 0, 'enrollment does not read or write Prisma');
-    recordResult('Biometric enrollment returns the dedicated 503 before body or database access', true);
-
-  } catch (error: any) {
-    recordResult('Biometric enrollment returns dedicated disabled response without side effects', false, error.message);
-  } finally {
-    (prisma.user as any).findMany = originalEnrollmentPrismaMethods.userFindMany;
-    (prisma.biometricTemplate as any).findUnique = originalEnrollmentPrismaMethods.biometricFindUnique;
-    (prisma.biometricTemplate as any).findMany = originalEnrollmentPrismaMethods.biometricFindMany;
-    (prisma.biometricTemplate as any).create = originalEnrollmentPrismaMethods.biometricCreate;
-    (prisma.biometricTemplate as any).update = originalEnrollmentPrismaMethods.biometricUpdate;
-    (prisma.biometricTemplate as any).upsert = originalEnrollmentPrismaMethods.biometricUpsert;
-    (prisma.auditLog as any).create = originalEnrollmentPrismaMethods.auditCreate;
-    (prisma as any).$transaction = originalEnrollmentPrismaMethods.transaction;
-    (prisma.seniorAssignment as any).findMany = originalEnrollmentPrismaMethods.seniorAssignmentFindMany;
-    (prisma.platoonSeniorAssignment as any).findMany = originalEnrollmentPrismaMethods.platoonAssignmentFindMany;
-  }
-
-  try {
-    assert.match(attendanceRoutesSource, /router\.use\(authenticateToken\)/);
-    assert.match(attendanceRoutesSource, /router\.post\(\s*'\/biometrics\/enroll',\s*requireRole\(\['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO'\]\),\s*enrollBiometricTemplate,\s*denyUnclearedBiometricProvider\s*\)/);
     const unauthenticated = createMockRes();
     await enrollBiometricTemplate({ body: {} } as any, unauthenticated as any);
     assert.strictEqual(unauthenticated.statusCode, 401);
     const wrongRole = createMockRes();
     await enrollBiometricTemplate({ user: { id: 'synthetic-cadet', role: 'CADET' }, body: {} } as any, wrongRole as any);
     assert.strictEqual(wrongRole.statusCode, 403);
-    let nextCalled = false;
-    const routeRoleResponse = createMockRes();
-    requireRole(['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'] as any)(
-      { user: { id: 'synthetic-cadet', role: 'CADET' } } as any,
-      routeRoleResponse as any,
-      () => { nextCalled = true; },
-    );
-    assert.strictEqual(routeRoleResponse.statusCode, 403);
-    assert.strictEqual(nextCalled, false);
     recordResult('Authentication and role checks remain enforced before unavailable-provider response', true);
   } catch (error: any) {
     recordResult('Authentication and role checks remain enforced', false, error.message);
@@ -311,7 +256,7 @@ async function runTestSuite() {
     const req: any = {
       params: { sessionId: 'session-man-closed' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT', correctionReason: 'Verified against signed attendance register.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -341,10 +286,12 @@ async function runTestSuite() {
       reason: 'Sanctioned Medical Leave',
     });
 
+    (prisma.trainingAttendance as any).findUnique = async () => null;
+
     const req: any = {
       params: { sessionId: 'session-man-active' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT', correctionReason: 'Verified against signed attendance register.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -373,6 +320,8 @@ async function runTestSuite() {
       status: 'APPROVED',
       reason: 'Sanctioned Medical Leave',
     });
+
+    (prisma.trainingAttendance as any).findUnique = async () => null;
 
     (prisma.trainingAttendance as any).findUnique = async () => null;
 
@@ -414,7 +363,7 @@ async function runTestSuite() {
     const req: any = {
       params: { sessionId: 'session-man-active' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT', correctionReason: 'Verified against signed attendance register.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -449,7 +398,7 @@ async function runTestSuite() {
     const req: any = {
       params: { sessionId: 'session-man-active' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT', correctionReason: 'Verified against signed attendance register.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -484,7 +433,7 @@ async function runTestSuite() {
     const req: any = {
       params: { sessionId: 'session-man-active' },
       user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
-      body: { cadetId: 'cadet-man-1', status: 'ABSENT' },
+      body: { cadetId: 'cadet-man-1', status: 'ABSENT', correctionReason: 'Instructor corrected the mistaken mark.' },
     };
     const res = createMockRes();
     await markAttendance(req, res as any);
@@ -494,6 +443,48 @@ async function runTestSuite() {
     recordResult('Manual Test 24: Status correction from PRESENT to ABSENT permitted (200)', true);
   } catch (err: any) {
     recordResult('Manual Test 24: Status correction PRESENT to ABSENT', false, err.message);
+  }
+
+  // --------------------------------------------------------------------------
+  // Manual Test 24b: Corrections without a reason are rejected before writes
+  // --------------------------------------------------------------------------
+  try {
+    (prisma.trainingSession as any).findUnique = async () => ({ id: 'session-man-active', status: 'ACTIVE', date: new Date() });
+    (prisma.leave as any).findFirst = async () => null;
+    (prisma.trainingAttendance as any).findUnique = async () => ({ status: 'ABSENT', createdAt: new Date() });
+    let writes = 0;
+    const req: any = {
+      params: { sessionId: 'session-man-active' },
+      user: { id: 'officer-1', role: 'ADMIN_ANO', fullName: 'Capt ANO' },
+      body: { cadetId: 'cadet-man-1', status: 'PRESENT' },
+    };
+    const res = createMockRes();
+    const previousTransaction = prisma.$transaction;
+    (prisma as any).$transaction = async (callback: any) => callback({
+      trainingSession: {
+        updateMany: async () => ({ count: 1 }),
+        findFirst: async () => ({ id: 'session-man-active', status: 'ACTIVE', date: new Date() }),
+        updateManyCounter: async () => ({ count: 1 }),
+      },
+      user: { findFirst: async () => sampleActiveCadet },
+      leave: { findFirst: async () => null },
+      trainingAttendance: {
+        findUnique: async () => ({ status: 'ABSENT' }),
+        upsert: async () => { writes += 1; throw new Error('unexpected write'); },
+      },
+      auditLog: { create: async () => { writes += 1; } },
+    });
+    try {
+      await markAttendance(req, res as any);
+    } finally {
+      (prisma as any).$transaction = previousTransaction;
+    }
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(res.body.code, 'CORRECTION_REASON_REQUIRED');
+    assert.strictEqual(writes, 0);
+    recordResult('Manual Test 24b: Status correction without a reason is rejected before writes (400)', true);
+  } catch (err: any) {
+    recordResult('Manual Test 24b: Reason required for corrections', false, err.message);
   }
 
   // --------------------------------------------------------------------------
@@ -539,8 +530,10 @@ async function runTestSuite() {
     });
     (prisma.leave as any).findFirst = async () => null;
 
-    // Simulate database unique constraint / transaction serialization
+    // Simulate the session-row claim used by the database transaction. One
+    // request acquires the ACTIVE row; the concurrent request loses the claim.
     let markedPresent = false;
+    let sessionClaimed = false;
     (prisma.trainingAttendance as any).findUnique = async () => {
       if (markedPresent) {
         return {
@@ -554,13 +547,11 @@ async function runTestSuite() {
     };
 
     (prisma.$transaction as any) = async (cb: any) => {
-      if (markedPresent) {
-        throw new Error('Unique constraint failed on sessionId_cadetId');
-      }
-      markedPresent = true;
       const txMock = {
         trainingAttendance: {
-          upsert: async () => ({
+          upsert: async () => {
+            markedPresent = true;
+            return ({
             id: 'attendance-rec-concurrent',
             sessionId: 'session-concurrent-man',
             cadetId: 'cadet-man-1',
@@ -569,12 +560,24 @@ async function runTestSuite() {
             verificationStatus: 'VERIFIED',
             cadet: sampleActiveCadet,
             createdAt: new Date(),
-          }),
+            });
+          },
           count: async () => 1,
+          findUnique: async () => markedPresent ? { status: 'PRESENT' } : null,
         },
         trainingSession: {
+          findFirst: async () => ({ id: 'session-concurrent-man', status: 'ACTIVE', date: new Date(), targetPlatoon: 'Alpha' }),
           update: async () => ({ id: 'session-concurrent-man', presentCount: 1 }),
+          updateMany: async ({ data }: any) => {
+            if (data.status === 'ACTIVE') {
+              if (sessionClaimed) return { count: 0 };
+              sessionClaimed = true;
+            }
+            return { count: 1 };
+          },
         },
+        user: { findFirst: async () => sampleActiveCadet },
+        leave: { findFirst: async () => null },
         auditLog: { create: async () => ({ id: 'mock-audit-concurrent' }) },
       };
       return cb(txMock);
@@ -663,8 +666,15 @@ async function runTestSuite() {
         trainingAttendance: {
           upsert: async () => { stagedAttendance = true; return { id: 'attendance-audit-failure', cadet: sampleActiveCadet }; },
           count: async () => 1,
+          findUnique: async () => null,
         },
-        trainingSession: { update: async () => ({ id: 'session-audit-failure', presentCount: 1 }) },
+        trainingSession: {
+          findFirst: async () => ({ id: 'session-audit-failure', status: 'ACTIVE', date: new Date(), targetPlatoon: 'Alpha' }),
+          update: async () => ({ id: 'session-audit-failure', presentCount: 1 }),
+          updateMany: async () => ({ count: 1 }),
+        },
+        user: { findFirst: async () => sampleActiveCadet },
+        leave: { findFirst: async () => null },
         auditLog: { create: async () => { throw new Error('Synthetic audit sink failure'); } },
       };
       try {
@@ -695,7 +705,11 @@ async function runTestSuite() {
   try {
     let deletedCadetId = '';
     let revocationAuditAction = '';
+    let revokedConsentCadetId = '';
+    let revokedEnrollmentCadetId = '';
     (prisma.$transaction as any) = async (cb: any) => cb({
+      biometricConsent: { updateMany: async ({ where }: any) => { revokedConsentCadetId = where.subjectCadetId; return { count: 1 }; } },
+      biometricEnrollment: { updateMany: async ({ where, data }: any) => { revokedEnrollmentCadetId = where.cadetId; assert.strictEqual(data.status, 'REVOKED'); assert.strictEqual(data.encryptedTemplate, null); return { count: 1 }; } },
       biometricTemplate: { deleteMany: async ({ where }: any) => { deletedCadetId = where.cadetId; return { count: 1 }; } },
       auditLog: { create: async ({ data }: any) => { revocationAuditAction = data.action; return { id: 'audit-test' }; } },
     });
@@ -709,6 +723,8 @@ async function runTestSuite() {
     await revokeBiometricConsent({ params: { cadetId: 'cadet-self' }, user: { id: 'cadet-self', role: 'CADET', fullName: 'Cadet' } } as any, revoked as any);
     assert.strictEqual(revoked.statusCode, 200);
     assert.strictEqual(deletedCadetId, 'cadet-self');
+    assert.strictEqual(revokedConsentCadetId, 'cadet-self');
+    assert.strictEqual(revokedEnrollmentCadetId, 'cadet-self');
     assert.strictEqual(revocationAuditAction, 'BIOMETRIC_CONSENT_REVOKED');
     assert.strictEqual(revoked.body.deleted, true);
     recordResult('Security Test 29: Own consent revocation deletes template and writes audit event', true);

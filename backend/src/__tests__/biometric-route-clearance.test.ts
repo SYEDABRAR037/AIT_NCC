@@ -46,6 +46,21 @@ assert.match(reviewSource, /req\.user\.role === 'ADMIN_ANO'\) \{\s*const biometr
 
 const previousFlag = process.env.ENABLE_BIOMETRIC_ATTENDANCE;
 const previousProvider = process.env.BIOMETRIC_PROVIDER;
+const previousNodeEnv = process.env.NODE_ENV;
+const previousLocalBiometricFlags = {
+  enabled: process.env.BIOMETRICS_ENABLED,
+  localMode: process.env.BIOMETRIC_LOCAL_VOLUNTEER_MODE,
+};
+const previousDatabaseUrls = {
+  runtime: process.env.DATABASE_URL,
+  direct: process.env.DIRECT_URL,
+};
+const deploymentMarkerNames = [
+  'RENDER', 'RENDER_SERVICE_ID', 'VERCEL', 'VERCEL_ENV', 'NETLIFY', 'CONTEXT',
+  'AWS_EXECUTION_ENV', 'AWS_LAMBDA_FUNCTION_NAME', 'K_SERVICE', 'GAE_ENV', 'DYNO',
+  'WEBSITE_INSTANCE_ID', 'FLY_APP_NAME', 'RAILWAY_ENVIRONMENT',
+];
+const previousDeploymentMarkers = Object.fromEntries(deploymentMarkerNames.map((name) => [name, process.env[name]]));
 try {
   for (const value of ['true', 'false', '1', '']) {
     process.env.ENABLE_BIOMETRIC_ATTENDANCE = value;
@@ -62,14 +77,77 @@ try {
     assert.strictEqual((response.body as any).code, 'BIOMETRIC_PROVIDER_NOT_CLEARED');
     assert.strictEqual(nextCalled, false, 'environment settings cannot reach a legacy controller');
   }
+
+  process.env.NODE_ENV = 'development';
+  process.env.BIOMETRICS_ENABLED = 'true';
+  process.env.BIOMETRIC_LOCAL_VOLUNTEER_MODE = 'true';
+  process.env.DATABASE_URL = 'postgresql://synthetic:synthetic@127.0.0.1:5432/ncc_face_volunteer';
+  process.env.DIRECT_URL = 'postgresql://synthetic:synthetic@localhost:5432/ncc_face_volunteer';
+  deploymentMarkerNames.forEach((name) => delete process.env[name]);
+  let localNextCalled = false;
+  denyUnclearedBiometricProvider({} as any, createClearanceResponse() as any, (() => { localNextCalled = true; }) as any);
+  assert.strictEqual(localNextCalled, true, 'only the explicitly opted-in, unhosted development process reaches local volunteer code');
+
+  process.env.DATABASE_URL = 'postgresql://synthetic:synthetic@db.dxsgmrvdkydyxxzwxtoy.supabase.co:5432/postgres';
+  process.env.DIRECT_URL = process.env.DATABASE_URL;
+  let remoteDatabaseNextCalled = false;
+  const remoteDatabaseResponse = createClearanceResponse();
+  denyUnclearedBiometricProvider({} as any, remoteDatabaseResponse as any, (() => { remoteDatabaseNextCalled = true; }) as any);
+  assert.strictEqual(remoteDatabaseNextCalled, false, 'local opt-in cannot process data from a hosted database');
+  assert.strictEqual(remoteDatabaseResponse.statusCode, 503);
+
+  process.env.DATABASE_URL = 'postgresql://synthetic:synthetic@127.0.0.1:5432/ncc_face_volunteer';
+  process.env.DIRECT_URL = 'postgresql://synthetic:synthetic@127.0.0.1:5432/another_database';
+  let mismatchedDatabaseNextCalled = false;
+  denyUnclearedBiometricProvider({} as any, createClearanceResponse() as any, (() => { mismatchedDatabaseNextCalled = true; }) as any);
+  assert.strictEqual(mismatchedDatabaseNextCalled, false, 'runtime and direct Prisma URLs must identify the same local database');
+
+  delete process.env.DIRECT_URL;
+  let missingDirectUrlNextCalled = false;
+  denyUnclearedBiometricProvider({} as any, createClearanceResponse() as any, (() => { missingDirectUrlNextCalled = true; }) as any);
+  assert.strictEqual(missingDirectUrlNextCalled, false, 'missing DIRECT_URL fails closed for local volunteer processing');
+
+  process.env.DATABASE_URL = 'postgresql://synthetic:synthetic@db.dxsgmrvdkydyxxzwxtoy.supabase.co:5432/postgres';
+  process.env.DIRECT_URL = process.env.DATABASE_URL;
+
+  process.env.RENDER = 'true';
+  let hostedNextCalled = false;
+  const hostedResponse = createClearanceResponse();
+  denyUnclearedBiometricProvider({} as any, hostedResponse as any, (() => { hostedNextCalled = true; }) as any);
+  assert.strictEqual(hostedNextCalled, false, 'hosted markers force denial even when local opt-in flags are set');
+  assert.strictEqual(hostedResponse.statusCode, 503);
 } finally {
   if (previousFlag === undefined) delete process.env.ENABLE_BIOMETRIC_ATTENDANCE;
   else process.env.ENABLE_BIOMETRIC_ATTENDANCE = previousFlag;
   if (previousProvider === undefined) delete process.env.BIOMETRIC_PROVIDER;
   else process.env.BIOMETRIC_PROVIDER = previousProvider;
+  if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = previousNodeEnv;
+  if (previousLocalBiometricFlags.enabled === undefined) delete process.env.BIOMETRICS_ENABLED;
+  else process.env.BIOMETRICS_ENABLED = previousLocalBiometricFlags.enabled;
+  if (previousLocalBiometricFlags.localMode === undefined) delete process.env.BIOMETRIC_LOCAL_VOLUNTEER_MODE;
+  else process.env.BIOMETRIC_LOCAL_VOLUNTEER_MODE = previousLocalBiometricFlags.localMode;
+  if (previousDatabaseUrls.runtime === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = previousDatabaseUrls.runtime;
+  if (previousDatabaseUrls.direct === undefined) delete process.env.DIRECT_URL;
+  else process.env.DIRECT_URL = previousDatabaseUrls.direct;
+  for (const name of deploymentMarkerNames) {
+    const previous = previousDeploymentMarkers[name];
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  }
 }
 
-console.log('PASS: legacy biometric routes fail closed regardless of feature/provider flags; manual attendance and revocation remain separate.');
+function createClearanceResponse() {
+  return {
+    statusCode: 200,
+    body: undefined as any,
+    status(code: number) { this.statusCode = code; return this; },
+    json(body: unknown) { this.body = body; return this; },
+  };
+}
+
+console.log('PASS: hosted/test and remote/mismatched database biometric routes fail closed; only explicitly opted-in development with a same loopback database can enter volunteer routes; manual attendance and revocation remain separate.');
 
 async function verifyReviewMetadataAuthorization(): Promise<void> {
   const originals = {

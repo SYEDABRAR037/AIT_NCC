@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { isLocalBiometricVolunteerRuntime } from '../services/biometricRuntimePolicy.service';
 
 /**
  * Runtime API gate for legacy biometric routes. Deliberately independent of
@@ -8,8 +9,11 @@ import { Request, Response, NextFunction } from 'express';
 export function denyUnclearedBiometricProvider(
   _req: Request,
   res: Response,
-  _next: NextFunction,
+  next: NextFunction,
 ): void {
+  // Local volunteer processing requires explicit opt-in, no hosted-runtime
+  // marker, and both Prisma URLs pinned to the same loopback database.
+  if (isLocalBiometricVolunteerRuntime()) { next(); return; }
   res.status(503).json({
     success: false,
     code: 'BIOMETRIC_PROVIDER_NOT_CLEARED',

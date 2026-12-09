@@ -24,6 +24,8 @@ yarn-debug.log*
 yarn-error.log*
 backend/backend.log
 /backend/.local/
+/face-service/models/
+/face-service/.venv/
 
 # Database backups & local dumps
 backups/

@@ -711,9 +711,19 @@ export const triggerAbsentAttendanceNotifications = async (params: {
   };
 };
 
-export const getSessionNotificationAuditLedger = async (sessionId: string) => {
+export const getSessionNotificationAuditLedger = async (
+  sessionId: string,
+  authorizedCadetIds: string[] | null = null,
+  targetPlatoon?: string | null,
+) => {
   const records = await prisma.attendanceNotification.findMany({
-    where: { sessionId },
+    where: {
+      sessionId,
+      ...(authorizedCadetIds === null ? {} : { cadetId: { in: authorizedCadetIds } }),
+      ...(targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(targetPlatoon)
+        ? { cadet: { is: { platoonName: targetPlatoon } } }
+        : {}),
+    },
     include: {
       cadet: {
         select: {

@@ -1,0 +1,3 @@
+# Separate local-only conversion toolchain; it is not installed in the runtime image.
+torch==2.2.2
+onnx==1.16.2

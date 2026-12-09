@@ -1,0 +1,37 @@
+import unittest
+
+import numpy as np
+
+from app.face_pipeline import FacePipelineError, anti_spoof_class_index, expand_face_patch, quality_metrics
+
+
+class FacePipelineContractTests(unittest.TestCase):
+    def test_minivision_class_one_is_live_after_softmax(self) -> None:
+        index, live_score = anti_spoof_class_index(np.array([[0.0, 3.0, -1.0]], dtype=np.float32))
+        self.assertEqual(index, 1)
+        self.assertGreater(live_score, 0.9)
+
+    def test_invalid_pad_output_fails_closed(self) -> None:
+        with self.assertRaises(FacePipelineError) as caught:
+            anti_spoof_class_index(np.array([0.1, float("nan"), 0.3]))
+        self.assertEqual(caught.exception.code, "PAD_MODEL_OUTPUT_INVALID")
+
+    def test_minivision_scale_crops_are_bounded_and_resize_to_80(self) -> None:
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        face = np.array([130, 70, 60, 80, *([0] * 11)], dtype=np.float32)
+        v2 = expand_face_patch(frame, face, 2.7)
+        v1se = expand_face_patch(frame, face, 4.0)
+        self.assertEqual(v2.shape, (80, 80, 3))
+        self.assertEqual(v1se.shape, (80, 80, 3))
+        self.assertEqual(v2.dtype, np.uint8)
+
+    def test_synthetic_blurred_face_region_fails_quality_gate(self) -> None:
+        frame = np.full((200, 200, 3), 100, dtype=np.uint8)
+        face = np.array([50, 50, 100, 100, *([0] * 11)], dtype=np.float32)
+        with self.assertRaises(FacePipelineError) as caught:
+            quality_metrics(frame, face)
+        self.assertEqual(caught.exception.code, "FACE_QUALITY_FAILED")
+
+
+if __name__ == "__main__":
+    unittest.main()
