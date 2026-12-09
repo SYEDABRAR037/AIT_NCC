@@ -1112,14 +1112,20 @@ export const getSessionAbsentList = async (req: AuthRequest, res: Response): Pro
   }
 };
 
-// 11. Biometric Enrollment: Store 128-d Face Embedding in DB
+// 11. Biometric Enrollment is fail-closed until institutional approval and a
+// trusted server-side capture/consent flow are implemented. Client-supplied
+// descriptors, quality scores, and consent assertions are never persisted.
 export const enrollBiometricTemplate = async (req: AuthRequest, res: Response): Promise<void> => {
   if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required' }); return; }
   if (!['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
     res.status(403).json({ success: false, message: 'Unauthorized: Insufficient enrollment privileges.' });
     return;
   }
-  rejectUnclearedBiometricOperation(res);
+  res.status(503).json({
+    success: false,
+    code: 'BIOMETRIC_ENROLLMENT_DISABLED',
+    message: 'Biometric enrollment is unavailable pending institutional approval and technical clearance.',
+  });
 };
 
 export const revokeBiometricConsent = async (req: AuthRequest, res: Response): Promise<void> => {
