@@ -192,7 +192,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     return () => { cancelled = true; };
   }, [newAttendanceSessionModal, attendanceForm.activity, attendanceForm.date, attendanceForm.targetPlatoon]);
   // Inline confirm state for accidental-change-prone dropdowns
-  const [pendingAction, setPendingAction] = useState<{ userId: string; type: 'role' | 'status' | 'platoon'; value: string } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ userId: string; type: 'status' | 'platoon'; value: string } | null>(null);
 
   // Notification Gateway State
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -811,22 +811,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
   }, [role, token]);
 
   // Admin Actions
-  const handleUpdateRole = async (userId: string, newRole: string) => {
-    try {
-      const { ok, data } = await safeApiFetch(`/api/admin/users/${userId}/role`, {
-        method: 'PATCH',
-        body: JSON.stringify({ role: newRole }),
-      });
-      if (ok && data?.success) {
-        fetchAdminUsers();
-      } else {
-        alert(data?.message || 'Action rejected');
-      }
-    } catch (err) {
-      console.error('Role update error:', err);
-    }
-  };
-
   const handleUpdateStatus = async (userId: string, newStatus: string) => {
     const selectedCadet = [...usersList, ...platoonCadets].find((cadet) => cadet.id === userId && cadet.role === 'CADET');
     if (selectedCadet
@@ -912,8 +896,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     if (!pendingAction) return;
     const { userId, type, value } = pendingAction;
     setPendingAction(null);
-    if (type === 'role') await handleUpdateRole(userId, value);
-    else if (type === 'status') await handleUpdateStatus(userId, value);
+    if (type === 'status') await handleUpdateStatus(userId, value);
     else if (type === 'platoon') await handleTransferPlatoon(userId, value);
   };
 
@@ -1654,7 +1637,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                         <th style={{ padding: '0.45rem 0.35rem' }}>Regimental No</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Wing / Platoon</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>NCC Rank</th>
-                        <th style={{ padding: '0.45rem 0.35rem' }}>Role</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Status</th>
                         <th style={{ padding: '0.45rem 0.35rem' }}>Admin Actions</th>
                       </tr>
@@ -1662,7 +1644,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     <tbody>
                       {usersList.length === 0 ? (
                         <tr>
-                          <td colSpan={7} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--navy-text-muted)' }}>
+                          <td colSpan={6} style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--navy-text-muted)' }}>
                             <Users size={36} style={{ margin: '0 auto 0.75rem', opacity: 0.35, color: 'var(--navy-primary)' }} />
                             <div style={{ fontWeight: 700, fontSize: '1.05rem', color: 'var(--navy-primary)', marginBottom: '0.25rem' }}>
                               No Cadets Found
@@ -1697,19 +1679,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                           </td>
                           <td data-label="NCC Rank" style={{ padding: '0.45rem 0.35rem', fontWeight: 700, color: 'var(--navy-primary)', whiteSpace: 'nowrap' }}>
                             {u.role === 'CADET' ? (u.rank || 'CDT') : '—'}
-                          </td>
-                          <td data-label="Role" style={{ padding: '0.45rem 0.35rem' }}>
-                            <select
-                              value={pendingAction && pendingAction.userId === u.id && pendingAction.type === 'role' ? pendingAction.value : u.role}
-                              disabled={u.id === user?.id}
-                              onChange={(e) => setPendingAction({ userId: u.id, type: 'role', value: e.target.value })}
-                              style={{ padding: '0.3rem', fontSize: '0.8rem', borderRadius: '3px', border: '1px solid var(--white-border)', fontWeight: 600, cursor: u.id === user?.id ? 'not-allowed' : 'pointer' }}
-                            >
-                              <option value="CADET">CADET</option>
-                              <option value="SENIOR">SENIOR</option>
-                              <option value="PLATOON_SENIOR">PLATOON_SENIOR</option>
-                              <option value="ADMIN_ANO">ADMIN_ANO</option>
-                            </select>
                           </td>
                           <td data-label="Status" style={{ padding: '0.45rem 0.35rem' }}>
                             <select

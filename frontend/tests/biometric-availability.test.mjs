@@ -40,28 +40,30 @@ test('admin directory exposes enrollment availability details without an active 
   assert.match(styles, /\.cadet-directory-scroll\s*\{[^}]*overflow-x:\s*auto/s);
   assert.match(styles, /\.cadet-directory-table\s*\{[^}]*min-width:\s*1120px/s);
   assert.match(styles, /\.cadet-directory-table th\s*\{[^}]*white-space:\s*normal/s);
-  assert.match(styles, /nth-child\(2\) \{ width: 14%; \}/);
-  assert.match(styles, /nth-child\(6\) \{ width: 15%; \}/);
-  assert.match(styles, /nth-child\(7\) \{ width: 24%; \}/);
+  const widths = [...styles.matchAll(/\.cadet-directory-table th:nth-child\(\d+\) \{ width: (\d+%); \}/g)]
+    .map((match) => Number.parseInt(match[1], 10));
+  assert.deepEqual(widths, [19, 15, 13, 8, 18, 27]);
+  assert.equal(widths.reduce((total, width) => total + width, 0), 100);
   assert.match(styles, /@media \(max-width: 1100px\)/);
 });
 
-test('admin directory has seven columns and no mentor selector', () => {
+test('admin directory has exactly six columns and no mentor or role selector', () => {
   const table = adminDirectory.match(/<table className="cadet-directory-table"[\s\S]*?<\/table>/)?.[0];
   assert.ok(table, 'admin directory table is present');
   const headings = [...table.matchAll(/<th[^>]*>([^<]+)<\/th>/g)].map((match) => match[1].trim());
+  assert.equal(headings.length, 6);
   assert.deepEqual(headings, [
     'Cadet / Officer',
     'Regimental No',
     'Wing / Platoon',
     'NCC Rank',
-    'Role',
     'Status',
     'Admin Actions',
   ]);
-  assert.match(table, /<td colSpan=\{7\}/);
+  assert.match(table, /<td colSpan=\{6\}/);
   assert.doesNotMatch(table, /Senior Mentor|mentorAssignment|type: 'senior'/i);
-  assert.doesNotMatch(adminDirectory, /handleAssignSenior|type === 'senior'/);
+  assert.doesNotMatch(table, /data-label="Role"|type: 'role'|type === 'role'|value="(?:CADET|SENIOR|PLATOON_SENIOR|ADMIN_ANO)"/);
+  assert.doesNotMatch(adminDirectory, /handleAssignSenior|type === 'senior'|handleUpdateRole|type === 'role'/);
 });
 
 test('status labels stay readable while option values retain backend enums and lifecycle rules', () => {
