@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Users, CalendarCheck, Award, Tent, ShieldCheck, MessageSquare, ArrowRight, X } from 'lucide-react';
+import { Users, CalendarCheck, Tent, ShieldCheck, MessageSquare, ArrowRight, X } from 'lucide-react';
 import { useAccessibleDialog } from '../../hooks/useAccessibleDialog';
 
 interface FeatureCardsProps {
@@ -48,21 +48,6 @@ export const FeatureCards: React.FC<FeatureCardsProps> = ({ onOpenLogin, onOpenR
         badge: 'Parades',
         description: 'View parade attendance and certificate eligibility.',
         actionText: 'Login to View Attendance',
-        actionType: 'login' as const,
-      },
-    },
-    {
-      id: 'certificates',
-      title: 'Certificates',
-      description: 'View and verify NCC, camp, and sports certificates.',
-      icon: Award,
-      bgColor: 'var(--color-warning-soft)',
-      iconColor: 'var(--color-gold)',
-      modalInfo: {
-        title: 'Certificates',
-        badge: 'Records',
-        description: 'View NCC certificates and other awarded records.',
-        actionText: 'Access Certificate Vault',
         actionType: 'login' as const,
       },
     },

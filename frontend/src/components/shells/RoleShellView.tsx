@@ -22,9 +22,6 @@ import {
   X,
   Eye,
   Award,
-  Printer,
-  ShieldCheck,
-  Copy,
   Download,
   Trash2,
   Menu,
@@ -196,24 +193,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
   }, [newAttendanceSessionModal, attendanceForm.activity, attendanceForm.date, attendanceForm.targetPlatoon]);
   // Inline confirm state for accidental-change-prone dropdowns
   const [pendingAction, setPendingAction] = useState<{ userId: string; userName: string; type: 'role' | 'status' | 'platoon' | 'senior'; value: string } | null>(null);
-
-  // Phase 11: Digital Certificate Vault State
-  const [cadetCertificates, setCadetCertificates] = useState<any[]>([]);
-  const [allCertificates, setAllCertificates] = useState<any[]>([]);
-  const [selectedCertificate, setSelectedCertificate] = useState<any | null>(null);
-  const [newCertificateModal, setNewCertificateModal] = useState(false);
-  const [verifyModal, setVerifyModal] = useState(false);
-  const [verifyQuery, setVerifyQuery] = useState('');
-  const [verifyResult, setVerifyResult] = useState<any | null>(null);
-  const [verifyingHash, setVerifyingHash] = useState(false);
-  const [certificateForm, setCertificateForm] = useState({
-    cadetId: '',
-    certificateType: "NCC 'B' Certificate",
-    title: "National Cadet Corps 'B' Certificate Examination",
-    grade: 'A',
-    campName: 'Annual Training Camp ATC (Pune)',
-    remarks: 'Distinction in Weapon Training (.22 Rifle) and Drill Bearing',
-  });
 
   // Notification Gateway State
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -596,105 +575,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
     }
   };
 
-  // Phase 11: Digital Certificate Vault Handlers
-  const fetchCadetCertificates = async () => {
-    if (!token) return;
-    try {
-      const res = await fetch('/api/certificates/my', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setCadetCertificates(data.certificates || []);
-      }
-    } catch (err) {
-      console.error('Fetch cadet certificates error:', err);
-    }
-  };
-
-  const fetchAllCertificates = async () => {
-    if (!token) return;
-    try {
-      const res = await fetch('/api/certificates/all', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setAllCertificates(data.certificates || []);
-      }
-    } catch (err) {
-      console.error('Fetch all certificates error:', err);
-    }
-  };
-
-  const handleIssueCertificate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token) return;
-    try {
-      const res = await fetch('/api/certificates/issue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(certificateForm),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        alert(data.message);
-        setNewCertificateModal(false);
-        setCertificateForm({
-          cadetId: '',
-          certificateType: "NCC 'B' Certificate",
-          title: "National Cadet Corps 'B' Certificate Examination",
-          grade: 'A',
-          campName: 'Annual Training Camp ATC (Pune)',
-          remarks: 'Distinction in Weapon Training (.22 Rifle) and Drill Bearing',
-        });
-        fetchAllCertificates();
-      } else {
-        alert(data.message || 'Failed to issue digital certificate');
-      }
-    } catch (err) {
-      console.error('Issue certificate error:', err);
-    }
-  };
-
-  const handleRevokeCertificate = async (certId: string) => {
-    if (!token) return;
-    const reason = prompt('Enter official revocation reason:');
-    if (!reason) return;
-    try {
-      const res = await fetch(`/api/certificates/${certId}/revoke`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ remarks: reason }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        alert(data.message);
-        fetchAllCertificates();
-      } else {
-        alert(data.message || 'Failed to revoke certificate');
-      }
-    } catch (err) {
-      console.error('Revoke certificate error:', err);
-    }
-  };
-
-  const handleVerifyQuery = async (queryText: string) => {
-    if (!queryText.trim()) return;
-    setVerifyingHash(true);
-    try {
-      const encoded = encodeURIComponent(queryText.trim());
-      const res = await fetch(`/api/certificates/verify/${encoded}`);
-      const data = await res.json();
-      setVerifyResult(data);
-    } catch (err) {
-      console.error('Verify certificate query error:', err);
-      setVerifyResult({ success: false, message: 'Server verification connection error' });
-    } finally {
-      setVerifyingHash(false);
-    }
-  };
-
   const fetchNotifications = async () => {
     if (!token) return;
     try {
@@ -907,21 +787,18 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       fetchAdminAuditLogs();
       fetchLeaveApplications();
       fetchAttendanceSessions();
-      fetchAllCertificates();
     } else if (role === 'SENIOR') {
       fetchSeniorCadets();
       fetchPendingReviews();
       fetchLeaveApplications();
       fetchAttendanceSessions();
       fetchAttendanceSummary();
-      fetchCadetCertificates();
     } else if (role === 'PLATOON_SENIOR') {
       fetchPlatoonCadets();
       fetchPendingReviews();
       fetchLeaveApplications();
       fetchAttendanceSessions();
       fetchAttendanceSummary();
-      fetchCadetCertificates();
     } else if (role === 'DRILL_INSTRUCTOR') {
       fetchAttendanceSessions();
       fetchAttendanceSummary();
@@ -929,21 +806,27 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
       fetchMyLeaves();
       fetchCadetNotices();
       fetchMyAttendance();
-      fetchCadetCertificates();
     }
   }, [role, token, filterRole, filterPlatoon, filterYear, filterRank, filterTeam, filterStatus, filterFaceEnrollment, directoryPage]);
 
   // Real-time synchronization across officer panels (Phase 15)
   useEffect(() => {
     const handleDataUpdated = () => {
-      fetchAdminUsers();
-      fetchSeniorCadets();
-      fetchPlatoonCadets();
-      fetchPendingReviews();
+      if (role === 'ADMIN_ANO') {
+        fetchAdminUsers();
+        fetchAdminSummary();
+        fetchPendingReviews();
+      } else if (role === 'SENIOR') {
+        fetchSeniorCadets();
+        fetchPendingReviews();
+      } else if (role === 'PLATOON_SENIOR') {
+        fetchPlatoonCadets();
+        fetchPendingReviews();
+      }
     };
     window.addEventListener('ncc:data-updated', handleDataUpdated);
     return () => window.removeEventListener('ncc:data-updated', handleDataUpdated);
-  }, []);
+  }, [role, token]);
 
   // Admin Actions
   const handleUpdateRole = async (userId: string, newRole: string) => {
@@ -1191,7 +1074,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             { id: 'camps', name: 'Camps & Activities' },
             { id: 'duties', name: 'Duty & Ceremonial Detail' },
             { id: 'timeline', name: 'Unit Activity Timeline' },
-            { id: 'certificates', name: 'Certificate Vault & Issuance' },
             { id: 'notices', name: 'Institutional Notices' },
             { id: 'audit', name: 'Audit Logs' },
             { id: 'media', name: 'Photo Archives & Rank Holders' },
@@ -1213,7 +1095,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             { id: 'camps', name: 'Camps & Nominations' },
             { id: 'duties', name: 'Duty & Ceremonial Detail' },
             { id: 'timeline', name: 'Activity Timeline' },
-            { id: 'certificates', name: 'My Certificates' },
             { id: 'media', name: 'Photo Archives' },
             { id: 'security', name: 'Account Security' },
           ],
@@ -1233,7 +1114,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             { id: 'camps', name: 'Camps & Activities' },
             { id: 'duties', name: 'Duty & Ceremonial Detail' },
             { id: 'timeline', name: 'Activity Timeline' },
-            { id: 'certificates', name: 'My Certificates' },
             { id: 'media', name: 'Photo Archives' },
             { id: 'security', name: 'Account Security' },
           ],
@@ -1267,7 +1147,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
             { id: 'camps', name: 'Camps & Activities' },
             { id: 'duties', name: 'My Assigned Duties' },
             { id: 'attendance', name: 'Attendance' },
-            { id: 'certificates', name: 'Certificates' },
             { id: 'leave', name: 'Leave Applications' },
             { id: 'notices', name: 'Unit Notices & Orders' },
             { id: 'security', name: 'Account Security' },
@@ -1312,7 +1191,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
           <div style={{ position: 'relative' }}>
             <input aria-label="Global Search" value={globalQuery} onChange={(event) => { setGlobalQuery(event.target.value); setGlobalSearchOpen(true); }} onFocus={() => setGlobalSearchOpen(true)} placeholder="Search" style={{ width: 190, padding: '0.45rem 0.6rem', borderRadius: 4 }} />
             {globalSearchOpen && globalQuery.trim().length >= 2 && <div style={{ position: 'absolute', top: '120%', right: 0, width: 320, maxHeight: 320, overflowY: 'auto', background: 'white', color: '#10233e', zIndex: 1300, boxShadow: '0 8px 24px #0003', borderRadius: 6 }}>
-              {globalResults.length ? globalResults.map((result) => <button key={`${result.type}-${result.id}`} onClick={() => { if (result.type === 'Camp') setActiveTab('camps'); else if (result.type === 'Duty') setActiveTab('duties'); else if (result.type === 'Certificate') setActiveTab('certificates'); else if (result.type === 'Leave') setActiveTab('leave'); else if (result.type === 'Notice') setActiveTab('notices'); else if (result.type === 'Cadet' || result.type === 'Senior' || result.type === 'Platoon Senior') setSelectedCadetForProfile({ id: result.id, fullName: result.title, rank: result.description.split(' · ')[0], regimentalNumber: result.description.split(' · ')[1], platoonName: result.description.split(' · ')[2] }); setGlobalSearchOpen(false); }} style={{ display: 'block', width: '100%', textAlign: 'left', padding: 12, border: 0, borderBottom: '1px solid #e7eaf0', background: 'white', cursor: 'pointer' }}><b>{result.title}</b><small style={{ display: 'block' }}>{result.type} · {result.description}</small></button>) : <div style={{ padding: 12 }}>No matching records</div>}
+              {globalResults.length ? globalResults.map((result) => <button key={`${result.type}-${result.id}`} onClick={() => { if (result.type === 'Camp') setActiveTab('camps'); else if (result.type === 'Duty') setActiveTab('duties'); else if (result.type === 'Leave') setActiveTab('leave'); else if (result.type === 'Notice') setActiveTab('notices'); else if (result.type === 'Cadet' || result.type === 'Senior' || result.type === 'Platoon Senior') setSelectedCadetForProfile({ id: result.id, fullName: result.title, rank: result.description.split(' · ')[0], regimentalNumber: result.description.split(' · ')[1], platoonName: result.description.split(' · ')[2] }); setGlobalSearchOpen(false); }} style={{ display: 'block', width: '100%', textAlign: 'left', padding: 12, border: 0, borderBottom: '1px solid #e7eaf0', background: 'white', cursor: 'pointer' }}><b>{result.title}</b><small style={{ display: 'block' }}>{result.type} · {result.description}</small></button>) : <div style={{ padding: 12 }}>No matching records</div>}
             </div>}
           </div>
           {/* In-App Notification Bell & Popover */}
@@ -2403,166 +2282,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                     })}
                   </div>
                 )}
-              </div>
-            )}
-
-            {/* PHASE 11: ANO CERTIFICATE VAULT & ISSUANCE */}
-            {role === 'ADMIN_ANO' && activeTab === 'certificates' && (
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-                  <div>
-                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Certificates</h2>
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <button
-                      onClick={() => setNewCertificateModal(true)}
-                      className="btn-primary btn-sm"
-                      style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-                    >
-                      <Plus size={14} /> <span>ISSUE NEW CERTIFICATE</span>
-                    </button>
-                    <button
-                      onClick={() => { setVerifyModal(true); setVerifyResult(null); }}
-                      className="btn-secondary btn-sm"
-                      style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
-                    >
-                      <ShieldCheck size={14} /> <span>VERIFY ANY HASH</span>
-                    </button>
-                    <button
-                      onClick={() => fetchAllCertificates()}
-                      className="btn-secondary btn-sm"
-                      style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-                    >
-                      <RefreshCw size={14} /> <span>REFRESH</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 4 Stat Cards */}
-                <div className="grid-4" style={{ marginBottom: '2rem' }}>
-                  <div className="institutional-card" style={{ borderLeft: '4px solid var(--navy-primary)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Issued Certificates</span>
-                      <Award size={20} style={{ color: 'var(--navy-primary)' }} />
-                    </div>
-                    <div style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--navy-primary)' }}>{allCertificates.length}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Total institutional records</div>
-                  </div>
-                  <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-success)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>'A' / 'B' / 'C' Exams</span>
-                      <ShieldCheck size={20} style={{ color: 'var(--color-success)' }} />
-                    </div>
-                    <div style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--color-success)' }}>
-                      {allCertificates.filter((c) => c.certificateType.includes('Certificate')).length}
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Directorate certified</div>
-                  </div>
-                  <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-accent)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Camp Commendations</span>
-                      <Flag size={20} style={{ color: 'var(--color-accent)' }} />
-                    </div>
-                    <div style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--color-accent)' }}>
-                      {allCertificates.filter((c) => c.certificateType.includes('Camp') || c.certificateType.includes('Commendation')).length}
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Field camp certifications</div>
-                  </div>
-                  <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-primary)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Cryptographic Hash</span>
-                      <CheckCircle size={20} style={{ color: 'var(--color-primary)' }} />
-                    </div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--color-primary)', marginTop: '0.35rem' }}>SHA-256</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Integrity checks enabled</div>
-                  </div>
-                </div>
-
-                {/* Certificates Table */}
-                <div className="institutional-card" style={{ borderTop: '4px solid var(--navy-primary)' }}>
-                  <h3 style={{ fontSize: '1.2rem', color: 'var(--navy-primary)', marginBottom: '1rem' }}>
-                    Certificates
-                  </h3>
-                  {allCertificates.length === 0 ? (
-                    <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--navy-text-muted)' }}>
-                      <Award size={36} style={{ color: 'var(--navy-border)', margin: '0 auto 1rem' }} />
-                      <p>No certificates issued yet.</p>
-                    </div>
-                  ) : (
-                    <div style={{ overflowX: 'auto' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-                        <thead>
-                          <tr className="table-header-navy" style={{ backgroundColor: 'var(--navy-primary)', color: 'var(--white-pure)', textAlign: 'left' }}>
-                            <th style={{ padding: '0.75rem 1rem' }}>Certificate Serial No.</th>
-                            <th style={{ padding: '0.75rem 1rem' }}>Cadet Name & Regimental</th>
-                            <th style={{ padding: '0.75rem 1rem' }}>Type & Title</th>
-                            <th style={{ padding: '0.75rem 1rem' }}>Grade</th>
-                            <th style={{ padding: '0.75rem 1rem' }}>Issue Date</th>
-                            <th style={{ padding: '0.75rem 1rem' }}>Verification Digest</th>
-                            <th style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {allCertificates.map((cert) => (
-                            <tr key={cert.id} style={{ borderBottom: '1px solid var(--white-border)' }}>
-                              <td style={{ padding: '0.75rem 1rem', fontWeight: 700, color: 'var(--navy-primary)', whiteSpace: 'nowrap' }}>
-                                {cert.certificateNo}
-                              </td>
-                              <td style={{ padding: '0.75rem 1rem' }}>
-                                <div style={{ fontWeight: 600, color: 'var(--navy-primary)' }}>{cert.cadet?.fullName}</div>
-                                <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)' }}>{cert.cadet?.regimentalNumber} · {cert.cadet?.platoonName}</div>
-                              </td>
-                              <td style={{ padding: '0.75rem 1rem' }}>
-                                <div style={{ fontWeight: 600 }}>{cert.title}</div>
-                                <span className="badge-institutional" style={{ fontSize: '0.72rem', marginTop: '0.2rem' }}>{cert.certificateType}</span>
-                              </td>
-                              <td style={{ padding: '0.75rem 1rem' }}>
-                                <span
-                                  className="badge-institutional"
-                                  style={{
-                                    backgroundColor: cert.grade === 'A' ? 'var(--color-success-soft)' : 'var(--color-warning-soft)',
-                                    color: cert.grade === 'A' ? 'var(--color-success)' : 'var(--color-primary)',
-                                    fontWeight: 700,
-                                  }}
-                                >
-                                  GRADE {cert.grade}
-                                </span>
-                              </td>
-                              <td style={{ padding: '0.75rem 1rem', whiteSpace: 'nowrap', color: 'var(--navy-text-muted)' }}>
-                                {new Date(cert.issueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
-                              </td>
-                              <td style={{ padding: '0.75rem 1rem' }}>
-                                <code style={{ fontSize: '0.72rem', backgroundColor: 'var(--white-surface)', padding: '0.2rem 0.4rem', borderRadius: '3px', border: '1px solid var(--white-border)' }}>
-                                  {cert.verificationHash?.substring(0, 12)}...
-                                </code>
-                              </td>
-                              <td style={{ padding: '0.75rem 1rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
-                                  <button
-                                    onClick={() => setSelectedCertificate(cert)}
-                                    className="btn-primary btn-sm"
-                                    style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
-                                  >
-                                    VIEW
-                                  </button>
-                                  {cert.status === 'VALID' && (
-                                    <button
-                                      onClick={() => handleRevokeCertificate(cert.id)}
-                                      className="btn-secondary btn-sm"
-                                      style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', borderColor: 'var(--color-error)', color: 'var(--color-error)' }}
-                                    >
-                                      REVOKE
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
               </div>
             )}
 
@@ -4226,214 +3945,7 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
               </div>
             )}
 
-            {/* PHASE 11: CADET / STUDENT DIGITAL CERTIFICATE VAULT */}
-            {activeTab === 'certificates' && role !== 'ADMIN_ANO' && (
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-                  <div>
-                    <h2 style={{ fontSize: '1.6rem', color: 'var(--navy-primary)' }}>Certificates</h2>
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <button
-                      onClick={() => { setVerifyModal(true); setVerifyResult(null); }}
-                      className="btn-secondary btn-sm"
-                      style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', border: '1px solid var(--navy-primary)', color: 'var(--navy-primary)' }}
-                    >
-                      <ShieldCheck size={14} /> <span>VERIFY ANY RECORD</span>
-                    </button>
-                    <button
-                      onClick={() => fetchCadetCertificates()}
-                      className="btn-secondary btn-sm"
-                      style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-                    >
-                      <RefreshCw size={14} /> <span>REFRESH VAULT</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 4 Overview Stat Cards */}
-                <div className="grid-4" style={{ marginBottom: '2rem' }}>
-                  <div className="institutional-card" style={{ borderLeft: '4px solid var(--navy-primary)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Certificates Earned</span>
-                      <Award size={20} style={{ color: 'var(--navy-primary)' }} />
                     </div>
-                    <div style={{ fontSize: '2.2rem', fontWeight: 800, color: 'var(--navy-primary)' }}>{cadetCertificates.length}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Awarded in personal vault</div>
-                  </div>
-                  <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-success)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Highest Grade</span>
-                      <CheckCircle size={20} style={{ color: 'var(--color-success)' }} />
-                    </div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--color-success)', marginTop: '0.35rem' }}>
-                      {cadetCertificates.find((c) => c.grade === 'A') ? "GRADE 'A' (DISTINCTION)" : cadetCertificates.length > 0 ? "GRADE 'B'" : "NO RECORDS"}
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Examination qualification grade</div>
-                  </div>
-                  <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-accent)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Validity Status</span>
-                      <ShieldCheck size={20} style={{ color: 'var(--color-accent)' }} />
-                    </div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--color-accent)', marginTop: '0.35rem' }}>
-                      {cadetCertificates.length > 0 && cadetCertificates.every((c) => c.status === 'VALID') ? 'OFFICIALLY VALID' : 'N/A'}
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Directorial Directorate Record</div>
-                  </div>
-                  <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-primary)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Security Hash</span>
-                      <Shield size={20} style={{ color: 'var(--color-primary)' }} />
-                    </div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--color-primary)', marginTop: '0.35rem' }}>SHA-256 DIGEST</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Cryptographically signed</div>
-                  </div>
-                </div>
-
-                {/* Certificates Grid / List */}
-                {cadetCertificates.length === 0 ? (
-                  <div className="institutional-card" style={{ textAlign: 'center', padding: '3.5rem 1.5rem' }}>
-                    <Award size={48} style={{ color: 'var(--navy-border)', margin: '0 auto 1rem' }} />
-                    <h3 style={{ fontSize: '1.2rem', color: 'var(--navy-primary)', marginBottom: '0.5rem' }}>
-                      No Certificates Logged in Vault Yet
-                    </h3>
-                    <p style={{ color: 'var(--navy-text-muted)', maxWidth: '480px', margin: '0 auto', fontSize: '0.88rem', lineHeight: '1.6' }}>
-                      Certificates for annual examinations ('A', 'B', 'C') and camp completion credentials are authenticated by the ANO Command and will appear here with cryptographic verification stamps.
-                    </p>
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                    {cadetCertificates.map((cert) => (
-                      <div
-                        key={cert.id}
-                        className="institutional-card"
-                        style={{
-                          borderLeft: '5px solid var(--navy-primary)',
-                          position: 'relative',
-                          overflow: 'hidden',
-                          boxShadow: 'var(--shadow-sm)',
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
-                          <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
-                            <img
-                              src="/assets/logos/ncc_logo.png"
-                              alt="NCC"
-                              style={{ width: '48px', height: '56px', objectFit: 'contain' }}
-                            />
-                            <div>
-                              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                                {cert.issuingUnit} · {cert.institution}
-                              </div>
-                              <h3 style={{ fontSize: '1.25rem', color: 'var(--navy-primary)', margin: '0.2rem 0' }}>
-                                {cert.title}
-                              </h3>
-                              <div style={{ fontSize: '0.85rem', color: 'var(--navy-text-muted)' }}>
-                                Serial No: <strong style={{ color: 'var(--navy-primary)', fontFamily: 'monospace' }}>{cert.certificateNo}</strong>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                            <span
-                              className="badge-institutional"
-                              style={{
-                                backgroundColor: cert.grade === 'A' ? 'var(--color-success-soft)' : 'var(--color-warning-soft)',
-                                color: cert.grade === 'A' ? 'var(--color-success)' : 'var(--color-primary)',
-                                fontWeight: 800,
-                                fontSize: '0.8rem',
-                                padding: '0.35rem 0.65rem',
-                              }}
-                            >
-                              GRADE '{cert.grade}'
-                            </span>
-                            <span
-                              className="badge-institutional"
-                              style={{
-                                backgroundColor: cert.status === 'VALID' ? 'var(--color-info-soft)' : 'var(--color-error-soft)',
-                                color: cert.status === 'VALID' ? 'var(--color-accent)' : 'var(--color-error)',
-                                fontWeight: 700,
-                              }}
-                            >
-                              {cert.status}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Certificate Details */}
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem', backgroundColor: 'var(--white-surface)', padding: '0.85rem 1rem', borderRadius: '4px', marginBottom: '1rem', fontSize: '0.82rem' }}>
-                          <div>
-                            <span style={{ color: 'var(--navy-text-muted)' }}>Awarded To:</span>{' '}
-                            <strong>{cert.cadet?.fullName}</strong>
-                          </div>
-                          <div>
-                            <span style={{ color: 'var(--navy-text-muted)' }}>Regimental No:</span>{' '}
-                            <strong>{cert.cadet?.regimentalNumber}</strong>
-                          </div>
-                          <div>
-                            <span style={{ color: 'var(--navy-text-muted)' }}>Date of Issue:</span>{' '}
-                            <strong>{new Date(cert.issueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</strong>
-                          </div>
-                          <div>
-                            <span style={{ color: 'var(--navy-text-muted)' }}>Certifying Officer:</span>{' '}
-                            <strong>{cert.issuedBy}</strong>
-                          </div>
-                          {cert.campName && (
-                            <div style={{ gridColumn: '1 / -1' }}>
-                              <span style={{ color: 'var(--navy-text-muted)' }}>Camp Credential:</span>{' '}
-                              <strong>{cert.campName}</strong>
-                            </div>
-                          )}
-                          {cert.remarks && (
-                            <div style={{ gridColumn: '1 / -1' }}>
-                              <span style={{ color: 'var(--navy-text-muted)' }}>Commendation:</span>{' '}
-                              <em>"{cert.remarks}"</em>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Cryptographic Hash Bar */}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', borderTop: '1px solid var(--white-border)', paddingTop: '0.85rem' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.75rem', color: 'var(--navy-text-muted)' }}>
-                            <ShieldCheck size={14} style={{ color: 'var(--color-success)' }} />
-                            <span>SHA-256 Digest:</span>
-                            <code style={{ backgroundColor: 'var(--white-surface)', padding: '0.15rem 0.4rem', borderRadius: '3px', border: '1px solid var(--white-border)' }}>
-                              {cert.verificationHash}
-                            </code>
-                          </div>
-
-                          <div style={{ display: 'flex', gap: '0.5rem' }}>
-                            <button
-                              onClick={() => {
-                                navigator.clipboard?.writeText(cert.verificationHash);
-                                alert('Verification hash copied to clipboard.');
-                              }}
-                              className="btn-secondary btn-sm"
-                              style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem' }}
-                            >
-                              <Copy size={13} /> <span>COPY HASH</span>
-                            </button>
-                            <button
-                              onClick={() => setSelectedCertificate(cert)}
-                              className="btn-primary btn-sm"
-                              style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem' }}
-                            >
-                              <Award size={13} /> <span>VIEW OFFICIAL CERTIFICATE</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-
-
-
-          </div>
         </main>
       </div>
 
@@ -5154,449 +4666,6 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
           />
         </Suspense>
       )}
-
-      {/* PHASE 11: OFFICIAL PRINTABLE MILITARY CERTIFICATE MODAL */}
-      {selectedCertificate && (
-        <div
-          style={{
-            position: 'fixed', inset: 0,
-            backgroundColor: 'rgba(7, 26, 51, 0.88)',
-            backdropFilter: 'blur(6px)',
-            zIndex: 10000,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '1rem',
-            overflowY: 'auto',
-          }}
-          onClick={() => setSelectedCertificate(null)}
-        >
-          <div
-            style={{
-              backgroundColor: 'var(--color-background)',
-              borderRadius: '6px',
-              width: '100%', maxWidth: '820px',
-              boxShadow: 'var(--shadow-xl)',
-              overflow: 'hidden',
-              margin: 'auto',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Top Toolbar */}
-            <div style={{ backgroundColor: 'var(--navy-primary)', color: 'var(--white-pure)', padding: '0.75rem 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', fontWeight: 700 }}>
-                <Award size={16} /> <span>Official NCC Institutional Certificate</span>
-              </div>
-              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                <button
-                  onClick={() => window.print()}
-                  className="btn-outline-white btn-sm"
-                  style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', padding: '0.25rem 0.6rem' }}
-                >
-                  <Printer size={13} /> <span>PRINT / PDF</span>
-                </button>
-                <button
-                  onClick={() => setSelectedCertificate(null)}
-                  style={{ background: 'none', border: 'none', color: 'var(--white-pure)', cursor: 'pointer', fontSize: '1.3rem', lineHeight: 1 }}
-                >
-                  &times;
-                </button>
-              </div>
-            </div>
-
-            {/* Official Military Certificate Document Body */}
-            <div
-              id="printable-ncc-certificate"
-              style={{
-                padding: '2.5rem 3rem',
-                backgroundColor: 'var(--color-background)',
-                color: 'var(--color-primary)',
-                border: '12px double var(--color-secondary)',
-                margin: '1rem',
-                position: 'relative',
-              }}
-            >
-              {/* Inner Decorative Border */}
-              <div style={{ border: '2px solid var(--color-secondary)', padding: '2rem 2.25rem', position: 'relative' }}>
-                {/* Header Dual Crests */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                  <img
-                    src="/assets/logos/ncc_logo.png"
-                    alt="National Cadet Corps"
-                    style={{ width: '68px', height: '80px', objectFit: 'contain' }}
-                  />
-                  <div style={{ textAlign: 'center' }}>
-                    <div style={{ fontSize: '0.85rem', fontWeight: 800, letterSpacing: '0.15em', color: 'var(--color-primary)', textTransform: 'uppercase' }}>
-                      NATIONAL CADET CORPS (NCC)
-                    </div>
-                    <div style={{ fontSize: '1.2rem', fontWeight: 900, fontFamily: 'var(--font-display)', color: 'var(--color-secondary)', marginTop: '0.25rem' }}>
-                      2 MAHARASHTRA BATTALION NCC, PUNE
-                    </div>
-                    <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--color-text-secondary)' }}>
-                      ARMY INSTITUTE OF TECHNOLOGY, DIGHI CAMP, PUNE - 411015
-                    </div>
-                  </div>
-                  <img
-                    src="/assets/logos/ait_logo.gif"
-                    alt="Army Institute of Technology"
-                    style={{ width: '72px', height: '80px', objectFit: 'contain' }}
-                  />
-                </div>
-
-                {/* Ornate Divider */}
-                <div style={{ height: '3px', backgroundColor: 'var(--color-secondary)', margin: '1rem auto 1.5rem', width: '80%' }} />
-
-                {/* Certificate Main Title */}
-                <div style={{ textAlign: 'center', marginBottom: '1.75rem' }}>
-                  <div style={{ fontSize: '0.8rem', fontWeight: 700, letterSpacing: '0.2em', color: 'var(--color-text-secondary)', textTransform: 'uppercase', marginBottom: '0.35rem' }}>
-                    CERTIFICATE OF MERIT & QUALIFICATION
-                  </div>
-                  <h1 style={{ fontSize: '1.7rem', color: 'var(--color-primary)', fontFamily: 'var(--font-display)', fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                    {selectedCertificate.title}
-                  </h1>
-                  <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', fontFamily: 'monospace', marginTop: '0.25rem' }}>
-                    SERIAL NO: <strong>{selectedCertificate.certificateNo}</strong>
-                  </div>
-                </div>
-
-                {/* Certificate Text Body */}
-                <div style={{ fontSize: '0.95rem', lineHeight: '2', textAlign: 'justify', marginBottom: '2rem', color: 'var(--color-text)' }}>
-                  This is to certify that Cadet <strong>{selectedCertificate.cadet?.fullName || 'CDT Rohan Verma'}</strong>,
-                  Regimental Number <strong>{selectedCertificate.cadet?.regimentalNumber || 'MH24SDA100303'}</strong>,
-                  College Roll Number <strong>{selectedCertificate.cadet?.collegeRollNumber || '24103'}</strong>,
-                  of <strong>{selectedCertificate.cadet?.platoonName || 'Senior Division'}</strong>,
-                  Army Institute of Technology, Pune has successfully undergone prescribed institutional training under the
-                  National Cadet Corps Act of 1948 and has been awarded:
-                </div>
-
-                {/* Grade Callout */}
-                <div style={{ textAlign: 'center', margin: '1.5rem auto 2rem' }}>
-                  <div
-                    style={{
-                      display: 'inline-block',
-                      backgroundColor: 'var(--color-surface)',
-                      border: '2px solid var(--color-secondary)',
-                      padding: '0.65rem 2.5rem',
-                      borderRadius: '4px',
-                    }}
-                  >
-                    <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', marginRight: '0.5rem' }}>
-                      ASSESSMENT GRADE:
-                    </span>
-                    <span style={{ fontSize: '1.3rem', fontWeight: 900, color: 'var(--color-secondary)' }}>
-                      GRADE '{selectedCertificate.grade}' (DISTINCTION)
-                    </span>
-                  </div>
-                </div>
-
-                {selectedCertificate.campName && (
-                  <div style={{ textAlign: 'center', fontSize: '0.88rem', color: 'var(--color-text-secondary)', marginBottom: '1.5rem' }}>
-                    Camp Credential: <strong>{selectedCertificate.campName}</strong>
-                  </div>
-                )}
-
-                {selectedCertificate.remarks && (
-                  <div style={{ textAlign: 'center', fontSize: '0.85rem', color: 'var(--color-text-secondary)', fontStyle: 'italic', marginBottom: '2rem' }}>
-                    "{selectedCertificate.remarks}"
-                  </div>
-                )}
-
-                {/* Signatures & Seal Block */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: '3rem', paddingTop: '1.5rem' }}>
-                  {/* Left Signature */}
-                  <div style={{ textAlign: 'center', minWidth: '180px' }}>
-                    <div style={{ fontFamily: 'cursive', fontSize: '1.1rem', color: 'var(--color-secondary)', marginBottom: '0.25rem' }}>
-                      R.K. Sharma
-                    </div>
-                    <div style={{ height: '1px', backgroundColor: 'var(--color-secondary)', width: '100%', marginBottom: '0.35rem' }} />
-                    <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--color-primary)' }}>Lt. Col. R.K. Sharma</div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>Associate NCC Officer (ANO)</div>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--color-text-secondary)' }}>AIT NCC Detachment</div>
-                  </div>
-
-                  {/* Center Official Seal Stamp */}
-                  <div style={{ textAlign: 'center' }}>
-                    <div
-                      style={{
-                        width: '85px',
-                        height: '85px',
-                        border: '3px double var(--color-secondary)',
-                        borderRadius: '50%',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: 'var(--color-secondary)',
-                        fontSize: '0.62rem',
-                        fontWeight: 800,
-                        textAlign: 'center',
-                        textTransform: 'uppercase',
-                        padding: '0.25rem',
-                      }}
-                    >
-                      <div>★ NCC ★</div>
-                      <div style={{ fontSize: '0.55rem', margin: '2px 0' }}>2 MAH BN</div>
-                      <div>SEAL</div>
-                    </div>
-                  </div>
-
-                  {/* Right Signature */}
-                  <div style={{ textAlign: 'center', minWidth: '180px' }}>
-                    <div style={{ fontFamily: 'cursive', fontSize: '1.1rem', color: 'var(--color-secondary)', marginBottom: '0.25rem' }}>
-                      A.K. Deshmukh
-                    </div>
-                    <div style={{ height: '1px', backgroundColor: 'var(--color-secondary)', width: '100%', marginBottom: '0.35rem' }} />
-                    <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--color-primary)' }}>Col. A.K. Deshmukh</div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>Commanding Officer</div>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--color-text-secondary)' }}>2 Maharashtra Bn NCC, Pune</div>
-                  </div>
-                </div>
-
-                {/* Cryptographic Verification Footer */}
-                <div style={{ marginTop: '2rem', paddingTop: '0.75rem', borderTop: '1px dashed var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--color-text-secondary)', flexWrap: 'wrap', gap: '0.5rem' }}>
-                  <div>
-                    Date of Issue: <strong>{new Date(selectedCertificate.issueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' })}</strong>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <ShieldCheck size={13} style={{ color: 'var(--color-success)' }} />
-                    <span>Cryptographic Digest:</span>
-                    <code style={{ fontSize: '0.68rem', backgroundColor: 'var(--color-surface)', padding: '0.1rem 0.35rem', borderRadius: '3px' }}>
-                      {selectedCertificate.verificationHash}
-                    </code>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* PHASE 11: ANO ISSUE DIGITAL CERTIFICATE MODAL */}
-      {newCertificateModal && (
-        <div
-          style={{
-            position: 'fixed', inset: 0,
-            backgroundColor: 'rgba(7, 26, 51, 0.75)',
-            backdropFilter: 'blur(4px)',
-            zIndex: 10000,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '1rem',
-          }}
-          onClick={() => setNewCertificateModal(false)}
-        >
-          <div
-            style={{
-              backgroundColor: 'var(--white-pure)',
-              border: '2px solid var(--navy-primary)',
-              borderRadius: '6px',
-              width: '100%', maxWidth: '560px',
-              boxShadow: 'var(--shadow-xl)',
-              overflow: 'hidden',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ backgroundColor: 'var(--navy-primary)', color: 'var(--white-pure)', padding: '1rem 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Award size={18} />
-                <h3 style={{ fontSize: '1.1rem', color: 'var(--white-pure)' }}>Issue Institutional NCC Certificate</h3>
-              </div>
-              <button onClick={() => setNewCertificateModal(false)} style={{ background: 'none', border: 'none', color: 'var(--white-pure)', cursor: 'pointer', fontSize: '1.2rem' }}>&times;</button>
-            </div>
-            <form onSubmit={handleIssueCertificate} style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>SELECT CADET *</label>
-                <select
-                  required
-                  value={certificateForm.cadetId}
-                  onChange={(e) => setCertificateForm({ ...certificateForm, cadetId: e.target.value })}
-                  style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
-                >
-                  <option value="">-- Choose enrolled cadet --</option>
-                  {usersList
-                    .filter((u: any) => u.role === 'CADET' || u.role === 'SENIOR' || u.role === 'PLATOON_SENIOR')
-                    .map((cadet: any) => (
-                      <option key={cadet.id} value={cadet.id}>
-                        {cadet.fullName} ({cadet.regimentalNumber}) — {cadet.branch || 'Cadet'}
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              <div className="grid-2">
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>CERTIFICATE TYPE *</label>
-                  <select
-                    value={certificateForm.certificateType}
-                    onChange={(e) => setCertificateForm({ ...certificateForm, certificateType: e.target.value })}
-                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
-                  >
-                    <option value="NCC 'B' Certificate">NCC 'B' Certificate</option>
-                    <option value="NCC 'A' Certificate">NCC 'A' Certificate</option>
-                    <option value="NCC 'C' Certificate">NCC 'C' Certificate</option>
-                    <option value="ATC Camp Certificate">Annual Training Camp (ATC) Certificate</option>
-                    <option value="Special Commendation">Commanding Officer Special Commendation</option>
-                  </select>
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>AWARDED GRADE *</label>
-                  <select
-                    value={certificateForm.grade}
-                    onChange={(e) => setCertificateForm({ ...certificateForm, grade: e.target.value })}
-                    style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
-                  >
-                    <option value="A">Grade 'A' (Distinction)</option>
-                    <option value="B">Grade 'B' (First Class)</option>
-                    <option value="C">Grade 'C' (Pass)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>EXAMINATION / CERTIFICATE TITLE *</label>
-                <input
-                  type="text"
-                  required
-                  value={certificateForm.title}
-                  onChange={(e) => setCertificateForm({ ...certificateForm, title: e.target.value })}
-                  style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>CAMP CREDENTIAL / REFERENCE (OPTIONAL)</label>
-                <input
-                  type="text"
-                  value={certificateForm.campName}
-                  onChange={(e) => setCertificateForm({ ...certificateForm, campName: e.target.value })}
-                  style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--navy-primary)', marginBottom: '0.35rem' }}>COMMENDATION & DRILL REMARKS</label>
-                <textarea
-                  rows={2}
-                  value={certificateForm.remarks}
-                  onChange={(e) => setCertificateForm({ ...certificateForm, remarks: e.target.value })}
-                  style={{ width: '100%', padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.88rem' }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid var(--white-border)' }}>
-                <button type="button" onClick={() => setNewCertificateModal(false)} className="btn-secondary btn-sm">Cancel</button>
-                <button type="submit" className="btn-primary btn-sm">ISSUE DIGITAL CERTIFICATE</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* PHASE 11: PUBLIC / EXTERNAL CRYPTOGRAPHIC VERIFICATION MODAL */}
-      {verifyModal && (
-        <div
-          style={{
-            position: 'fixed', inset: 0,
-            backgroundColor: 'rgba(7, 26, 51, 0.88)',
-            backdropFilter: 'blur(6px)',
-            zIndex: 10000,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '1rem',
-          }}
-          onClick={() => { setVerifyModal(false); setVerifyResult(null); }}
-        >
-          <div
-            style={{
-              backgroundColor: 'var(--white-pure)',
-              border: '2px solid var(--navy-primary)',
-              borderRadius: '6px',
-              width: '100%', maxWidth: '580px',
-              boxShadow: 'var(--shadow-xl)',
-              overflow: 'hidden',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ backgroundColor: 'var(--navy-primary)', color: 'var(--white-pure)', padding: '1rem 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <ShieldCheck size={18} />
-                <h3 style={{ fontSize: '1.05rem', color: 'var(--white-pure)' }}>
-                  National Cadet Corps Directorate · Certificate Verification
-                </h3>
-              </div>
-              <button onClick={() => { setVerifyModal(false); setVerifyResult(null); }} style={{ background: 'none', border: 'none', color: 'var(--white-pure)', cursor: 'pointer', fontSize: '1.2rem' }}>&times;</button>
-            </div>
-
-            <div style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <p style={{ fontSize: '0.85rem', color: 'var(--navy-text-muted)', lineHeight: '1.6' }}>
-                Enter the official certificate serial number (e.g. <code>NCC/MAH/2BN/2026/B-108474</code>) or SHA-256 cryptographic verification digest to verify genuineness against the Ministry of Defence / NCC Directorate records.
-              </p>
-
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <input
-                  type="text"
-                  placeholder="Enter Certificate Serial No. or SHA-256 Hash..."
-                  value={verifyQuery}
-                  onChange={(e) => setVerifyQuery(e.target.value)}
-                  style={{ flex: 1, padding: '0.6rem', borderRadius: '4px', border: '1px solid var(--white-border)', fontSize: '0.85rem', fontFamily: 'monospace' }}
-                />
-                <button
-                  type="button"
-                  disabled={verifyingHash || !verifyQuery.trim()}
-                  onClick={() => handleVerifyQuery(verifyQuery)}
-                  className="btn-primary btn-sm"
-                >
-                  {verifyingHash ? 'Verifying...' : 'VERIFY'}
-                </button>
-              </div>
-
-              {/* Verification Result */}
-              {verifyResult && (
-                <div style={{ marginTop: '0.5rem' }}>
-                  {verifyResult.success && verifyResult.valid ? (
-                    <div style={{ backgroundColor: 'var(--color-success-soft)', border: '2px solid var(--color-success)', borderRadius: '6px', padding: '1rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-success)', fontWeight: 800, fontSize: '0.95rem', marginBottom: '0.5rem' }}>
-                        <CheckCircle size={18} /> <span>VERIFIED GENUINE INSTITUTIONAL RECORD</span>
-                      </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.5rem', fontSize: '0.82rem', lineHeight: '1.5' }}>
-                        <div><strong>Cadet:</strong> {verifyResult.certificate.cadetName}</div>
-                        <div><strong>Regimental:</strong> {verifyResult.certificate.regimentalNumber}</div>
-                        <div><strong>Certificate:</strong> {verifyResult.certificate.title}</div>
-                        <div><strong>Grade:</strong> {verifyResult.certificate.grade}</div>
-                        <div><strong>Issue Date:</strong> {new Date(verifyResult.certificate.issueDate).toLocaleDateString()}</div>
-                        <div><strong>Unit:</strong> {verifyResult.certificate.issuingUnit}</div>
-                        <div style={{ gridColumn: '1 / -1' }}>
-                          <strong>Certifying Officer:</strong> {verifyResult.certificate.issuedBy}
-                        </div>
-                      </div>
-                      <div style={{ marginTop: '0.75rem', fontSize: '0.72rem', color: 'var(--color-success)', borderTop: '1px solid var(--color-success-border)', paddingTop: '0.5rem', fontFamily: 'monospace' }}>
-                        DIGITAL SEAL: {verifyResult.digitalSeal} · {verifyResult.verificationAuthority}
-                      </div>
-                    </div>
-                  ) : (
-                    <div style={{ backgroundColor: 'var(--color-error-soft)', border: '2px solid var(--color-error-border)', borderRadius: '6px', padding: '1rem', textAlign: 'center' }}>
-                      <XCircle size={28} style={{ color: 'var(--color-error)', margin: '0 auto 0.5rem' }} />
-                      <div style={{ color: 'var(--color-error)', fontWeight: 800, fontSize: '0.95rem' }}>
-                        UNVERIFIED / RECORD NOT FOUND
-                      </div>
-                      <p style={{ color: 'var(--color-error)', fontSize: '0.82rem', marginTop: '0.25rem' }}>
-                        {verifyResult.message || 'No official NCC Directorate record matches the provided query.'}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.5rem', borderTop: '1px solid var(--white-border)' }}>
-                <button
-                  type="button"
-                  onClick={() => { setVerifyModal(false); setVerifyResult(null); }}
-                  className="btn-secondary btn-sm"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
 
       {/* BULK ATTENDANCE IMPORTER MODAL (GOOGLE SHEETS / CSV) */}
       {attendanceImportModal && (

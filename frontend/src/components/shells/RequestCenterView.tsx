@@ -428,7 +428,6 @@ export const RequestCenterView: React.FC<RequestCenterViewProps> = ({ token: pro
                 >
                   <option value="LEAVE">Leave Request (Medical / Academic / Personal)</option>
                   <option value="PROFILE_CORRECTION">Profile Correction Request</option>
-                  <option value="CERTIFICATE_VERIFICATION">Certificate Verification / Addition Request</option>
                   <option value="CAMP_PARTICIPATION">Camp Nomination / Participation Request</option>
                   <option value="DUTY_RELATED">Duty-related Request / Exemption</option>
                   <option value="DOCUMENT_REQUEST">Official NCC Document / Bonafide Request</option>
