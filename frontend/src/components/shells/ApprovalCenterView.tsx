@@ -25,6 +25,24 @@ interface ApprovalCenterViewProps {
   onRefreshRequests?: () => void;
 }
 
+const WING_DIVISION_CATEGORIES = ['Senior Wing', 'Senior Division'];
+
+function applicantWingDivision(cadet: any): string {
+  const values = [cadet.applicantCategory, cadet.wingDivision, cadet.platoonName, cadet.requestedPlatoonName];
+  return values.find((value) => typeof value === 'string' && WING_DIVISION_CATEGORIES.includes(value.trim()))?.trim() || 'Not recorded';
+}
+
+function requestedPlatoonPreference(cadet: any): string {
+  const requested = typeof cadet.requestedPlatoonName === 'string' ? cadet.requestedPlatoonName.trim() : '';
+  if (requested && !WING_DIVISION_CATEGORIES.includes(requested)) return requested;
+  const legacy = typeof cadet.platoon === 'string' ? cadet.platoon.trim() : '';
+  return legacy && !WING_DIVISION_CATEGORIES.includes(legacy) ? legacy : 'Not specified';
+}
+
+function officialPlatoonAssignment(cadet: any): string {
+  return ['ACTIVE', 'APPROVED'].includes(cadet.status) ? (cadet.platoonName || 'Not assigned') : 'Not assigned pending final approval';
+}
+
 export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
   role = 'ADMIN_ANO',
   token: propToken,
@@ -265,21 +283,9 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
             </div>
           ) : (
             registrations.map((cadet) => {
-              const seniorReview = cadet.applicationReviews?.find((r: any) =>
-                (r.stage === 'SENIOR_REVIEW' || r.stage === 'SENIOR_FORWARDED') && ['FORWARD', 'APPROVE'].includes(r.action)
-              );
-              const hasSeniorReviewed = !!seniorReview;
-              const seniorReviewerName = seniorReview?.reviewer?.fullName || 'Senior Cadet';
-
-              const platoonReview = cadet.applicationReviews?.find((r: any) =>
-                (r.stage === 'PLATOON_SENIOR_REVIEW' || r.stage === 'PLATOON_SENIOR_FORWARDED') && ['FORWARD', 'APPROVE'].includes(r.action)
-              );
-              const hasPlatoonReviewed = !!platoonReview;
-              const platoonReviewerName = platoonReview?.reviewer?.fullName || 'Platoon Senior';
-
-              const isSeniorOfficer = role === 'SENIOR';
-              const isPlatoonSeniorOfficer = role === 'PLATOON_SENIOR';
               const isAnoOfficer = role === 'ADMIN_ANO';
+              const wingDivision = applicantWingDivision(cadet);
+              const requestedPlatoon = requestedPlatoonPreference(cadet);
 
               return (
                 <div key={cadet.id} className="institutional-card" style={{ borderLeft: '4px solid var(--navy-primary)' }}>
@@ -290,9 +296,9 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                           {cadet.name || cadet.fullName}
                         </h3>
                         <span className="badge-institutional" style={{ background: 'var(--color-warning-soft)', color: 'var(--color-primary)' }}>
-                          {hasPlatoonReviewed ? 'PLATOON SENIOR REVIEWED' : hasSeniorReviewed ? 'SENIOR REVIEWED' : (cadet.status || 'UNDER_REVIEW')}
+                          {cadet.status || 'UNDER_REVIEW'}
                         </span>
-                        <span className="badge-institutional">{cadet.platoon || cadet.platoonName || 'Platoon'}</span>
+                        <span className="badge-institutional">Applicant category: {wingDivision}</span>
                         {cadet.biometricTemplate ? (
                           <span className="badge-institutional" style={{ background: 'var(--color-success-soft)', color: 'var(--color-success)' }}>
                             ✓ Biometrics Ready
@@ -347,132 +353,40 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                             Reject
                           </button>
                         </>
-                      ) : isSeniorOfficer ? (
-                        hasSeniorReviewed ? (
-                          <span
-                            style={{
-                              fontSize: '0.78rem',
-                              color: 'var(--color-success)',
-                              fontWeight: 700,
-                              padding: '0.4rem 0.75rem',
-                              background: 'var(--color-success-soft)',
-                              borderRadius: '4px',
-                              border: '1px solid var(--color-success-border)',
-                            }}
-                          >
-                            ✓ Senior Review Completed
-                          </span>
-                        ) : (
-                          <>
-                            <button
-                              onClick={() =>
-                                setActionModal({
-                                  type: 'registration',
-                                  item: cadet,
-                                  action: 'FORWARD',
-                                })
-                              }
-                              className="btn-primary btn-sm"
-                            >
-                              Approve &amp; send to Admin/ANO
-                            </button>
-                            <button
-                              onClick={() => setActionModal({ type: 'registration', item: cadet, action: 'RETURN' })}
-                              className="btn-secondary btn-sm"
-                              style={{ color: 'var(--color-primary)', borderColor: 'var(--color-gold)' }}
-                            >
-                              Return
-                            </button>
-                            <button
-                              onClick={() => setActionModal({ type: 'registration', item: cadet, action: 'REJECT' })}
-                              className="btn-secondary btn-sm"
-                              style={{ color: 'var(--color-error)', borderColor: 'var(--color-error-border)' }}
-                            >
-                              Reject
-                            </button>
-                          </>
-                        )
-                      ) : isPlatoonSeniorOfficer ? (
-                        hasPlatoonReviewed ? (
-                          <span
-                            style={{
-                              fontSize: '0.78rem',
-                              color: 'var(--color-success)',
-                              fontWeight: 700,
-                              padding: '0.4rem 0.75rem',
-                              background: 'var(--color-success-soft)',
-                              borderRadius: '4px',
-                              border: '1px solid var(--color-success-border)',
-                            }}
-                          >
-                            ✓ Platoon Senior Endorsed
-                          </span>
-                        ) : (
-                          <>
-                            <button
-                              onClick={() =>
-                                setActionModal({
-                                  type: 'registration',
-                                  item: cadet,
-                                  action: 'FORWARD',
-                                })
-                              }
-                              className="btn-primary btn-sm"
-                            >
-                              Approve &amp; send to Admin/ANO
-                            </button>
-                            <button
-                              onClick={() => setActionModal({ type: 'registration', item: cadet, action: 'RETURN' })}
-                              className="btn-secondary btn-sm"
-                              style={{ color: 'var(--color-primary)', borderColor: 'var(--color-gold)' }}
-                            >
-                              Return
-                            </button>
-                            <button
-                              onClick={() => setActionModal({ type: 'registration', item: cadet, action: 'REJECT' })}
-                              className="btn-secondary btn-sm"
-                              style={{ color: 'var(--color-error)', borderColor: 'var(--color-error-border)' }}
-                            >
-                              Reject
-                            </button>
-                          </>
-                        )
+                      ) : (role === 'SENIOR' || role === 'PLATOON_SENIOR') ? (
+                        <button
+                          onClick={() => setActionModal({ type: 'registration', item: cadet, action: 'FORWARD' })}
+                          className="btn-primary btn-sm"
+                        >
+                          Forward to Admin/ANO
+                        </button>
                       ) : null}
                     </div>
                   </div>
 
-                  {/* 4-Stage Cadet Registration Pipeline Stepper */}
+                  {/* Shared initial review; wing/division and requested platoon are applicant information only. */}
                   <div style={{ backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: '6px', padding: '0.65rem 0.85rem', margin: '0.65rem 0' }}>
                     <div style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--navy-primary)', letterSpacing: '0.08em', marginBottom: '0.45rem' }}>
-                      CADET ONBOARDING PIPELINE:
+                      REGISTRATION REVIEW:
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.5rem', textAlign: 'center' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem', textAlign: 'center' }}>
                       <div>
                         <div style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--color-success)' }}>✓ 1. Registered</div>
                         <div style={{ fontSize: '0.68rem', color: 'var(--color-text-secondary)' }}>Online Application</div>
                       </div>
                       <div>
-                        <div style={{ fontSize: '0.74rem', fontWeight: 800, color: hasSeniorReviewed ? 'var(--color-success)' : 'var(--color-primary)' }}>
-                          {hasSeniorReviewed ? `✓ 2. Senior Review` : '● 2. Senior Review'}
-                        </div>
-                        <div style={{ fontSize: '0.68rem', color: 'var(--color-text-secondary)' }}>
-                          {hasSeniorReviewed ? seniorReviewerName : 'Squad Endorsement'}
-                        </div>
+                        <div style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--color-primary)' }}>● 2. Shared Initial Review</div>
+                        <div style={{ fontSize: '0.68rem', color: 'var(--color-text-secondary)' }}>Senior or Platoon Senior</div>
                       </div>
                       <div>
-                        <div style={{ fontSize: '0.74rem', fontWeight: 800, color: hasPlatoonReviewed ? 'var(--color-success)' : (hasSeniorReviewed ? 'var(--color-primary)' : 'var(--color-disabled)') }}>
-                          {hasPlatoonReviewed ? `✓ 3. Platoon Sr.` : (hasSeniorReviewed ? '● 3. Platoon Sr.' : '3. Platoon Sr.')}
-                        </div>
-                        <div style={{ fontSize: '0.68rem', color: 'var(--color-text-secondary)' }}>
-                          {hasPlatoonReviewed ? platoonReviewerName : 'Platoon Endorsement'}
-                        </div>
+                        <div style={{ fontSize: '0.74rem', fontWeight: 800, color: isAnoOfficer ? 'var(--color-primary)' : 'var(--color-disabled)' }}>3. Admin/ANO Decision</div>
+                        <div style={{ fontSize: '0.68rem', color: 'var(--color-text-secondary)' }}>Final assignment and decision</div>
                       </div>
-                      <div>
-                        <div style={{ fontSize: '0.74rem', fontWeight: 800, color: hasPlatoonReviewed || hasSeniorReviewed ? 'var(--color-primary)' : 'var(--color-disabled)' }}>
-                          4. ANO Final Approval
-                        </div>
-                        <div style={{ fontSize: '0.68rem', color: 'var(--color-text-secondary)' }}>Associate NCC Officer</div>
-                      </div>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', marginTop: '0.55rem', fontSize: '0.78rem', color: 'var(--navy-text-muted)' }}>
+                      <span>Wing/Division preference: <strong>{wingDivision}</strong></span>
+                      <span>Requested platoon: <strong>{requestedPlatoon}</strong></span>
+                      <span>Official platoon: <strong>{cadet.status === 'ACTIVE' ? (cadet.platoonName || 'Not assigned') : 'Not assigned pending final approval'}</strong></span>
                     </div>
                   </div>
 
@@ -830,7 +744,11 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                   disabled={processing}
                   className="btn-primary btn-sm"
                 >
-                  {processing ? 'Processing...' : 'Confirm & Sanction'}
+                  {processing
+                    ? 'Processing...'
+                    : role === 'ADMIN_ANO'
+                    ? actionModal.action === 'APPROVE' ? 'Confirm Final Approval' : 'Confirm Decision'
+                    : 'Confirm & Forward to Admin/ANO'}
                 </button>
               </div>
             </form>
@@ -947,9 +865,7 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                     <span className="badge-institutional" style={{ background: 'var(--color-warning-soft)', color: 'var(--color-primary)' }}>
                       {viewCadetDossier.status}
                     </span>
-                    <span className="badge-institutional">
-                      {viewCadetDossier.platoonName || viewCadetDossier.platoon || 'Platoon'}
-                    </span>
+                    <span className="badge-institutional">Applicant: {applicantWingDivision(viewCadetDossier)}</span>
                   </div>
                   <div style={{ fontSize: '0.85rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>
                     Regimental No: <strong>{viewCadetDossier.regimentalNumber}</strong> &bull; Roll: <strong>{viewCadetDossier.collegeRollNumber}</strong>
@@ -994,6 +910,18 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                   <div>
                     <span style={{ color: 'var(--navy-text-muted)', display: 'block', fontSize: '0.75rem' }}>GROUP HQ:</span>
                     <strong>{viewCadetDossier.group || 'Pune Group HQ'}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--navy-text-muted)', display: 'block', fontSize: '0.75rem' }}>APPLICANT WING/DIVISION PREFERENCE:</span>
+                    <strong>{applicantWingDivision(viewCadetDossier)}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--navy-text-muted)', display: 'block', fontSize: '0.75rem' }}>REQUESTED PLATOON:</span>
+                    <strong>{requestedPlatoonPreference(viewCadetDossier)}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--navy-text-muted)', display: 'block', fontSize: '0.75rem' }}>OFFICIAL PLATOON ASSIGNMENT:</span>
+                    <strong>{officialPlatoonAssignment(viewCadetDossier)}</strong>
                   </div>
                 </div>
               </div>
@@ -1161,36 +1089,14 @@ export const ApprovalCenterView: React.FC<ApprovalCenterViewProps> = ({
                       Reject
                     </button>
                   </>
-                ) : (
-                  <>
-                    <button
-                      onClick={() =>
-                        setActionModal({
-                          type: 'registration',
-                          item: viewCadetDossier,
-                          action: 'FORWARD',
-                        })
-                      }
-                      className="btn-primary btn-sm"
-                    >
-                      Forward to ANO
-                    </button>
-                    <button
-                      onClick={() => setActionModal({ type: 'registration', item: viewCadetDossier, action: 'RETURN' })}
-                      className="btn-secondary btn-sm"
-                      style={{ color: 'var(--color-primary)', borderColor: 'var(--color-gold)' }}
-                    >
-                      Return Dossier
-                    </button>
-                    <button
-                      onClick={() => setActionModal({ type: 'registration', item: viewCadetDossier, action: 'REJECT' })}
-                      className="btn-secondary btn-sm"
-                      style={{ color: 'var(--color-error)', borderColor: 'var(--color-error-border)' }}
-                    >
-                      Reject
-                    </button>
-                  </>
-                )}
+                ) : (role === 'SENIOR' || role === 'PLATOON_SENIOR') ? (
+                  <button
+                    onClick={() => setActionModal({ type: 'registration', item: viewCadetDossier, action: 'FORWARD' })}
+                    className="btn-primary btn-sm"
+                  >
+                    Forward to Admin/ANO
+                  </button>
+                ) : null}
               </div>
             </div>
           </div>

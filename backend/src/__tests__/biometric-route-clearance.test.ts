@@ -124,6 +124,7 @@ async function verifyReviewMetadataAuthorization(): Promise<void> {
     };
 
     for (const role of ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR']) {
+      cadet.status = role === 'ADMIN_ANO' ? 'ANO_REVIEW' : 'UNDER_REVIEW';
       const user = { id: `synthetic-${role.toLowerCase()}`, fullName: 'Synthetic Reviewer', role, platoonName: 'Alpha' };
       const pendingResponse = response();
       await getPendingApplications({ user } as any, pendingResponse as any);

@@ -29,6 +29,7 @@ export const STAGING_OFFICER_TEST_CONSTANTS = Object.freeze({
   seniorRegimentalNumber: 'senior.test',
   seniorCollegeRollNumber: 'TEST-P44O-ROLL-SEN-0001',
   platoonSeniorUsername: 'platoon.senior.test',
+  platoonSeniorEmail: 'platoon.senior.test@ncc.local.test',
   platoonSeniorFullName: 'TEST Phase 4.4 Officer Platoon Senior',
   platoonSeniorCollegeRollNumber: 'TEST-P44O-ROLL-PS-0001',
 });
@@ -89,11 +90,42 @@ export function isRestrictedStagingAdminCandidate(user: SyntheticPasswordOnlyCan
 
 /** Reserve any account carrying a unique staging Admin identifier so marker edits cannot remove its restrictions. */
 export function hasRestrictedStagingAdminIdentity(user: SyntheticPasswordOnlyCandidate): boolean {
+  const regimentalNumber = String(user.regimentalNumber ?? '').trim().toLowerCase();
+  const email = String(user.email ?? '').trim().toLowerCase();
+  const collegeRollNumber = String(user.collegeRollNumber ?? '');
   return user.role === 'ADMIN_ANO' && (
-    user.regimentalNumber.trim().toLowerCase() === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.username ||
-    user.email.trim().toLowerCase() === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.email ||
-    user.collegeRollNumber === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.collegeRollNumber
+    regimentalNumber === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.username ||
+    email === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.email ||
+    collegeRollNumber === STAGING_READ_ONLY_ADMIN_TEST_CONSTANTS.collegeRollNumber
   );
+}
+
+/**
+ * Synthetic staging reviewers must never receive real application data, even
+ * though production Senior and Platoon Senior accounts share the initial queue.
+ * A reserved unique identifier is sufficient to keep a fixture restricted if
+ * another profile marker is later edited.
+ */
+export function isSyntheticStagingReviewAccount(user: SyntheticPasswordOnlyCandidate): boolean {
+  if (hasRestrictedStagingAdminIdentity(user)) return true;
+
+  const email = String(user.email ?? '').trim().toLowerCase();
+  const regimentalNumber = String(user.regimentalNumber ?? '').trim().toLowerCase();
+  const collegeRollNumber = String(user.collegeRollNumber ?? '').trim().toUpperCase();
+
+  if (user.role === 'SENIOR') {
+    return regimentalNumber === STAGING_OFFICER_TEST_CONSTANTS.seniorUsername ||
+      email === STAGING_OFFICER_TEST_CONSTANTS.seniorEmail ||
+      collegeRollNumber === STAGING_OFFICER_TEST_CONSTANTS.seniorCollegeRollNumber;
+  }
+
+  if (user.role === 'PLATOON_SENIOR') {
+    return regimentalNumber === STAGING_OFFICER_TEST_CONSTANTS.platoonSeniorUsername ||
+      email === STAGING_OFFICER_TEST_CONSTANTS.platoonSeniorEmail ||
+      collegeRollNumber === STAGING_OFFICER_TEST_CONSTANTS.platoonSeniorCollegeRollNumber;
+  }
+
+  return false;
 }
 
 /** Only the aggregate admin dashboard and the account's own identity may be read by the staging fixture. */

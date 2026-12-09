@@ -10,7 +10,8 @@ export function nextApplicationStatus(role: string, action: string): AccountStat
   }
 
   if (role !== 'SENIOR' && role !== 'PLATOON_SENIOR') return null;
-  if (action === 'APPROVE' || action === 'FORWARD' || action === 'REJECT') return 'ANO_REVIEW';
-  if (action === 'HOLD' || action === 'RETURN' || action === 'CORRECTION_REQUESTED') return 'RETURNED';
+  // APPROVE remains a compatibility alias for older clients, but initial
+  // reviewers can only recommend/forward; final decisions belong to Admin/ANO.
+  if (action === 'APPROVE' || action === 'FORWARD') return 'ANO_REVIEW';
   return null;
 }

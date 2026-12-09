@@ -1,49 +1,33 @@
-import assert from 'assert';
+import assert from 'node:assert/strict';
 import { buildPendingApplicationsWhere, reviewerCanAccessCadet } from '../services/reviewerScope';
-import { resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
 
-const scope = { cadetId: 'cadet-1', seniorAssignments: ['cadet-1'], cadetPlatoon: 'Alpha', authorizedPlatoons: ['Alpha'] };
-assert.strictEqual(reviewerCanAccessCadet({ ...scope, role: 'SENIOR' }), true);
-assert.strictEqual(reviewerCanAccessCadet({ ...scope, role: 'SENIOR', seniorAssignments: [], authorizedPlatoons: ['Alpha'] }), true);
-assert.strictEqual(reviewerCanAccessCadet({ ...scope, role: 'SENIOR', seniorAssignments: [], authorizedPlatoons: ['Bravo'] }), false);
-assert.strictEqual(reviewerCanAccessCadet({ ...scope, role: 'PLATOON_SENIOR' }), true);
-assert.strictEqual(reviewerCanAccessCadet({ ...scope, role: 'PLATOON_SENIOR', authorizedPlatoons: ['Bravo'] }), false);
-assert.strictEqual(reviewerCanAccessCadet({ ...scope, role: 'CADET' }), false);
-assert.strictEqual(reviewerCanAccessCadet({ ...scope, role: 'ADMIN_ANO', seniorAssignments: [], authorizedPlatoons: [] }), true);
-
-const seniorQueue = buildPendingApplicationsWhere({ role: 'SENIOR', seniorPlatoon: 'Alpha' });
-assert.deepStrictEqual(seniorQueue, {
+const initialQueue = {
   role: 'CADET',
   status: { in: ['UNDER_REVIEW', 'HOLD', 'RETURNED'] },
-  OR: [{ requestedPlatoonName: 'Alpha' }],
-}, 'Senior can see routed initial applications without a SeniorAssignment.');
-const assignedCadetQueue = buildPendingApplicationsWhere({ role: 'SENIOR', seniorAssignments: ['cadet-1'], seniorPlatoon: 'Alpha' });
-assert.deepStrictEqual(assignedCadetQueue.OR, [{ id: { in: ['cadet-1'] } }, { requestedPlatoonName: 'Alpha' }]);
+};
 
-const platoonSeniorQueue = buildPendingApplicationsWhere({ role: 'PLATOON_SENIOR', assignedPlatoons: ['Alpha'] });
-assert.deepStrictEqual(platoonSeniorQueue.OR, [
-  { requestedPlatoonName: { in: ['Alpha'] } },
-  { requestedPlatoonName: null, platoonName: { in: ['Alpha'] } },
-], 'Platoon Senior uses assigned scope and a null-only legacy fallback.');
-assert.deepStrictEqual(
-  buildPendingApplicationsWhere({ role: 'PLATOON_SENIOR', assignedPlatoons: [] }).OR,
-  [{ id: { in: [] } }],
-  'An unassigned Platoon Senior receives no application scope.',
+assert.deepEqual(buildPendingApplicationsWhere({ role: 'SENIOR' }), initialQueue);
+assert.deepEqual(buildPendingApplicationsWhere({ role: 'PLATOON_SENIOR' }), initialQueue);
+assert.deepEqual(
+  buildPendingApplicationsWhere({ role: 'SENIOR' }),
+  buildPendingApplicationsWhere({ role: 'PLATOON_SENIOR' }),
+  'Senior and Platoon Senior use exactly the same initial-application query.',
 );
-const adminQueue = buildPendingApplicationsWhere({ role: 'ADMIN_ANO' });
-assert.strictEqual(adminQueue.status, 'ANO_REVIEW', 'Admin/ANO sees applications forwarded to final review.');
-assert.equal('OR' in adminQueue, false);
+assert.deepEqual(buildPendingApplicationsWhere({ role: 'ADMIN_ANO' }), {
+  role: 'CADET',
+  status: 'ANO_REVIEW',
+});
+assert.deepEqual(buildPendingApplicationsWhere({ role: 'CADET' }), { id: { in: [] } });
 
-async function verifyPlatoonAssignments(): Promise<void> {
-  const empty = await resolvePlatoonSeniorScope('unassigned-synthetic-ps', 'Alpha', {
-    platoonSeniorAssignment: { findMany: async () => [] },
-  } as any);
-  assert.deepStrictEqual(empty, [], 'A profile value cannot grant a Platoon Senior scope.');
-  const assigned = await resolvePlatoonSeniorScope('assigned-synthetic-ps', 'Other', {
-    platoonSeniorAssignment: { findMany: async () => [{ platoon: { name: 'Alpha' } }, { platoon: { name: 'Bravo' } }] },
-  } as any);
-  assert.deepStrictEqual(assigned.sort(), ['Alpha', 'Bravo'], 'Only explicit database assignments establish scope.');
-  console.log('Reviewer scope and application queue tests passed.');
+for (const role of ['SENIOR', 'PLATOON_SENIOR']) {
+  for (const status of ['UNDER_REVIEW', 'HOLD', 'RETURNED']) {
+    assert.equal(reviewerCanAccessCadet({ role, status }), true, `${role} can inspect ${status} regardless of assignment/platoon.`);
+  }
+  assert.equal(reviewerCanAccessCadet({ role, status: 'ANO_REVIEW' }), false, `${role} cannot re-forward a completed initial review.`);
+  assert.equal(reviewerCanAccessCadet({ role, status: 'ACTIVE' }), false);
 }
+assert.equal(reviewerCanAccessCadet({ role: 'ADMIN_ANO', status: 'ANO_REVIEW' }), true);
+assert.equal(reviewerCanAccessCadet({ role: 'ADMIN_ANO', status: 'UNDER_REVIEW' }), false);
+assert.equal(reviewerCanAccessCadet({ role: 'CADET', status: 'UNDER_REVIEW' }), false);
 
-void verifyPlatoonAssignments().catch((error) => { console.error(error); process.exitCode = 1; });
+console.log('Shared reviewer scope and Admin queue tests passed.');

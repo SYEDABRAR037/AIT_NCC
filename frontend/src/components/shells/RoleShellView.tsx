@@ -2637,11 +2637,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   </div>
                   <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-primary)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Pending Reviews</span>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Shared Initial Reviews</span>
                       <AlertTriangle size={20} style={{ color: 'var(--color-primary)' }} />
                     </div>
                     <div style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--color-primary)' }}>{pendingReviews.length}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Applications awaiting action</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Shared with Senior and Platoon Senior</div>
                   </div>
                   <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-accent)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
@@ -3214,11 +3214,11 @@ export const RoleShellView: React.FC<RoleShellViewProps> = ({ role, onBackToHome
                   </div>
                   <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-primary)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Applications</span>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--navy-text-muted)', textTransform: 'uppercase' }}>Shared Initial Reviews</span>
                       <AlertTriangle size={20} style={{ color: 'var(--color-primary)' }} />
                     </div>
                     <div style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--color-primary)' }}>{pendingReviews.length}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Awaiting platoon review</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--navy-text-muted)', marginTop: '0.25rem' }}>Shared with Senior and Platoon Senior</div>
                   </div>
                   <div className="institutional-card" style={{ borderLeft: '4px solid var(--color-accent)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>

@@ -2,9 +2,11 @@ import { Response } from 'express';
 import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { Prisma, Role } from '@prisma/client';
-import { resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
 import { buildPendingApplicationsWhere, reviewerCanAccessCadet } from '../services/reviewerScope';
 import { nextApplicationStatus } from '../services/applicationReviewPolicy.service';
+import { isSyntheticStagingReviewAccount } from '../services/syntheticTestAuthPolicy';
+
+const isReviewRole = (role: string): boolean => ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(role);
 
 // 1. Get Pending Cadet Registrations (Phase 2 & Phase 3)
 // Visible to SENIOR, PLATOON_SENIOR, and ADMIN_ANO
@@ -15,20 +17,16 @@ export const getPendingApplications = async (req: AuthRequest, res: Response): P
       return;
     }
 
-    let seniorAssignments: string[] = [];
-    let seniorPlatoon: string | null | undefined;
-    let assignedPlatoons: string[] = [];
-    if (req.user.role === 'SENIOR') {
-      const [assignments, reviewer] = await Promise.all([
-        prisma.seniorAssignment.findMany({ where: { seniorId: req.user.id }, select: { cadetId: true } }),
-        prisma.user.findUnique({ where: { id: req.user.id }, select: { platoonName: true } }),
-      ]);
-      seniorAssignments = assignments.map(({ cadetId }) => cadetId);
-      seniorPlatoon = reviewer?.platoonName;
-    } else if (req.user.role === 'PLATOON_SENIOR') {
-      assignedPlatoons = await resolvePlatoonSeniorScope(req.user.id, req.user.platoonName);
+    if (!isReviewRole(req.user.role)) {
+      res.status(403).json({ success: false, message: 'You are not authorized to review cadet applications.' });
+      return;
     }
-    const whereClause = buildPendingApplicationsWhere({ role: req.user.role, seniorAssignments, seniorPlatoon, assignedPlatoons });
+    if (isSyntheticStagingReviewAccount(req.user)) {
+      res.status(403).json({ success: false, message: 'Synthetic staging staff cannot access real cadet applications.' });
+      return;
+    }
+
+    const whereClause = buildPendingApplicationsWhere({ role: req.user.role });
 
     const applicationSelect = {
       id: true,
@@ -96,6 +94,14 @@ export const getApplicationDetails = async (req: AuthRequest, res: Response): Pr
       res.status(401).json({ success: false, message: 'Authentication required' });
       return;
     }
+    if (!isReviewRole(req.user.role)) {
+      res.status(403).json({ success: false, message: 'You are not authorized to review cadet applications.' });
+      return;
+    }
+    if (isSyntheticStagingReviewAccount(req.user)) {
+      res.status(403).json({ success: false, message: 'Synthetic staging staff cannot access real cadet applications.' });
+      return;
+    }
     const { cadetId } = req.params;
 
     const applicationDetailSelect = {
@@ -135,25 +141,8 @@ export const getApplicationDetails = async (req: AuthRequest, res: Response): Pr
       return;
     }
 
-    const seniorAssignments = req.user.role === 'SENIOR'
-      ? (await prisma.seniorAssignment.findMany({ where: { seniorId: req.user.id }, select: { cadetId: true } })).map(({ cadetId: assignedId }) => assignedId)
-      : [];
-    const seniorProfile = req.user.role === 'SENIOR'
-      ? await prisma.user.findUnique({ where: { id: req.user.id }, select: { platoonName: true } })
-      : null;
-    const authorizedPlatoons = req.user.role === 'PLATOON_SENIOR'
-      ? await resolvePlatoonSeniorScope(req.user.id, req.user.platoonName)
-      : [];
-    if (!reviewerCanAccessCadet({
-      role: req.user.role,
-      cadetId: cadet.id,
-      seniorAssignments,
-      cadetPlatoon: cadet.requestedPlatoonName || cadet.platoonName,
-      authorizedPlatoons: req.user.role === 'SENIOR' && seniorProfile?.platoonName
-        ? [seniorProfile.platoonName]
-        : authorizedPlatoons,
-    })) {
-      res.status(403).json({ success: false, message: 'Cadet application is outside your authorized review scope.' });
+    if (!reviewerCanAccessCadet({ role: req.user.role, status: cadet.status })) {
+      res.status(403).json({ success: false, message: 'Cadet application is not available at your review stage.' });
       return;
     }
 
@@ -184,11 +173,15 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
     }
 
     const reviewerRole = req.user.role;
-    if (!['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(reviewerRole)) {
+    if (!isReviewRole(reviewerRole)) {
       res.status(403).json({
         success: false,
         message: 'Forbidden: You do not have authority to review cadet applications.',
       });
+      return;
+    }
+    if (isSyntheticStagingReviewAccount(req.user)) {
+      res.status(403).json({ success: false, message: 'Synthetic staging staff cannot review real cadet applications.' });
       return;
     }
 
@@ -201,6 +194,14 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
 
     if (reviewerRole === 'ADMIN_ANO' && normalizedAction === 'FORWARD') {
       res.status(400).json({ success: false, message: 'Admin/ANO must make a final approve, return, or reject decision.' });
+      return;
+    }
+    if (reviewerRole === 'ADMIN_ANO' && !['APPROVE', 'RETURN', 'REJECT'].includes(normalizedAction)) {
+      res.status(400).json({ success: false, message: 'Admin/ANO must make a final approve, return, or reject decision.' });
+      return;
+    }
+    if (reviewerRole !== 'ADMIN_ANO' && !['FORWARD', 'APPROVE'].includes(normalizedAction)) {
+      res.status(400).json({ success: false, message: 'Initial reviewers may only forward an application to Admin/ANO.' });
       return;
     }
 
@@ -231,27 +232,6 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
         throw { statusCode: 404, message: 'Cadet application not found' };
       }
 
-      const seniorAssignments = reviewerRole === 'SENIOR'
-        ? (await tx.seniorAssignment.findMany({ where: { seniorId: req.user!.id }, select: { cadetId: true } })).map(({ cadetId: assignedId }) => assignedId)
-        : [];
-      const seniorProfile = reviewerRole === 'SENIOR'
-        ? await tx.user.findUnique({ where: { id: req.user!.id }, select: { platoonName: true } })
-        : null;
-      const authorizedPlatoons = reviewerRole === 'PLATOON_SENIOR'
-        ? await resolvePlatoonSeniorScope(req.user!.id, req.user!.platoonName, tx)
-        : [];
-      if (!reviewerCanAccessCadet({
-        role: reviewerRole,
-        cadetId: cadet.id,
-        seniorAssignments,
-        cadetPlatoon: cadet.requestedPlatoonName || cadet.platoonName,
-        authorizedPlatoons: reviewerRole === 'SENIOR' && seniorProfile?.platoonName
-          ? [seniorProfile.platoonName]
-          : authorizedPlatoons,
-      })) {
-        throw { statusCode: 403, message: 'Cadet application is outside your authorized review scope.' };
-      }
-
       // Check if registration was already finalized
       if (cadet.status === 'ACTIVE' || cadet.status === 'APPROVED') {
         throw {
@@ -268,6 +248,9 @@ export const processReviewAction = async (req: AuthRequest, res: Response): Prom
       }
       if (reviewerRole !== 'ADMIN_ANO' && !['UNDER_REVIEW', 'HOLD', 'RETURNED'].includes(cadet.status)) {
         throw { statusCode: 409, message: 'This application is not available for peer review.' };
+      }
+      if (!reviewerCanAccessCadet({ role: reviewerRole, status: cadet.status })) {
+        throw { statusCode: 403, message: 'Cadet application is not available at your review stage.' };
       }
 
       // Determine stage and target status
