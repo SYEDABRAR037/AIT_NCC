@@ -203,7 +203,7 @@ NCC Digital Command & Cadet Management System`;
         headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({
           sender: { email: senderEmail, name: process.env.BREVO_SENDER_NAME?.trim() || mailFromName },
-          to: [{ email: recipientEmail }], subject, textContent, htmlContent,
+          to: [{ email: recipientEmail }], subject, htmlContent,
         }),
         signal: controller.signal,
       });
@@ -363,7 +363,6 @@ export const sendTransactionalEmail = async ({
           sender,
           to: [{ email: recipientEmail }],
           subject,
-          textContent,
           htmlContent,
           ...(idempotencyKey ? { headers: { IdempotencyKey: idempotencyKey } } : {}),
         }),
