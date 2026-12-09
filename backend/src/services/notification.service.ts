@@ -83,30 +83,6 @@ export const notifyLeaveDecision = async (
 };
 
 /**
- * High-level trigger: Notify Certificate Issued
- */
-export const notifyCertificateIssued = async (
-  cadet: { id: string; fullName: string; email: string; phone?: string | null; regimentalNumber: string },
-  cert: { certificateNo: string; title: string; grade: string; verificationHash: string }
-) => {
-  const title = `Official NCC Certificate Conferred`;
-  const message = `Cadet ${cadet.fullName}, you have been officially conferred the ${cert.title} with Grade '${cert.grade}' by the Associate NCC Officer and Commanding Officer.`;
-
-  // 1. In-App
-  await createInAppNotification({
-    userId: cadet.id,
-    title,
-    message,
-    isUrgent: false,
-    type: 'CERTIFICATE_ISSUED',
-    referenceType: 'CERTIFICATE',
-    referenceId: cert.certificateNo,
-    eventKey: `certificate-issued:${cert.certificateNo}`,
-  });
-
-};
-
-/**
  * High-level trigger: Broadcast Urgent Circular / Notice
  */
 export const notifyUrgentCircular = async (

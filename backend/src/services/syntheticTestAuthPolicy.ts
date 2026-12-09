@@ -252,3 +252,11 @@ export function isSyntheticPasswordOnlyLoginAllowed(options: {
 }): boolean {
   return evaluateSyntheticPasswordOnlyLogin(options).allowed;
 }
+
+/** Prevent synthetic read-only Admin fixtures from receiving detailed audit entries. */
+export function scopeAdminDashboardForRestrictedTestAccount<T extends { recentAuditLogs?: unknown[] }>(
+  summary: T,
+  restricted: boolean,
+): T {
+  return restricted ? { ...summary, recentAuditLogs: [] } : summary;
+}

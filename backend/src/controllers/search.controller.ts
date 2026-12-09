@@ -17,11 +17,10 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
     ]);
     const cadetScope: any = isOfficer ? {} : actor.role === Role.SENIOR ? { id: { in: assignments.map((a) => a.cadetId) } } : actor.role === Role.PLATOON_SENIOR ? { platoonName: { in: platoonAssignments.map((a) => a.platoon.name) } } : { id: actor.id };
     const users = await prisma.user.findMany({ where: { role: isOfficer ? { in: [Role.CADET, Role.SENIOR, Role.PLATOON_SENIOR] } : Role.CADET, status: AccountStatus.ACTIVE, ...cadetScope, OR: [{ fullName: contains }, { regimentalNumber: contains }, { collegeRollNumber: contains }] }, take: 6, select: { id: true, fullName: true, regimentalNumber: true, rank: true, platoonName: true, role: true } });
-    const [camps, notices, duties, certificates, leaves] = await Promise.all([
+    const [camps, notices, duties, leaves] = await Promise.all([
       prisma.camp.findMany({ where: { OR: [{ name: contains }, { location: contains }, { campType: contains }] }, take: 4, select: { id: true, name: true, campType: true, location: true } }),
       prisma.notice.findMany({ where: { OR: [{ title: contains }, { content: contains }], ...(!isOfficer ? { isPublic: true } : {}) }, take: 4, select: { id: true, title: true, category: true } }),
       prisma.duty.findMany({ where: { ...(isOfficer ? {} : { assignedCadetId: actor.id }), OR: [{ title: contains }, { dutyType: contains }, { location: contains }] }, take: 4, select: { id: true, title: true, status: true } }),
-      prisma.certificate.findMany({ where: { ...(isOfficer ? {} : { cadetId: actor.id }), OR: [{ title: contains }, { certificateNo: contains }] }, take: 4, select: { id: true, title: true, certificateNo: true } }),
       prisma.leave.findMany({ where: { ...(isOfficer ? {} : { cadetId: actor.id }), OR: [{ leaveType: contains }, { reason: contains }] }, take: 4, select: { id: true, leaveType: true, status: true } }),
     ]);
     const results = [
@@ -29,7 +28,6 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
       ...camps.map((x) => ({ type: 'Camp', id: x.id, title: x.name, description: `${x.campType} · ${x.location}`, path: '/camps' })),
       ...notices.map((x) => ({ type: 'Notice', id: x.id, title: x.title, description: x.category, path: '/notices' })),
       ...duties.map((x) => ({ type: 'Duty', id: x.id, title: x.title, description: x.status, path: '/duties' })),
-      ...certificates.map((x) => ({ type: 'Certificate', id: x.id, title: x.title, description: x.certificateNo, path: '/certificates' })),
       ...leaves.map((x) => ({ type: 'Leave', id: x.id, title: x.leaveType, description: x.status, path: '/leave' })),
     ].slice(0, 20);
     res.json({ success: true, results });

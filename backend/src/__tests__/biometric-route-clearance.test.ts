@@ -92,7 +92,7 @@ async function verifyReviewMetadataAuthorization(): Promise<void> {
     role: 'CADET',
     status: 'UNDER_REVIEW',
     platoonName: 'Alpha',
-    applicationReviews: [],
+    applicationReviews: [] as any[],
   };
   const response = () => ({
     statusCode: 200,
@@ -125,6 +125,14 @@ async function verifyReviewMetadataAuthorization(): Promise<void> {
 
     for (const role of ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR']) {
       cadet.status = role === 'ADMIN_ANO' ? 'ANO_REVIEW' : 'UNDER_REVIEW';
+      cadet.applicationReviews = role === 'ADMIN_ANO'
+        ? [
+            { stage: 'SENIOR_REVIEW', action: 'FORWARD', createdAt: new Date('2026-12-01T10:00:00Z') },
+            { stage: 'PLATOON_SENIOR_REVIEW', action: 'FORWARD', createdAt: new Date('2026-12-01T11:00:00Z') },
+          ]
+        : role === 'PLATOON_SENIOR'
+          ? [{ stage: 'SENIOR_REVIEW', action: 'FORWARD', createdAt: new Date('2026-12-01T10:00:00Z') }]
+          : [];
       const user = { id: `synthetic-${role.toLowerCase()}`, fullName: 'Synthetic Reviewer', role, platoonName: 'Alpha' };
       const pendingResponse = response();
       await getPendingApplications({ user } as any, pendingResponse as any);
