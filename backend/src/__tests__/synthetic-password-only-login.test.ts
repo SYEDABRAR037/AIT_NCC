@@ -114,6 +114,12 @@ async function runPolicyTests(): Promise<void> {
   assert.equal(isRestrictedStagingAdminRequestAllowed('GET', '/api/auth/me'), true);
   assert.equal(isRestrictedStagingAdminRequestAllowed('GET', '/api/admin/dashboard?refresh=1'), true);
   assert.equal(isRestrictedStagingAdminRequestAllowed('GET', '/api/admin/users'), false);
+  assert.equal(isRestrictedStagingAdminRequestAllowed('GET', '/api/reviews/pending'), false);
+  assert.equal(isRestrictedStagingAdminRequestAllowed('GET', '/api/reviews/application/cadet-1'), false);
+  assert.equal(isRestrictedStagingAdminRequestAllowed('POST', '/api/reviews/cadet-1/action'), false);
+  assert.equal(isRestrictedStagingAdminRequestAllowed('GET', '/api/admin/pending-reviews'), false);
+  assert.equal(isRestrictedStagingAdminRequestAllowed('GET', '/api/admin/audit-logs'), false);
+  assert.equal(isRestrictedStagingAdminRequestAllowed('GET', '/api/attendance/sessions'), false);
   assert.equal(isRestrictedStagingAdminRequestAllowed('POST', '/api/admin/dashboard'), false);
   assert.equal(isRestrictedStagingAdminRequestAllowed('DELETE', '/api/admin/events/1'), false);
   assert.equal(isRestrictedStagingAdminRequestAllowed('PATCH', '/api/admin/users/1/role'), false);

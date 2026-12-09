@@ -63,6 +63,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
       year,
       branch,
       platoon,
+      requestedPlatoonName,
       enrollmentDetails,
       dateOfJoining,
       password,
@@ -88,6 +89,16 @@ export const register = async (req: Request, res: Response): Promise<void> => {
     const normalizedPhone = normalizePhoneNumber(String(phone));
     if (!normalizedPhone.isValid || !emailChallengeId) {
       res.status(400).json({ success: false, message: 'A valid mobile number and verified email are required before submitting the application.' });
+      return;
+    }
+    const requestedPlatoon = String(requestedPlatoonName || platoon || '').trim();
+    if (!requestedPlatoon) {
+      res.status(400).json({ success: false, field: 'requestedPlatoonName', message: 'Select a platoon preference so the application can be routed for initial review.' });
+      return;
+    }
+    const validPlatoon = await prisma.platoon.findUnique({ where: { name: requestedPlatoon }, select: { name: true } });
+    if (!validPlatoon) {
+      res.status(400).json({ success: false, field: 'requestedPlatoonName', message: 'Select a current platoon from the available options.' });
       return;
     }
     const now = new Date();
@@ -158,7 +169,10 @@ export const register = async (req: Request, res: Response): Promise<void> => {
           emailVerified: true,
           year: year || 'FE (1st Year)',
           branch: branch || 'Computer Engineering',
-          platoonName: platoon || 'Senior Division',
+          // Applicants request a platoon for routing. Only ANO/Admin assigns the
+          // authoritative platoon during final approval.
+          platoonName: '',
+          requestedPlatoonName: validPlatoon.name,
           enrollmentDetails: enrollmentDetails ? enrollmentDetails.trim() : null,
           dateOfJoining: dateOfJoining ? new Date(dateOfJoining) : new Date(),
           profilePhotoUrl: finalProfilePhoto,

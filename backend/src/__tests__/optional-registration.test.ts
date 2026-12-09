@@ -18,6 +18,7 @@ const createRequest = (overrides: Record<string, unknown> = {}) => ({
     collegeRollNumber: 'TEST-ROLL-001',
     email: 'optional-bio-001@aitpune.test',
     phone: '9876543210',
+    platoon: 'Senior Division',
     password: 'Synthetic-Only-Password-482!',
     emailChallengeId: 'email-proof-fixture',
     ...overrides,
@@ -27,6 +28,7 @@ const createRequest = (overrides: Record<string, unknown> = {}) => ({
 async function run() {
   const originals = {
     findChallenge: prisma.otpChallenge.findUnique,
+    findPlatoon: prisma.platoon.findUnique,
     updateChallenges: prisma.otpChallenge.updateMany,
     userFindFirst: prisma.user.findFirst,
     userCreate: prisma.user.create,
@@ -45,6 +47,7 @@ async function run() {
 
   try {
     (prisma.otpChallenge as any).findUnique = async ({ where }: any) => proofs[where.id];
+    (prisma.platoon as any).findUnique = async ({ where }: any) => where.name === 'Senior Division' ? { name: 'Senior Division' } : null;
     (prisma.user as any).findFirst = async () => duplicateMode ? { id: 'synthetic-existing-account' } : null;
     (prisma as any).$transaction = async (callback: any) => callback({
       otpChallenge: { updateMany: async ({ where }: any) => {
@@ -68,6 +71,10 @@ async function run() {
     assert.strictEqual(absentResponse.body.biometricEnrolled, false);
     assert.strictEqual(lastCreatedUserData.mobileVerified, false, 'A valid mobile is stored without mobile OTP verification.');
     assert.strictEqual(lastCreatedUserData.emailVerified, true);
+    assert.strictEqual(lastCreatedUserData.role, 'CADET');
+    assert.strictEqual(lastCreatedUserData.status, 'UNDER_REVIEW');
+    assert.strictEqual(lastCreatedUserData.platoonName, '', 'Public registration does not assign an official platoon.');
+    assert.strictEqual(lastCreatedUserData.requestedPlatoonName, 'Senior Division');
     assert.deepStrictEqual(consumedProofIds, ['email-proof-fixture'], 'Only the verified email proof is consumed.');
 
     // Explicit refusal is also valid. Legacy biometric fields are ignored and never persisted.
@@ -106,6 +113,12 @@ async function run() {
     assert.strictEqual(invalidProofResponse.body.message, 'Email verification is required before submitting the application.');
     assert.strictEqual(userCreateCalls, 2);
 
+    const invalidPlatoonResponse = createResponse();
+    await register(createRequest({ regimentalNumber: 'TEST-OPT-BIO-003', collegeRollNumber: 'TEST-ROLL-003', platoon: 'Unconfigured Platoon' }) as any, invalidPlatoonResponse as any);
+    assert.strictEqual(invalidPlatoonResponse.statusCode, 400);
+    assert.strictEqual(invalidPlatoonResponse.body.field, 'requestedPlatoonName');
+    assert.strictEqual(userCreateCalls, 2, 'An unknown platoon cannot create an application.');
+
     duplicateMode = true;
     const duplicateResponse = createResponse();
     await register(createRequest() as any, duplicateResponse as any);
@@ -120,6 +133,7 @@ async function run() {
     console.log('[PASS] Existing required-field, password, OTP proof, and duplicate-account validations remain enforced');
   } finally {
     (prisma.otpChallenge as any).findUnique = originals.findChallenge;
+    (prisma.platoon as any).findUnique = originals.findPlatoon;
     (prisma.otpChallenge as any).updateMany = originals.updateChallenges;
     (prisma.user as any).findFirst = originals.userFindFirst;
     (prisma.user as any).create = originals.userCreate;
