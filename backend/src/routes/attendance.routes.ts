@@ -109,7 +109,7 @@ router.get(
   getSessionNotificationsLedger
 );
 
-// Biometric Enrollment (Store 128-d face descriptors)
+// Enrollment stays unavailable until institutional approval and trusted server-side capture exist.
 router.post(
   '/biometrics/enroll',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),

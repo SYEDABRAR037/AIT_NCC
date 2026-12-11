@@ -7,9 +7,7 @@ import { assignedDrillPlatoonNames, drillInstructorCanAccessTarget } from '../se
 import { isValidFaceDescriptor } from '../utils/biometricDescriptor';
 import { VerificationChallengeStore } from '../services/verificationChallengeStore';
 import {
-  buildBiometricPayload,
   decryptBiometricPayload,
-  encryptBiometricPayload,
   isBiometricPayloadCompatible,
   isSyntheticBiometricTemplate,
   loadBiometricRuntimeConfig,
@@ -1576,104 +1574,25 @@ export const getSessionAbsentList = async (req: AuthRequest, res: Response): Pro
   }
 };
 
-// 11. Biometric Enrollment: Store 128-d Face Embedding in DB
+// 11. Biometric Enrollment is fail-closed until institutional approval and a
+// trusted server-side capture/consent flow are implemented. Client-supplied
+// descriptors, quality scores, and consent assertions are never persisted.
 export const enrollBiometricTemplate = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    if (!req.user) {
-      res.status(401).json({ success: false, message: 'Authentication required' });
-      return;
-    }
-
-    if (!['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
-      res.status(403).json({ success: false, message: 'Unauthorized: Insufficient enrollment privileges.' });
-      return;
-    }
-
-    const { cadetId, descriptor, qualityScore, biometricConsent, replaceExisting } = req.body;
-
-    if (biometricConsent !== true) {
-      res.status(400).json({ success: false, code: 'BIOMETRIC_CONSENT_REQUIRED', message: 'Explicit biometric consent is required.' });
-      return;
-    }
-
-    if (!cadetId || !isValidFaceDescriptor(descriptor)) {
-      res.status(400).json({
-        success: false,
-        message: 'Cadet ID and a valid 128-value finite face descriptor are required.',
-      });
-      return;
-    }
-    if (typeof qualityScore !== 'number' || !Number.isFinite(qualityScore) || qualityScore < 0 || qualityScore > 1) {
-      res.status(400).json({ success: false, message: 'A measured face detection confidence value is required.' });
-      return;
-    }
-
-    const cadet = await prisma.user.findUnique({ where: { id: String(cadetId) } });
-    if (!cadet) {
-      res.status(404).json({ success: false, message: 'Cadet record not found.' });
-      return;
-    }
-
-    if (cadet.role !== 'CADET' || !['APPROVED', 'ACTIVE'].includes(cadet.status)) {
-      res.status(400).json({ success: false, message: 'Only approved, active cadet accounts can be enrolled.' });
-      return;
-    }
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
-    if (!attendanceCadetInScope(authorizedIds, cadet.id)) {
-      res.status(403).json({ success: false, message: 'Cadet is outside your authorized enrollment scope.' });
-      return;
-    }
-
-    const existingTemplate = await prisma.biometricTemplate.findUnique({ where: { cadetId: cadet.id }, select: { id: true } });
-    if (existingTemplate && replaceExisting !== true) {
-      res.status(409).json({ success: false, code: 'BIOMETRIC_ALREADY_ENROLLED', message: 'This cadet already has a biometric template. Ask an administrator to review it.' });
-      return;
-    }
-
-    let runtimeConfig;
-    try { runtimeConfig = loadBiometricRuntimeConfig(); } catch {
-      res.status(503).json({ success: false, code: 'BIOMETRIC_NOT_CONFIGURED', message: 'Secure biometric enrollment is unavailable. Contact an administrator.' });
-      return;
-    }
-    const payload = buildBiometricPayload(descriptor, cadet.id, { id: req.user.id, role: req.user.role }, runtimeConfig);
-    const encryptedDescriptor = encryptBiometricPayload(payload, cadet.id, runtimeConfig.keyring);
-
-    const template = await prisma.$transaction(async (tx) => {
-      const saved = existingTemplate
-        ? await tx.biometricTemplate.update({ where: { cadetId: cadet.id }, data: { descriptor: encryptedDescriptor, photoSnapshot: null, qualityScore, registeredBy: `${req.user!.fullName} (${req.user!.role})` } })
-        : await tx.biometricTemplate.create({ data: { cadetId: cadet.id, descriptor: encryptedDescriptor, photoSnapshot: null, qualityScore, registeredBy: `${req.user!.fullName} (${req.user!.role})` } });
-      await tx.auditLog.create({ data: {
-        actorId: req.user!.id, actorName: req.user!.fullName,
-        action: 'BIOMETRIC_CONSENT_GIVEN',
-        targetType: 'BIOMETRIC_TEMPLATE', targetId: cadet.id,
-        details: JSON.stringify({ purpose: payload.consent.purpose, policyVersion: payload.consent.policyVersion, consentedAt: payload.consent.consentedAt, captureStatus: payload.captureStatus }),
-      } });
-      if (existingTemplate) await tx.auditLog.create({ data: {
-        actorId: req.user!.id, actorName: req.user!.fullName,
-        action: 'BIOMETRIC_TEMPLATE_REPLACED', targetType: 'BIOMETRIC_TEMPLATE', targetId: cadet.id,
-        details: JSON.stringify({ purpose: payload.consent.purpose, policyVersion: payload.consent.policyVersion }),
-      } });
-      return saved;
-    });
-
-    res.json({
-      success: true,
-      message: `Biometric face template registered successfully for ${cadet.fullName}.`,
-      cadet: {
-        id: cadet.id,
-        fullName: cadet.fullName,
-        regimentalNumber: cadet.regimentalNumber,
-      },
-      registeredAt: template.registeredAt,
-    });
-  } catch (error) {
-    if ((error as any)?.code === 'P2002') {
-      res.status(409).json({ success: false, code: 'BIOMETRIC_ALREADY_ENROLLED', message: 'This cadet already has a biometric template. Ask an administrator to review it.' });
-      return;
-    }
-    console.error('enrollBiometricTemplate error:', error);
-    res.status(500).json({ success: false, message: 'Failed to enroll biometric template' });
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Authentication required' });
+    return;
   }
+
+  if (!['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
+    res.status(403).json({ success: false, message: 'Unauthorized: Insufficient enrollment privileges.' });
+    return;
+  }
+
+  res.status(503).json({
+    success: false,
+    code: 'BIOMETRIC_ENROLLMENT_DISABLED',
+    message: 'Biometric enrollment is unavailable pending institutional approval and technical clearance.',
+  });
 };
 
 export const revokeBiometricConsent = async (req: AuthRequest, res: Response): Promise<void> => {
