@@ -9,11 +9,13 @@ import { getApplicationDetails, getPendingApplications } from '../controllers/re
 import { listUsers } from '../controllers/admin.controller';
 
 const routeSource = readFileSync(resolve(__dirname, '../routes/attendance.routes.ts'), 'utf8');
+const biometricRouteSource = readFileSync(resolve(__dirname, '../routes/biometric.routes.ts'), 'utf8');
 const reviewSource = readFileSync(resolve(__dirname, '../controllers/review.controller.ts'), 'utf8');
 
 const requiredGatedPaths = [
   "'/sessions/:sessionId/verification-challenge'",
   "'/sessions/:sessionId/verify-face'",
+  "'/sessions/:sessionId/identify-and-mark'",
   "'/sessions/:sessionId/eligible-biometrics'",
   "'/biometrics/enroll'",
   "'/biometrics/volunteer/enroll'",
@@ -29,6 +31,12 @@ for (const path of requiredGatedPaths) {
   assert.match(declaration, /denyUnclearedBiometricProvider/,
     `route ${path} is denied before its legacy controller`);
 }
+
+const selfEnrollmentStart = biometricRouteSource.indexOf("router.post('/enroll'");
+assert.notStrictEqual(selfEnrollmentStart, -1, 'authenticated cadet self-enrollment route exists');
+const selfEnrollmentDeclaration = biometricRouteSource.slice(selfEnrollmentStart, biometricRouteSource.indexOf('\n);', selfEnrollmentStart));
+assert.match(selfEnrollmentDeclaration, /denyUnclearedBiometricProvider\s*,\s*selfEnrollmentFrames\s*,\s*enrollCadetFaceSelf/,
+  'self enrollment checks provider clearance before multipart parsing and uses the subject-owned handler');
 
 assert.doesNotMatch(
   routeSource.slice(routeSource.indexOf("'/sessions/:sessionId/mark'"), routeSource.indexOf("'/sessions/:sessionId/mark'") + 350),

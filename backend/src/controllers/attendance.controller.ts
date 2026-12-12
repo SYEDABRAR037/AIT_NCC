@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { Response } from 'express';
 import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
@@ -5,7 +7,7 @@ import { resolvePlatoonSeniorScope } from '../services/cadetLifecycle.service';
 import { attendanceCadetInScope } from '../services/attendanceScope';
 import { nccCalendarDayBounds } from '../services/nccCalendarDate.service';
 import { assignedDrillPlatoonNames, drillInstructorCanAccessTarget } from '../services/drillInstructorScope';
-import { clearLocalGallery, isLocalBiometricVolunteerEnabled } from '../services/localFaceService.client';
+import { lockBiometricSubjectLifecycle } from '../services/biometricLifecycleLock.service';
 import {
   triggerPresentAttendanceNotifications,
   triggerAbsentAttendanceNotifications,
@@ -13,13 +15,41 @@ import {
   maskPhoneNumber,
 } from '../services/attendanceNotification.service';
 
+export type BiometricVerificationBinding = {
+  cadetId: string;
+  enrollmentId: string;
+  consentGrantId: string;
+  encryptedTemplateSha256: string;
+  purpose: 'ATTENDANCE_1_TO_1' | 'ATTENDANCE_1_TO_N';
+  providerId?: string;
+  modelName?: string;
+  modelVersion?: string;
+  descriptorFormat?: string;
+  policyVersion?: string;
+  policyTextHash?: string;
+};
+
 type TrustedBiometricWrite = {
   cadetId: string;
   confidenceScore: number;
   providerId: string;
   livenessOutcome: string;
   leaseToken: string;
+  verificationBinding?: BiometricVerificationBinding;
+  requiredCadetStatus?: 'ACTIVE';
 };
+
+export function matchesBiometricVerificationBinding(
+  binding: BiometricVerificationBinding,
+  current: { id: string; cadetId: string; consentGrantId: string | null; encryptedTemplate: string | null; providerId?: string | null },
+): boolean {
+  return current.cadetId === binding.cadetId
+    && current.id === binding.enrollmentId
+    && current.consentGrantId === binding.consentGrantId
+    && (!binding.providerId || current.providerId === binding.providerId)
+    && Boolean(current.encryptedTemplate)
+    && createHash('sha256').update(current.encryptedTemplate!, 'utf8').digest('hex') === binding.encryptedTemplateSha256;
+}
 const trustedBiometricWrites = new WeakMap<object, TrustedBiometricWrite>();
 
 /** Internal bridge only. HTTP callers cannot create the proof stored in this WeakMap. */
@@ -227,6 +257,7 @@ export const previewAttendanceEligibility = async (req: AuthRequest, res: Respon
       return;
     }
     let effectivePlatoon = String(targetPlatoon || (req.user.role === 'PLATOON_SENIOR' ? req.user.platoonName : 'Unit Contingent'));
+    let authorizedTargetPlatoons: string[] | undefined;
     if (req.user.role === 'DRILL_INSTRUCTOR') {
       const assignments = await prisma.drillInstructorAssignment.findMany({
         where: { drillInstructorId: req.user.id },
@@ -240,6 +271,7 @@ export const previewAttendanceEligibility = async (req: AuthRequest, res: Respon
     }
     if (req.user.role === 'PLATOON_SENIOR') {
       const platoons = await resolvePlatoonSeniorScope(req.user.id, req.user.platoonName);
+      authorizedTargetPlatoons = platoons;
       if (!targetPlatoon) effectivePlatoon = req.user.platoonName || platoons[0] || '';
       if (!platoons.includes(effectivePlatoon)) {
         res.status(403).json({ success: false, message: 'Target platoon is outside your authorized scope.' });
@@ -247,7 +279,12 @@ export const previewAttendanceEligibility = async (req: AuthRequest, res: Respon
       }
     }
     const cadets = await getEligibleCadetsForMuster(req.user.role, req.user.id, effectivePlatoon, sessionDate);
-    res.json({ success: true, expectedCount: cadets.length });
+    res.json({
+      success: true,
+      expectedCount: cadets.length,
+      targetPlatoon: effectivePlatoon,
+      ...(authorizedTargetPlatoons ? { authorizedTargetPlatoons } : {}),
+    });
   } catch (error) {
     console.error('previewAttendanceEligibility error:', error);
     res.status(500).json({ success: false, message: 'Unable to calculate eligible cadets.' });
@@ -596,7 +633,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       return;
     }
 
-    const verifiedBy = `${req.user.fullName} (${req.user.role})`;
+    let verifiedBy = `${req.user.fullName} (${req.user.role})`;
     const now = new Date();
 
     // 6. Atomic Attendance Write & Session Counter Synchronization in $transaction
@@ -607,10 +644,22 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       });
       if (activeClaim.count !== 1) throw Object.assign(new Error('SESSION_NOT_ACTIVE'), { code: 'SESSION_NOT_ACTIVE' });
 
-      const txScope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
+      let transactionRole = req.user!.role;
+      if (biometricProof?.verificationBinding) {
+        const currentOperator = await tx.user.findUnique({
+          where: { id: req.user!.id }, select: { id: true, fullName: true, role: true, status: true },
+        });
+        if (!currentOperator || currentOperator.status !== 'ACTIVE'
+          || !['SENIOR', 'PLATOON_SENIOR'].includes(currentOperator.role)) {
+          throw Object.assign(new Error('BIOMETRIC_OPERATOR_UNAUTHORIZED'), { code: 'BIOMETRIC_OPERATOR_UNAUTHORIZED' });
+        }
+        transactionRole = currentOperator.role;
+        verifiedBy = `${currentOperator.fullName} (${currentOperator.role})`;
+      }
+      const txScope = await getAttendanceSessionAccessScope(transactionRole, req.user!.id, tx);
       const committedSession = await tx.trainingSession.findFirst({
         where: { id: session.id, status: 'ACTIVE', ...txScope.where },
-        select: { id: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true, targetPlatoon: true },
+        select: { id: true, date: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true, targetPlatoon: true },
       });
       if (!committedSession) throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
       if (biometricProof && (committedSession.activeOperatorId !== req.user!.id
@@ -619,7 +668,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         || committedSession.operatorLockExpiresAt <= new Date())) {
         throw Object.assign(new Error('STALE_OPERATOR_LEASE'), { code: 'STALE_OPERATOR_LEASE' });
       }
-      if (!(await drillInstructorMayAccessTarget(req.user!.role, req.user!.id, committedSession.targetPlatoon, tx))) {
+      if (!(await drillInstructorMayAccessTarget(transactionRole, req.user!.id, committedSession.targetPlatoon, tx))) {
         throw Object.assign(new Error('SESSION_NOT_VISIBLE'), { code: 'SESSION_NOT_VISIBLE' });
       }
 
@@ -627,7 +676,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         where: {
           id: eligibleCadet.id,
           role: 'CADET',
-          status: { in: ['APPROVED', 'ACTIVE'] },
+          status: biometricProof?.requiredCadetStatus ? biometricProof.requiredCadetStatus : { in: ['APPROVED', 'ACTIVE'] },
           ...(committedSession.targetPlatoon && !['All Cadets', 'Unit Contingent'].includes(committedSession.targetPlatoon)
             ? { platoonName: committedSession.targetPlatoon }
             : {}),
@@ -638,20 +687,44 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         throw Object.assign(new Error('NOT_ELIGIBLE'), { code: 'NOT_ELIGIBLE' });
       }
 
+      if (biometricProof?.verificationBinding) {
+        const sessionDateStart = new Date(committedSession.date);
+        sessionDateStart.setUTCHours(0, 0, 0, 0);
+        const sessionDateEnd = new Date(committedSession.date);
+        sessionDateEnd.setUTCHours(23, 59, 59, 999);
+        const approvedLeave = await tx.leave.findFirst({
+          where: { cadetId: committedCadet.id, status: 'APPROVED', startDate: { lte: sessionDateEnd }, endDate: { gte: sessionDateStart } },
+          select: { id: true },
+        });
+        if (approvedLeave) throw Object.assign(new Error('APPROVED_LEAVE'), { code: 'APPROVED_LEAVE' });
+      }
+
       // Consent/enrollment may be withdrawn while the local face service is
-      // evaluating frames. Recheck it in the same transaction as the canonical
-      // attendance write so revocation wins over a stale verification result.
+      // evaluating frames. Lock the subject and lifecycle rows using the same
+      // order as every grant, withdrawal, and enrollment mutation. A revocation
+      // that acquires these locks first is observed here; one that arrives
+      // later waits until this attendance transaction commits.
       if (biometricProof) {
+        const binding = biometricProof.verificationBinding;
+        if (!(await lockBiometricSubjectLifecycle(tx, committedCadet.id))) {
+          throw Object.assign(new Error('BIOMETRIC_SUBJECT_NOT_FOUND'), { code: 'BIOMETRIC_SUBJECT_NOT_FOUND' });
+        }
         const currentEnrollment = await tx.biometricEnrollment.findFirst({
           where: {
+            ...(binding ? { id: binding.enrollmentId, consentGrantId: binding.consentGrantId } : {}),
             cadetId: committedCadet.id,
             status: 'ENROLLED',
             revokedAt: null,
-            consent: { is: { purpose: 'ATTENDANCE_1_TO_1', providerType: 'SUBJECT', revokedAt: null } },
+            consent: { is: {
+              ...(binding ? { id: binding.consentGrantId, subjectCadetId: binding.cadetId } : {}),
+              ...(binding?.policyVersion ? { policyVersion: binding.policyVersion } : {}),
+              ...(binding?.policyTextHash ? { policyTextHash: binding.policyTextHash } : {}),
+              purpose: binding?.purpose || 'ATTENDANCE_1_TO_1', providerType: 'SUBJECT', revokedAt: null,
+            } },
           },
-          select: { id: true },
+          select: { id: true, cadetId: true, consentGrantId: true, encryptedTemplate: true, providerId: true },
         });
-        if (!currentEnrollment) {
+        if (!currentEnrollment || (binding && !matchesBiometricVerificationBinding(binding, currentEnrollment))) {
           throw Object.assign(new Error('BIOMETRIC_CONSENT_OR_ENROLLMENT_REVOKED'), {
             code: 'BIOMETRIC_CONSENT_OR_ENROLLMENT_REVOKED',
           });
@@ -682,14 +755,7 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         select: { id: true },
       }) : null;
 
-      const record = await tx.trainingAttendance.upsert({
-        where: {
-          sessionId_cadetId: {
-            sessionId: session.id,
-            cadetId: committedCadet.id,
-          },
-        },
-        create: {
+      const attendanceCreateData = {
           sessionId: session.id,
           cadetId: committedCadet.id,
           status,
@@ -699,8 +765,8 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
           verificationAttemptId: biometricAttempt?.id,
           verifiedBy,
           createdAt: now,
-        },
-        update: {
+        };
+      const attendanceUpdateData = {
           status,
           verificationMethod: biometricProof ? 'BIOMETRIC_PROVIDER' : 'MANUAL_AUDITED',
           verificationStatus: 'VERIFIED',
@@ -708,11 +774,21 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
           verificationAttemptId: biometricAttempt?.id,
           verifiedBy,
           ...(currentRecord && currentRecord.status !== status ? { correctionReason } : {}),
-        },
-        include: {
+        };
+      const attendanceInclude = {
           cadet: { select: { id: true, fullName: true, regimentalNumber: true, phone: true } },
-        },
-      });
+        };
+      // Verification-based biometric scans are create-only after the duplicate
+      // precheck. The unique session/cadet constraint arbitrates simultaneous
+      // requests; never turn a competing scan into an implicit attendance update.
+      const record = biometricProof?.verificationBinding
+        ? await tx.trainingAttendance.create({ data: attendanceCreateData, include: attendanceInclude })
+        : await tx.trainingAttendance.upsert({
+          where: { sessionId_cadetId: { sessionId: session.id, cadetId: committedCadet.id } },
+          create: attendanceCreateData,
+          update: attendanceUpdateData,
+          include: attendanceInclude,
+        });
 
       const presentCount = await tx.trainingAttendance.count({
         where: {
@@ -728,10 +804,21 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
         });
 
       const counterUpdate = await tx.trainingSession.updateMany({
-        where: { id: session.id, status: 'ACTIVE' },
+        where: {
+          id: session.id,
+          status: 'ACTIVE',
+          ...(biometricProof ? {
+            activeOperatorId: req.user!.id,
+            operatorLeaseToken: biometricProof.leaseToken,
+            operatorLockExpiresAt: { gt: new Date() },
+          } : {}),
+        },
         data: { presentCount },
       });
-      if (counterUpdate.count !== 1) throw Object.assign(new Error('SESSION_NOT_ACTIVE'), { code: 'SESSION_NOT_ACTIVE' });
+      if (counterUpdate.count !== 1) throw Object.assign(
+        new Error(biometricProof ? 'STALE_OPERATOR_LEASE' : 'SESSION_NOT_ACTIVE'),
+        { code: biometricProof ? 'STALE_OPERATOR_LEASE' : 'SESSION_NOT_ACTIVE' },
+      );
 
       await tx.auditLog.create({
         data: {
@@ -800,6 +887,22 @@ export const markAttendance = async (req: AuthRequest, res: Response): Promise<v
       });
       return;
     }
+    if (error?.code === 'BIOMETRIC_SUBJECT_NOT_FOUND') {
+      res.status(404).json({ success: false, code: 'BIOMETRIC_SUBJECT_NOT_FOUND', message: 'Cadet is no longer available for biometric attendance.' });
+      return;
+    }
+    if (error?.code === 'P2034' && trustedBiometricWrites.has(req)) {
+      res.status(409).json({ success: false, code: 'BIOMETRIC_LIFECYCLE_CONFLICT', message: 'Biometric consent or enrollment changed concurrently. No attendance was recorded; verify again.' });
+      return;
+    }
+    if (error?.code === 'BIOMETRIC_OPERATOR_UNAUTHORIZED') {
+      res.status(403).json({ success: false, code: 'BIOMETRIC_OPERATOR_UNAUTHORIZED', message: 'Your current account is not authorized to operate biometric attendance.' });
+      return;
+    }
+    if (error?.code === 'APPROVED_LEAVE') {
+      res.status(409).json({ success: false, code: 'APPROVED_LEAVE', message: 'The selected cadet has approved leave for this session.' });
+      return;
+    }
     if (error?.code === 'CORRECTION_REASON_REQUIRED') {
       res.status(400).json({ success: false, code: 'CORRECTION_REASON_REQUIRED', message: 'A correction reason of at least 8 characters is required.' });
       return;
@@ -864,7 +967,7 @@ export const setAttendanceSessionPaused = async (req: AuthRequest, res: Response
         details: JSON.stringify({ sessionId: session.id, status: desiredStatus }),
       } });
       return updated;
-    }, { isolationLevel: 'Serializable' });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     res.json({ success: true, session: result, message: desiredStatus === 'PAUSED' ? 'Attendance session paused.' : 'Attendance session resumed.' });
   } catch (error: any) {
     if (error?.code === 'SESSION_NOT_VISIBLE') { res.status(404).json({ success: false, message: 'Attendance session not found.' }); return; }
@@ -1292,8 +1395,6 @@ export const endAttendanceSession = async (req: AuthRequest, res: Response): Pro
       return updated;
     });
 
-    if (isLocalBiometricVolunteerEnabled()) await clearLocalGallery(session.id);
-
     for (const job of absentNotificationJobs) {
       triggerAbsentAttendanceNotifications({
         attendanceId: job.attendanceId,
@@ -1429,8 +1530,11 @@ export const revokeBiometricConsent = async (req: AuthRequest, res: Response): P
     }
     const result = await prisma.$transaction(async (tx) => {
       const now = new Date();
+      if (!(await lockBiometricSubjectLifecycle(tx, cadetId))) {
+        throw Object.assign(new Error('BIOMETRIC_SUBJECT_NOT_FOUND'), { code: 'BIOMETRIC_SUBJECT_NOT_FOUND' });
+      }
       const revokedConsents = await tx.biometricConsent.updateMany({
-        where: { subjectCadetId: cadetId, revokedAt: null },
+        where: { subjectCadetId: cadetId, purpose: 'ATTENDANCE_1_TO_1', revokedAt: null },
         data: { revokedAt: now, revokedByUserId: req.user!.id, revocationReason: 'Biometric enrollment revoked by authorized subject or staff operator' },
       });
       await tx.biometricEnrollment.updateMany({
@@ -1444,9 +1548,11 @@ export const revokeBiometricConsent = async (req: AuthRequest, res: Response): P
         details: JSON.stringify({ deletedTemplateCount: deleted.count, revokedConsentCount: revokedConsents.count, revokedAt: now.toISOString(), purpose: 'ATTENDANCE_1_TO_1' }),
       } });
       return deleted;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     res.json({ success: true, deleted: result.count === 1, message: 'Biometric consent revocation recorded.' });
   } catch (error) {
+    if ((error as any)?.code === 'P2034') { res.status(409).json({ success: false, code: 'BIOMETRIC_WITHDRAWAL_CONFLICT', message: 'Biometric state changed concurrently. Refresh status and retry.' }); return; }
+    if ((error as any)?.code === 'BIOMETRIC_SUBJECT_NOT_FOUND') { res.status(404).json({ success: false, code: 'BIOMETRIC_SUBJECT_NOT_FOUND', message: 'Cadet not found.' }); return; }
     console.error('revokeBiometricConsent error:', error);
     res.status(500).json({ success: false, message: 'Biometric consent could not be revoked.' });
   }

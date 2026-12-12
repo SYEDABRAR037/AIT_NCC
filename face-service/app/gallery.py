@@ -1,59 +1,44 @@
-import math
-import threading
-import time
-from dataclasses import dataclass
-from typing import Optional
+"""Stateless helpers for one request's bounded SFace roster gallery.
 
-from .schemas import GalleryTemplate
+Nothing in this module stores a gallery between requests or keys biometric
+state by an operator/session identifier.
+"""
 
+from typing import Sequence
 
-@dataclass
-class Gallery:
-    templates: tuple[GalleryTemplate, ...]
-    expires_at: float
+import numpy as np
+
+from .schemas import AtomicRosterTemplate
 
 
-class EphemeralGalleryStore:
-    """Process-memory gallery; intentionally has no disk persistence."""
-
-    def __init__(self) -> None:
-        self._items: dict[str, Gallery] = {}
-        self._lock = threading.RLock()
-
-    def replace(self, session_id: str, templates: list[GalleryTemplate], ttl_seconds: int) -> float:
-        if not session_id or len(session_id) > 128:
-            raise ValueError("SESSION_ID_INVALID")
-        if len({row.cadet_id for row in templates}) != len(templates):
-            raise ValueError("GALLERY_DUPLICATE_SUBJECT")
-        for row in templates:
-            if len(row.embedding) != 128 or not all(math.isfinite(value) for value in row.embedding):
-                raise ValueError("GALLERY_TEMPLATE_INVALID")
-        expires_at = time.time() + ttl_seconds
-        with self._lock:
-            self._items[session_id] = Gallery(tuple(templates), expires_at)
-        return expires_at
-
-    def get(self, session_id: str) -> Optional[Gallery]:
-        with self._lock:
-            item = self._items.get(session_id)
-            if item is None:
-                return None
-            if item.expires_at <= time.time():
-                del self._items[session_id]
-                return None
-            return item
-
-    def delete(self, session_id: str) -> None:
-        with self._lock:
-            self._items.pop(session_id, None)
-
-    def clear_expired(self) -> int:
-        now = time.time()
-        with self._lock:
-            expired = [key for key, item in self._items.items() if item.expires_at <= now]
-            for key in expired:
-                del self._items[key]
-        return len(expired)
-
-
-galleries = EphemeralGalleryStore()
+def score_embedding_against_gallery(
+    probe: np.ndarray,
+    templates: Sequence[AtomicRosterTemplate],
+) -> tuple[str, float, float]:
+    """Return best subject, cosine score and separation margin for one frame."""
+    matrix: np.ndarray | None = None
+    norms: np.ndarray | None = None
+    scores: np.ndarray | None = None
+    try:
+        if probe.shape != (128,) or not np.isfinite(probe).all():
+            raise ValueError("PROBE_INVALID")
+        matrix = np.asarray([row.embedding for row in templates], dtype=np.float32)
+        if matrix.shape != (len(templates), 128) or not np.isfinite(matrix).all():
+            raise ValueError("GALLERY_TEMPLATE_INVALID")
+        norms = np.linalg.norm(matrix, axis=1)
+        probe_norm = float(np.linalg.norm(probe))
+        if probe_norm <= 1e-8 or np.any(norms <= 1e-8):
+            raise ValueError("GALLERY_TEMPLATE_INVALID")
+        scores = np.clip((matrix @ probe) / (norms * probe_norm), -1.0, 1.0)
+        order = np.argsort(scores, kind="stable")[::-1]
+        best_index = int(order[0])
+        best_score = float(scores[best_index])
+        runner_up = float(scores[int(order[1])]) if len(order) > 1 else -1.0
+        return templates[best_index].cadet_id, best_score, best_score - runner_up
+    finally:
+        if scores is not None:
+            scores.fill(0)
+        if norms is not None:
+            norms.fill(0)
+        if matrix is not None:
+            matrix.fill(0)

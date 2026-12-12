@@ -4,28 +4,42 @@ import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { attendanceCadetInScope } from '../services/attendanceScope';
 import { getAuthorizedCadetIds } from './attendance.controller';
+import { lockBiometricSubjectLifecycle } from '../services/biometricLifecycleLock.service';
+import { isBiometricInferenceRuntimeEnabled, isLocalBiometricVolunteerEnabled, isLocalFaceServiceReady, isLocalSFaceServiceReady } from '../services/localFaceService.client';
 import {
+  BIOMETRIC_1_TO_N_POLICY_HASH,
+  BIOMETRIC_1_TO_N_POLICY_PUBLISHED,
+  BIOMETRIC_1_TO_N_POLICY_TEXT,
+  BIOMETRIC_1_TO_N_POLICY_VERSION,
+  BIOMETRIC_CONSENT_POLICY_HASH,
+  BIOMETRIC_CONSENT_POLICY_TEXT,
+  BIOMETRIC_CONSENT_POLICY_VERSION,
   BiometricPolicyError,
-  computePolicyTextHash,
   validateSubjectConsentGrantInput,
 } from '../services/biometricConsentPolicy.service';
 
-export const BIOMETRIC_CONSENT_POLICY_VERSION = '2026.12.v1';
-export const BIOMETRIC_CONSENT_POLICY_TEXT =
-  'AIT NCC Optional Biometric Attendance Notice (v2026.12.v1): Facial verification is strictly optional for 1:1 attendance verification during authorized NCC parades and training sessions. Unencrypted raw facial photos are not retained for recognition; protected biometric templates are used solely after approved provider clearance and institutional authorization. You may withdraw consent and delete any stored enrollment at any time without affecting registration, login, or manual attendance.';
-export const BIOMETRIC_CONSENT_POLICY_HASH = computePolicyTextHash(BIOMETRIC_CONSENT_POLICY_TEXT);
+export { BIOMETRIC_1_TO_N_POLICY_HASH, BIOMETRIC_1_TO_N_POLICY_PUBLISHED, BIOMETRIC_1_TO_N_POLICY_TEXT, BIOMETRIC_1_TO_N_POLICY_VERSION,
+  BIOMETRIC_CONSENT_POLICY_HASH, BIOMETRIC_CONSENT_POLICY_TEXT, BIOMETRIC_CONSENT_POLICY_VERSION };
 
 const ENROLLMENT_STATUS_VALUES = ['NOT_ENROLLED', 'PENDING', 'ENROLLED', 'REVOKED', 'FAILED'] as const;
 
 export const getBiometricPolicyNotice = async (_req: AuthRequest, res: Response): Promise<void> => {
+  const requestedPurpose = String(_req.query?.purpose || 'ATTENDANCE_1_TO_1');
+  const oneToN = requestedPurpose === 'ATTENDANCE_1_TO_N';
+  if (!oneToN && requestedPurpose !== 'ATTENDANCE_1_TO_1') { res.status(400).json({ success: false, code: 'BIOMETRIC_PURPOSE_INVALID' }); return; }
+  const runtimeReady = (oneToN ? isBiometricInferenceRuntimeEnabled() : isLocalBiometricVolunteerEnabled())
+    && (!oneToN || BIOMETRIC_1_TO_N_POLICY_PUBLISHED)
+    && await (oneToN ? isLocalSFaceServiceReady() : isLocalFaceServiceReady());
   res.json({
     success: true,
-    providerCleared: false,
-    biometricEnabled: false,
-    purpose: 'ATTENDANCE_1_TO_1',
-    policyVersion: BIOMETRIC_CONSENT_POLICY_VERSION,
-    policyText: BIOMETRIC_CONSENT_POLICY_TEXT,
-    policyTextHash: BIOMETRIC_CONSENT_POLICY_HASH,
+    providerCleared: runtimeReady,
+    biometricEnabled: runtimeReady,
+    purpose: oneToN ? 'ATTENDANCE_1_TO_N' : 'ATTENDANCE_1_TO_1',
+    policyVersion: oneToN ? BIOMETRIC_1_TO_N_POLICY_VERSION : BIOMETRIC_CONSENT_POLICY_VERSION,
+    policyText: oneToN ? BIOMETRIC_1_TO_N_POLICY_TEXT : BIOMETRIC_CONSENT_POLICY_TEXT,
+    policyTextHash: oneToN ? BIOMETRIC_1_TO_N_POLICY_HASH : BIOMETRIC_CONSENT_POLICY_HASH,
+    consentAvailable: !oneToN || BIOMETRIC_1_TO_N_POLICY_PUBLISHED,
+    unavailableReason: oneToN && !BIOMETRIC_1_TO_N_POLICY_PUBLISHED ? 'PRIVACY_POLICY_INCOMPLETE' : null,
     manualAlternativeAvailable: true,
   });
 };
@@ -34,12 +48,21 @@ export const recordBiometricConsent = async (req: AuthRequest, res: Response): P
   try {
     if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
 
-    const targetCadetId = String(req.body?.subjectCadetId || req.user.id).trim();
+    if (req.body?.subjectCadetId !== undefined) {
+      res.status(400).json({ success: false, code: 'SUBJECT_ID_NOT_ACCEPTED', message: 'Consent is bound to the authenticated cadet account.' }); return;
+    }
+    const targetCadetId = req.user.id;
     const providerType = (String(req.body?.providerType || 'SUBJECT').trim().toUpperCase() === 'GUARDIAN'
       ? 'GUARDIAN'
       : 'SUBJECT') as 'SUBJECT' | 'GUARDIAN';
-    const purpose = 'ATTENDANCE_1_TO_1' as const;
-    const policyVersion = String(req.body?.policyVersion || BIOMETRIC_CONSENT_POLICY_VERSION).trim();
+    const purpose = String(req.body?.purpose || 'ATTENDANCE_1_TO_1');
+    if (purpose !== 'ATTENDANCE_1_TO_1' && purpose !== 'ATTENDANCE_1_TO_N') { res.status(400).json({ success: false, code: 'BIOMETRIC_PURPOSE_INVALID' }); return; }
+    if (purpose === 'ATTENDANCE_1_TO_N' && !BIOMETRIC_1_TO_N_POLICY_PUBLISHED) {
+      res.status(503).json({ success: false, code: 'BIOMETRIC_POLICY_INCOMPLETE', message: 'Roster-identification consent is unavailable until retention, controller/contact, publication date, and deletion details are approved and published. Manual attendance remains available.' }); return;
+    }
+    const activePolicyVersion = purpose === 'ATTENDANCE_1_TO_N' ? BIOMETRIC_1_TO_N_POLICY_VERSION : BIOMETRIC_CONSENT_POLICY_VERSION;
+    const activePolicyHash = purpose === 'ATTENDANCE_1_TO_N' ? BIOMETRIC_1_TO_N_POLICY_HASH : BIOMETRIC_CONSENT_POLICY_HASH;
+    const policyVersion = String(req.body?.policyVersion || activePolicyVersion).trim();
     const policyTextHash = String(req.body?.policyTextHash || '').trim();
 
     if (req.user.role !== 'CADET' || targetCadetId !== req.user.id) {
@@ -51,7 +74,7 @@ export const recordBiometricConsent = async (req: AuthRequest, res: Response): P
       return;
     }
 
-    if (policyVersion !== BIOMETRIC_CONSENT_POLICY_VERSION) {
+    if (policyVersion !== activePolicyVersion) {
       res.status(400).json({
         success: false,
         code: 'BIOMETRIC_POLICY_VERSION_MISMATCH',
@@ -62,10 +85,25 @@ export const recordBiometricConsent = async (req: AuthRequest, res: Response): P
 
     const created = await prisma.$transaction(
       async (tx) => {
+        if (!(await lockBiometricSubjectLifecycle(tx, targetCadetId))) {
+          throw new BiometricPolicyError('BIOMETRIC_SUBJECT_NOT_FOUND', 'Cadet account was not found.', 404);
+        }
         const existingActive = await tx.biometricConsent.findFirst({
           where: { subjectCadetId: targetCadetId, purpose, revokedAt: null },
           orderBy: { consentedAt: 'desc' },
         });
+
+        const existingEnrollment = await tx.biometricEnrollment.findUnique({
+          where: { cadetId: targetCadetId },
+          select: { status: true, revokedAt: true },
+        });
+        if (existingEnrollment?.status === 'ENROLLED' && !existingEnrollment.revokedAt) {
+          throw new BiometricPolicyError(
+            'BIOMETRIC_ACTIVE_ENROLLMENT_REQUIRES_WITHDRAWAL',
+            'Withdraw the existing active enrollment before granting a new consent for re-enrollment.',
+            409,
+          );
+        }
 
         validateSubjectConsentGrantInput({
           authenticatedUserId: req.user!.id,
@@ -74,12 +112,12 @@ export const recordBiometricConsent = async (req: AuthRequest, res: Response): P
           purpose,
           policyVersion,
           policyTextHash,
-          expectedPolicyHash: BIOMETRIC_CONSENT_POLICY_HASH,
+          expectedPolicyHash: activePolicyHash,
           existingActiveGrant: existingActive
             ? {
                 grantId: existingActive.id,
                 subjectCadetId: existingActive.subjectCadetId,
-                purpose: 'ATTENDANCE_1_TO_1',
+                purpose: purpose as 'ATTENDANCE_1_TO_1' | 'ATTENDANCE_1_TO_N',
                 providerType: existingActive.providerType as 'SUBJECT' | 'GUARDIAN',
                 policyVersion: existingActive.policyVersion,
                 policyTextHash: existingActive.policyTextHash,
@@ -166,6 +204,8 @@ export const getBiometricEnrollmentStatus = async (req: AuthRequest, res: Respon
     if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
 
     const requestedCadetId = req.query?.cadetId ? String(req.query.cadetId).trim() : req.user.id;
+    const purpose = String(req.query?.purpose || 'ATTENDANCE_1_TO_1');
+    if (purpose !== 'ATTENDANCE_1_TO_1' && purpose !== 'ATTENDANCE_1_TO_N') { res.status(400).json({ success: false, code: 'BIOMETRIC_PURPOSE_INVALID' }); return; }
     if (requestedCadetId !== req.user.id) {
       if (!['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) {
         res.status(403).json({ success: false, message: 'You may inspect only your own biometric enrollment status.' });
@@ -195,13 +235,14 @@ export const getBiometricEnrollmentStatus = async (req: AuthRequest, res: Respon
         },
       }),
       prisma.biometricConsent.findFirst({
-        where: { subjectCadetId: requestedCadetId, purpose: 'ATTENDANCE_1_TO_1' },
+        where: { subjectCadetId: requestedCadetId, purpose },
         orderBy: { consentedAt: 'desc' },
         select: {
           id: true,
           purpose: true,
           providerType: true,
           policyVersion: true,
+          policyTextHash: true,
           consentedAt: true,
           revokedAt: true,
           revocationReason: true,
@@ -209,9 +250,10 @@ export const getBiometricEnrollmentStatus = async (req: AuthRequest, res: Respon
       }),
     ]);
 
-    const rawStatus = enrollment?.status || 'NOT_ENROLLED';
-    const enrollmentStatus = ENROLLMENT_STATUS_VALUES.includes(rawStatus as any) ? rawStatus : 'NOT_ENROLLED';
     const hasActiveConsent = Boolean(latestConsent && !latestConsent.revokedAt);
+    const enrollmentMatchesConsent = Boolean(latestConsent && enrollment?.consentGrantId === latestConsent.id);
+    const rawStatus = enrollment?.status || 'NOT_ENROLLED';
+    const enrollmentStatus = hasActiveConsent && enrollmentMatchesConsent && ENROLLMENT_STATUS_VALUES.includes(rawStatus as any) ? rawStatus : 'NOT_ENROLLED';
 
     res.json({
       success: true,
@@ -232,9 +274,11 @@ export const getBiometricEnrollmentStatus = async (req: AuthRequest, res: Respon
           }
         : null,
       policy: {
-        policyVersion: BIOMETRIC_CONSENT_POLICY_VERSION,
-        policyText: BIOMETRIC_CONSENT_POLICY_TEXT,
-        policyTextHash: BIOMETRIC_CONSENT_POLICY_HASH,
+        purpose,
+        policyVersion: purpose === 'ATTENDANCE_1_TO_N' ? BIOMETRIC_1_TO_N_POLICY_VERSION : BIOMETRIC_CONSENT_POLICY_VERSION,
+        policyText: purpose === 'ATTENDANCE_1_TO_N' ? BIOMETRIC_1_TO_N_POLICY_TEXT : BIOMETRIC_CONSENT_POLICY_TEXT,
+        policyTextHash: purpose === 'ATTENDANCE_1_TO_N' ? BIOMETRIC_1_TO_N_POLICY_HASH : BIOMETRIC_CONSENT_POLICY_HASH,
+        consentAvailable: purpose !== 'ATTENDANCE_1_TO_N' || BIOMETRIC_1_TO_N_POLICY_PUBLISHED,
       },
     });
   } catch (error) {
@@ -243,20 +287,16 @@ export const getBiometricEnrollmentStatus = async (req: AuthRequest, res: Respon
   }
 };
 
-export const enrollBiometricWithProvider = async (req: AuthRequest, res: Response): Promise<void> => {
-  // Routed behind denyUnclearedBiometricProvider; defense-in-depth fail closed here too.
-  if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
-  res.status(503).json({
-    success: false,
-    code: 'BIOMETRIC_PROVIDER_NOT_CLEARED',
-    message: 'Biometric enrollment is unavailable until model/PAD and institutional approvals are complete.',
-  });
-};
-
 export const withdrawBiometricConsentAndEnrollment = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!req.user) { res.status(401).json({ success: false, message: 'Authentication required.' }); return; }
-    const targetCadetId = String(req.body?.cadetId || req.query?.cadetId || req.user.id).trim();
+    const submittedCadetId = req.body?.cadetId ?? req.query?.cadetId;
+    if (req.user.role === 'CADET' && submittedCadetId !== undefined && String(submittedCadetId) !== req.user.id) {
+      res.status(403).json({ success: false, code: 'BIOMETRIC_SUBJECT_MISMATCH', message: 'A cadet may withdraw consent only for their own account.' }); return;
+    }
+    const targetCadetId = req.user.role === 'CADET' ? req.user.id : String(submittedCadetId || req.user.id).trim();
+    const purpose = String(req.body?.purpose || req.query?.purpose || 'ATTENDANCE_1_TO_1');
+    if (purpose !== 'ATTENDANCE_1_TO_1' && purpose !== 'ATTENDANCE_1_TO_N') { res.status(400).json({ success: false, code: 'BIOMETRIC_PURPOSE_INVALID' }); return; }
     const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : 'User requested withdrawal';
 
     if (targetCadetId !== req.user.id) {
@@ -273,8 +313,11 @@ export const withdrawBiometricConsentAndEnrollment = async (req: AuthRequest, re
 
     const now = new Date();
     const result = await prisma.$transaction(async (tx) => {
+      if (!(await lockBiometricSubjectLifecycle(tx, targetCadetId))) {
+        throw new BiometricPolicyError('BIOMETRIC_SUBJECT_NOT_FOUND', 'Cadet account was not found.', 404);
+      }
       const revokedGrants = await tx.biometricConsent.updateMany({
-        where: { subjectCadetId: targetCadetId, revokedAt: null },
+        where: { subjectCadetId: targetCadetId, purpose, revokedAt: null },
         data: { revokedAt: now, revokedByUserId: req.user!.id, revocationReason: reason },
       });
 
@@ -304,12 +347,13 @@ export const withdrawBiometricConsentAndEnrollment = async (req: AuthRequest, re
             deletedLegacyTemplates: deletedTemplates.count,
             revokedAt: now.toISOString(),
             reason,
+            purpose,
           }),
         },
       });
 
       return { revokedGrants: revokedGrants.count, deletedTemplates: deletedTemplates.count };
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
     res.json({
       success: true,
@@ -319,6 +363,14 @@ export const withdrawBiometricConsentAndEnrollment = async (req: AuthRequest, re
       message: 'Biometric consent withdrawn and enrollment removed. Manual attendance and ordinary sign-in remain unaffected.',
     });
   } catch (error) {
+    if ((error as any)?.code === 'P2034') {
+      res.status(409).json({ success: false, code: 'BIOMETRIC_WITHDRAWAL_CONFLICT', message: 'Consent state changed concurrently. Refresh status and retry withdrawal.' });
+      return;
+    }
+    if (error instanceof BiometricPolicyError) {
+      res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+      return;
+    }
     console.error('withdrawBiometricConsentAndEnrollment error:', error);
     res.status(500).json({ success: false, message: 'Failed to withdraw biometric consent.' });
   }

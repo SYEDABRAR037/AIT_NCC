@@ -6,6 +6,10 @@ const HOSTED_RUNTIME_MARKERS = [
 
 type RuntimeEnvironment = Record<string, string | undefined>;
 
+export type BiometricInferenceMode = 'LOCAL_LOOPBACK' | 'PRIVATE_HOSTED';
+
+const isHostedRuntime = (env: RuntimeEnvironment): boolean => HOSTED_RUNTIME_MARKERS.some((name) => Boolean(env[name]));
+
 function parsePostgresTarget(value: string | undefined): { host: string; port: number; database: string } | null {
   if (!value) return null;
   try {
@@ -37,10 +41,42 @@ export function hasIsolatedLoopbackBiometricDatabase(env: RuntimeEnvironment = p
 }
 
 export function isLocalBiometricVolunteerRuntime(env: RuntimeEnvironment = process.env): boolean {
-  const hosted = HOSTED_RUNTIME_MARKERS.some((name) => Boolean(env[name]));
-  return env.NODE_ENV === 'development'
+  const mode = env.BIOMETRIC_INFERENCE_MODE;
+  return (mode === undefined || mode === 'LOCAL_LOOPBACK')
+    && env.NODE_ENV === 'development'
     && env.BIOMETRICS_ENABLED === 'true'
     && env.BIOMETRIC_LOCAL_VOLUNTEER_MODE === 'true'
-    && !hosted
+    && !isHostedRuntime(env)
     && hasIsolatedLoopbackBiometricDatabase(env);
+}
+
+/**
+ * Private inference is an explicit hosted mode. It never falls back to the
+ * local loopback URL and remains inert unless the deployment also opts into
+ * the biometric runtime after the independent policy/provider gates clear.
+ */
+export function isPrivateHostedInferenceConfigured(env: RuntimeEnvironment = process.env): boolean {
+  return env.BIOMETRIC_INFERENCE_MODE === 'PRIVATE_HOSTED'
+    && env.NODE_ENV === 'production'
+    && Boolean(env.RENDER)
+    && Boolean(env.RENDER_SERVICE_ID);
+}
+
+export function isPrivateHostedInferenceRuntime(env: RuntimeEnvironment = process.env): boolean {
+  return isPrivateHostedInferenceConfigured(env) && env.BIOMETRICS_ENABLED === 'true';
+}
+
+export function isBiometricInferenceRuntimeEnabled(env: RuntimeEnvironment = process.env): boolean {
+  return isLocalBiometricVolunteerRuntime(env) || isPrivateHostedInferenceRuntime(env);
+}
+
+/** Parse the explicit mode without treating an invalid/private configuration as local. */
+export function getBiometricInferenceMode(env: RuntimeEnvironment = process.env): BiometricInferenceMode | null {
+  if (env.BIOMETRIC_INFERENCE_MODE === 'PRIVATE_HOSTED') {
+    return isPrivateHostedInferenceConfigured(env) ? 'PRIVATE_HOSTED' : null;
+  }
+  if (env.BIOMETRIC_INFERENCE_MODE === 'LOCAL_LOOPBACK' || env.BIOMETRIC_INFERENCE_MODE === undefined) {
+    return isLocalBiometricVolunteerRuntime(env) ? 'LOCAL_LOOPBACK' : null;
+  }
+  return null;
 }

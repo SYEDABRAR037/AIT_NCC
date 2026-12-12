@@ -23,6 +23,8 @@ import {
   setAttendanceSessionPaused,
 } from '../controllers/attendance.controller';
 import { enrollVolunteerFace, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
+import { verifyOneToOneAttendance } from '../controllers/biometricOneToOne.controller';
+import { identifyAndMarkAttendance } from '../controllers/biometricRosterIdentification.controller';
 import {
   correctAttendanceRecord,
   getAttendanceHistory,
@@ -37,6 +39,8 @@ import { denyUnclearedBiometricProvider } from '../middleware/biometricProviderC
 
 const router = Router();
 const biometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 5, fileSize: 2 * 1024 * 1024 } }).array('frames', 5);
+const oneToOneBiometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 3, fileSize: 2 * 1024 * 1024 } }).array('frames', 3);
+const rosterBiometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 3, fileSize: 2 * 1024 * 1024 } }).array('frames', 3);
 const scannerOperatorRoles = ['PLATOON_SENIOR', 'SENIOR'] as const;
 
 router.use(authenticateToken);
@@ -80,6 +84,20 @@ router.post(
   denyUnclearedBiometricProvider,
   biometricFrames,
   scanVolunteerFaceAttendance,
+);
+router.post(
+  '/sessions/:sessionId/verify-1-to-1',
+  requireRole([...scannerOperatorRoles]),
+  denyUnclearedBiometricProvider,
+  oneToOneBiometricFrames,
+  verifyOneToOneAttendance,
+);
+router.post(
+  '/sessions/:sessionId/identify-and-mark',
+  requireRole([...scannerOperatorRoles]),
+  denyUnclearedBiometricProvider,
+  rosterBiometricFrames,
+  identifyAndMarkAttendance,
 );
 router.post(
   '/biometrics/volunteer/enroll',

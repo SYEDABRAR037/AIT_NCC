@@ -4,18 +4,25 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
 import cv2
 import numpy as np
 import onnxruntime as ort
+from .model_identity import PINNED_ARTIFACTS
 
 
 class FacePipelineError(ValueError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+def _zero_array(value: Any) -> None:
+    if isinstance(value, np.ndarray) and value.flags.writeable:
+        value.fill(0)
 
 
 def quality_metrics(frame: np.ndarray, face: np.ndarray) -> dict[str, float]:
@@ -78,15 +85,40 @@ class FacePipeline:
         self._detector: Any = None
         self._recognizer: Any = None
         self._pad_models: list[tuple[str, ort.InferenceSession, float]] = []
+        self._pad_loaded = False
         self._loaded = False
+        self._inference_lock = threading.RLock()
 
     def _verify_file(self, name: str) -> Path:
         path = self.model_dir / name
         if not path.is_file() or path.stat().st_size < 1024:
             raise FacePipelineError("MODEL_UNAVAILABLE", f"Required local model is missing: {name}")
+        pinned = PINNED_ARTIFACTS.get(name)
+        if pinned is None or hashlib.sha256(path.read_bytes()).hexdigest() != pinned["sha256"]:
+            raise FacePipelineError("MODEL_CHECKSUM_INVALID", f"Local model does not match the pinned artifact: {name}")
         return path
 
+    def _verify_manifest_entry(self, name: str) -> None:
+        pinned = PINNED_ARTIFACTS.get(name)
+        manifest_path = self.model_dir / "download-manifest.json"
+        if not pinned or not manifest_path.is_file():
+            raise FacePipelineError("MODEL_CHECKSUM_INVALID", "Pinned model manifest is unavailable.")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            item = manifest.get(name)
+        except (OSError, json.JSONDecodeError, AttributeError):
+            item = None
+        if not item or item.get("sha256") != pinned["sha256"]:
+            raise FacePipelineError("MODEL_CHECKSUM_INVALID", f"Local model manifest does not match the pinned artifact: {name}")
+        for field in ("revision", "source_checkpoint", "source_checkpoint_sha256", "source_code_revision"):
+            if field in pinned and item.get(field) != pinned[field]:
+                raise FacePipelineError("MODEL_CHECKSUM_INVALID", f"Local model provenance does not match the pinned artifact: {name}")
+
     def load(self) -> None:
+        with self._inference_lock:
+            self._load_locked()
+
+    def _load_locked(self) -> None:
         if self._loaded:
             return
         yunet = self._verify_file("face_detection_yunet_2023mar.onnx")
@@ -94,14 +126,30 @@ class FacePipeline:
         pad_v2 = self._verify_file("MiniFASNetV2.onnx")
         pad_v1se = self._verify_file("MiniFASNetV1SE.onnx")
         try:
-            manifest_path = self.model_dir / "download-manifest.json"
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             for path in (yunet, sface, pad_v2, pad_v1se):
-                item = manifest.get(path.name)
-                if not item or hashlib.sha256(path.read_bytes()).hexdigest() != item.get("sha256"):
-                    raise FacePipelineError("MODEL_CHECKSUM_INVALID", f"Local model checksum is not in the verified manifest: {path.name}")
+                self._verify_manifest_entry(path.name)
             self._detector = cv2.FaceDetectorYN_create(str(yunet), "", (320, 320), 0.80, 0.30, 5000)
             self._recognizer = cv2.FaceRecognizerSF_create(str(sface), "")
+            self.load_pad_models()
+            self._loaded = True
+        except FacePipelineError:
+            raise
+        except Exception as error:
+            raise FacePipelineError("MODEL_LOAD_FAILED", "Local face model initialization failed.") from error
+
+    def load_pad_models(self) -> None:
+        """Load only MiniFASNet PAD artifacts after the separate PAD release gate."""
+        with self._inference_lock:
+            self._load_pad_models_locked()
+
+    def _load_pad_models_locked(self) -> None:
+        if self._pad_loaded:
+            return
+        pad_v2 = self._verify_file("MiniFASNetV2.onnx")
+        pad_v1se = self._verify_file("MiniFASNetV1SE.onnx")
+        try:
+            for model_path in (pad_v2, pad_v1se):
+                self._verify_manifest_entry(model_path.name)
             options = ort.SessionOptions()
             options.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
             options.inter_op_num_threads = 1
@@ -110,11 +158,11 @@ class FacePipeline:
                 ("MiniFASNetV2", ort.InferenceSession(str(pad_v2), sess_options=options, providers=["CPUExecutionProvider"]), 2.7),
                 ("MiniFASNetV1SE", ort.InferenceSession(str(pad_v1se), sess_options=options, providers=["CPUExecutionProvider"]), 4.0),
             ]
-            self._loaded = True
+            self._pad_loaded = True
         except FacePipelineError:
             raise
         except Exception as error:
-            raise FacePipelineError("MODEL_LOAD_FAILED", "Local face model initialization failed.") from error
+            raise FacePipelineError("MODEL_LOAD_FAILED", "Local PAD model initialization failed.") from error
 
     @property
     def ready(self) -> bool:
@@ -125,50 +173,102 @@ class FacePipeline:
             return False
 
     def process(self, jpeg: bytes) -> dict[str, Any]:
+        # OpenCV's detector has mutable input size and the shared ONNX sessions
+        # are process-wide. Serialize each inference operation while request
+        # galleries remain independent and local to their callers.
+        with self._inference_lock:
+            return self._process_locked(jpeg)
+
+    def _process_locked(self, jpeg: bytes) -> dict[str, Any]:
         self.load()
+        encoded = np.frombuffer(jpeg, dtype=np.uint8)
+        frame = faces = face = aligned = vector = None
+        try:
+            frame = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+            if frame is None or frame.size == 0:
+                raise FacePipelineError("IMAGE_DECODE_FAILED", "Image is not a valid JPEG frame.")
+            if min(frame.shape[:2]) < 160 or max(frame.shape[:2]) > 4096:
+                raise FacePipelineError("FRAME_DIMENSIONS_INVALID", "Frame dimensions are outside supported bounds.")
+
+            height, width = frame.shape[:2]
+            self._detector.setInputSize((width, height))
+            _, faces = self._detector.detect(frame)
+            if faces is None or len(faces) == 0:
+                raise FacePipelineError("NO_FACE", "No face was detected.")
+            if len(faces) != 1:
+                raise FacePipelineError("MULTIPLE_FACES", "Exactly one face must be visible.")
+            face = faces[0]
+            quality = quality_metrics(frame, face)
+            aligned = self._recognizer.alignCrop(frame, face)
+            vector = np.asarray(self._recognizer.feature(aligned), dtype=np.float32).reshape(-1)
+            if vector.size != 128 or not np.isfinite(vector).all():
+                raise FacePipelineError("EMBEDDING_INVALID", "SFace returned an invalid feature vector.")
+            norm = float(np.linalg.norm(vector))
+            if norm < 1e-8:
+                raise FacePipelineError("EMBEDDING_INVALID", "SFace returned a zero feature vector.")
+            vector = vector / norm
+
+            pad = self._predict_pad(frame, face)
+            # Enrollment still needs a result value, so return an independent
+            # Python list and wipe all NumPy working buffers below.
+            return {
+                "embedding": vector.tolist(),
+                "quality": quality,
+                "pad": pad,
+                "face": {"width": int(face[2]), "height": int(face[3]), "detectorScore": float(face[14])},
+            }
+        finally:
+            _zero_array(vector)
+            _zero_array(aligned)
+            _zero_array(face)
+            _zero_array(faces)
+            _zero_array(frame)
+            _zero_array(encoded)
+
+    def process_pad(self, jpeg: bytes, face_box: tuple[float, float, float, float]) -> dict[str, Any]:
+        """Run PAD only on the FaceAPI-detected face in this same server-held frame."""
+        with self._inference_lock:
+            return self._process_pad_locked(jpeg, face_box)
+
+    def _process_pad_locked(self, jpeg: bytes, face_box: tuple[float, float, float, float]) -> dict[str, Any]:
+        self.load_pad_models()
         encoded = np.frombuffer(jpeg, dtype=np.uint8)
         frame = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
         if frame is None or frame.size == 0:
             raise FacePipelineError("IMAGE_DECODE_FAILED", "Image is not a valid JPEG frame.")
         if min(frame.shape[:2]) < 160 or max(frame.shape[:2]) > 4096:
             raise FacePipelineError("FRAME_DIMENSIONS_INVALID", "Frame dimensions are outside supported bounds.")
-
-        height, width = frame.shape[:2]
-        self._detector.setInputSize((width, height))
-        _, faces = self._detector.detect(frame)
-        if faces is None or len(faces) == 0:
-            raise FacePipelineError("NO_FACE", "No face was detected.")
-        if len(faces) != 1:
-            raise FacePipelineError("MULTIPLE_FACES", "Exactly one face must be visible.")
-        face = faces[0]
+        if len(face_box) != 4 or not np.isfinite(np.asarray(face_box, dtype=np.float64)).all():
+            raise FacePipelineError("FACE_BOX_INVALID", "Face box is invalid.")
+        x, y, width, height = face_box
+        if width < 80 or height < 80 or x < 0 or y < 0 or x + width > frame.shape[1] + 1 or y + height > frame.shape[0] + 1:
+            raise FacePipelineError("FACE_BOX_INVALID", "Face box is outside the image bounds.")
+        face = np.asarray([x, y, width, height, 1.0], dtype=np.float32)
         quality = quality_metrics(frame, face)
-        aligned = self._recognizer.alignCrop(frame, face)
-        vector = np.asarray(self._recognizer.feature(aligned), dtype=np.float32).reshape(-1)
-        if vector.size != 128 or not np.isfinite(vector).all():
-            raise FacePipelineError("EMBEDDING_INVALID", "SFace returned an invalid feature vector.")
-        norm = float(np.linalg.norm(vector))
-        if norm < 1e-8:
-            raise FacePipelineError("EMBEDDING_INVALID", "SFace returned a zero feature vector.")
-        vector = vector / norm
+        return {"quality": quality, "pad": self._predict_pad(frame, face)}
 
+    def _predict_pad(self, frame: np.ndarray, face: np.ndarray) -> dict[str, Any]:
+        if not self._pad_loaded or len(self._pad_models) != 2:
+            raise FacePipelineError("PAD_MODEL_UNAVAILABLE", "Both local PAD models are required.")
         class_probabilities = []
         class_indices = []
         for _, session, scale in self._pad_models:
             patch = expand_face_patch(frame, face, scale)
             tensor = np.transpose(patch.astype(np.float32), (2, 0, 1))[None, ...]
-            input_name = session.get_inputs()[0].name
-            logits = session.run(None, {input_name: tensor})[0]
-            class_index, live_score = anti_spoof_class_index(logits)
-            class_indices.append(class_index)
-            class_probabilities.append(live_score)
+            logits = None
+            try:
+                input_name = session.get_inputs()[0].name
+                logits = session.run(None, {input_name: tensor})[0]
+                class_index, live_score = anti_spoof_class_index(logits)
+                class_indices.append(class_index)
+                class_probabilities.append(live_score)
+            finally:
+                _zero_array(logits)
+                _zero_array(tensor)
+                _zero_array(patch)
         live_score = float(sum(class_probabilities) / len(class_probabilities))
         live = all(index == 1 for index in class_indices) and live_score >= float(os.getenv("PAD_LIVE_MIN", "0.70"))
-        return {
-            "embedding": vector.tolist(),
-            "quality": quality,
-            "pad": {"live": live, "score": live_score, "modelVotes": class_indices},
-            "face": {"width": int(face[2]), "height": int(face[3]), "detectorScore": float(face[14])},
-        }
+        return {"live": live, "score": live_score, "modelVotes": class_indices}
 
 
 pipeline = FacePipeline()

@@ -43,6 +43,7 @@ const attendanceDate = new Date();
 const sessions = [
   { id: 'synthetic-session-alpha', title: 'Synthetic Alpha Session', targetPlatoon: 'Alpha', conductedBy: 'another-officer', date: attendanceDate, status: 'ACTIVE', expectedCount: 1, presentCount: 1, attendanceCadetIds: ['synthetic-cadet-alpha'] },
   { id: 'synthetic-session-bravo', title: 'Synthetic Bravo Session', targetPlatoon: 'Bravo', conductedBy: 'another-officer', date: attendanceDate, status: 'ACTIVE', expectedCount: 1, presentCount: 1, attendanceCadetIds: ['synthetic-cadet-bravo'] },
+  { id: 'synthetic-session-all-cadets', title: 'Synthetic All Cadets Session', targetPlatoon: 'All Cadets', conductedBy: 'another-officer', date: attendanceDate, status: 'ACTIVE', expectedCount: 1, presentCount: 0, attendanceCadetIds: [] },
   { id: 'synthetic-session-owned-by-staff', title: 'Synthetic Owned Session', targetPlatoon: 'Bravo', conductedBy: staffId, date: attendanceDate, status: 'CLOSED', expectedCount: 1, presentCount: 0, attendanceCadetIds: ['synthetic-cadet-bravo'] },
 ];
 const notificationFixture = [
@@ -162,6 +163,16 @@ async function run() {
   const rosterRequest = (sessionId: string, role = staffRole) => fetch(`${base}/sessions/${sessionId}/eligible-cadets`, {
     headers: { authorization: `Bearer ${tokenForRole(role)}` },
   });
+  const eligibilityPreviewRequest = (role: string, body: Record<string, unknown>) => fetch(`${base}/sessions/eligibility-preview`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${tokenForRole(role)}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const sessionCreationRequest = (role: string, body: Record<string, unknown>) => fetch(`${base}/sessions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${tokenForRole(role)}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
   const sessionDetailRequest = (sessionId: string, role = staffRole) => fetch(`${base}/sessions/${sessionId}`, {
     headers: { authorization: `Bearer ${tokenForRole(role)}` },
   });
@@ -219,6 +230,15 @@ async function run() {
     assert.equal(unrelatedSeniorSession.status, 404, 'unrelated Senior session IDs are concealed');
     seniorAssignedCadetIds = ['synthetic-cadet-alpha'];
 
+    // "All Cadets" means all cadets within the authenticated operator's scope.
+    // It must not turn a session target into a browser-controlled scope bypass.
+    const seniorAllCadetsRoster = await rosterRequest('synthetic-session-all-cadets', 'SENIOR');
+    assert.equal(seniorAllCadetsRoster.status, 200);
+    assert.deepEqual((await seniorAllCadetsRoster.json() as any).cadets.map((cadet: any) => cadet.id), ['synthetic-cadet-alpha']);
+    const platoonSeniorAllCadetsRoster = await rosterRequest('synthetic-session-all-cadets', 'PLATOON_SENIOR');
+    assert.equal(platoonSeniorAllCadetsRoster.status, 200);
+    assert.deepEqual((await platoonSeniorAllCadetsRoster.json() as any).cadets.map((cadet: any) => cadet.id), ['synthetic-cadet-alpha']);
+
     assignedPlatoons = ['Bravo'];
     const unrelatedDrillSession = await rosterRequest('synthetic-session-alpha', 'DRILL_INSTRUCTOR');
     assert.equal(unrelatedDrillSession.status, 404, 'unauthorized Drill Instructor session IDs are concealed');
@@ -226,6 +246,57 @@ async function run() {
 
     const adminSession = await rosterRequest('synthetic-session-bravo', 'ADMIN_ANO');
     assert.equal(adminSession.status, 200, 'administrator visibility remains unrestricted as in the session list');
+
+    // Eligibility preview/create count contract: active and approved synthetic
+    // cadets are included, individual platoon targets narrow the same scope,
+    // and Platoon Senior options come only from server-derived assignments.
+    seniorAssignedCadetIds = ['synthetic-cadet-alpha', 'synthetic-cadet-bravo'];
+    const seniorAllPreview = await eligibilityPreviewRequest('SENIOR', {
+      activity: 'Synthetic All Cadets Muster', date: '2026-11-29', targetPlatoon: 'All Cadets',
+    });
+    const seniorAllPreviewBody = await seniorAllPreview.json() as any;
+    assert.equal(seniorAllPreview.status, 200);
+    assert.equal(seniorAllPreviewBody.expectedCount, 2, 'All Cadets includes authorized ACTIVE and APPROVED synthetic cadets');
+    const seniorPlatoonPreview = await eligibilityPreviewRequest('SENIOR', {
+      activity: 'Synthetic Alpha Muster', date: '2026-11-29', targetPlatoon: 'Alpha',
+    });
+    assert.equal((await seniorPlatoonPreview.json() as any).expectedCount, 1, 'an individual platoon target narrows the roster');
+    const seniorCreatedSession = await sessionCreationRequest('SENIOR', {
+      activity: 'Synthetic Senior Muster', date: '2026-11-29', targetPlatoon: 'All Cadets',
+    });
+    const seniorCreatedSessionBody = await seniorCreatedSession.json() as any;
+    assert.equal(seniorCreatedSession.status, 201);
+    assert.equal(seniorCreatedSessionBody.expectedCount, 2);
+    assert.equal(seniorCreatedSessionBody.session.status, 'ACTIVE');
+
+    const platoonPreview = await eligibilityPreviewRequest('PLATOON_SENIOR', {
+      activity: 'Synthetic Assigned Platoon Muster', date: '2026-11-29',
+    });
+    const platoonPreviewBody = await platoonPreview.json() as any;
+    assert.equal(platoonPreview.status, 200);
+    assert.equal(platoonPreviewBody.targetPlatoon, 'Alpha');
+    assert.deepEqual(platoonPreviewBody.authorizedTargetPlatoons, ['Alpha']);
+    assert.equal(platoonPreviewBody.expectedCount, 1);
+    const platoonCreatedSession = await sessionCreationRequest('PLATOON_SENIOR', {
+      activity: 'Synthetic Platoon Muster', date: '2026-11-29', targetPlatoon: 'Alpha',
+    });
+    const platoonCreatedSessionBody = await platoonCreatedSession.json() as any;
+    assert.equal(platoonCreatedSession.status, 201);
+    assert.equal(platoonCreatedSessionBody.expectedCount, 1);
+    assert.equal(platoonCreatedSessionBody.session.targetPlatoon, 'Alpha');
+    const unauthorizedPlatoonPreview = await eligibilityPreviewRequest('PLATOON_SENIOR', {
+      activity: 'Synthetic Out-of-Scope Muster', date: '2026-11-29', targetPlatoon: 'All Cadets',
+    });
+    assert.equal(unauthorizedPlatoonPreview.status, 403, 'the server continues to reject a target outside the assigned platoon scope');
+
+    seniorAssignedCadetIds = [];
+    const emptyScopedPreview = await eligibilityPreviewRequest('SENIOR', {
+      activity: 'Synthetic Empty Scope Muster', date: '2026-11-29', targetPlatoon: 'All Cadets',
+    });
+    const emptyScopedPreviewBody = await emptyScopedPreview.json() as any;
+    assert.equal(emptyScopedPreview.status, 200);
+    assert.equal(emptyScopedPreviewBody.expectedCount, 0, 'an empty Senior assignment scope remains empty instead of widening to all cadets');
+    seniorAssignedCadetIds = ['synthetic-cadet-alpha'];
 
     sessionStatusOverride = 'CLOSED';
     const closedSession = await rosterRequest('synthetic-session-alpha', 'ADMIN_ANO');

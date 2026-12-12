@@ -708,6 +708,7 @@ async function runTestSuite() {
     let revokedConsentCadetId = '';
     let revokedEnrollmentCadetId = '';
     (prisma.$transaction as any) = async (cb: any) => cb({
+      $queryRaw: async (query: any) => query.sql.includes('public."User"') ? [{ id: 'cadet-self' }] : [],
       biometricConsent: { updateMany: async ({ where }: any) => { revokedConsentCadetId = where.subjectCadetId; return { count: 1 }; } },
       biometricEnrollment: { updateMany: async ({ where, data }: any) => { revokedEnrollmentCadetId = where.cadetId; assert.strictEqual(data.status, 'REVOKED'); assert.strictEqual(data.encryptedTemplate, null); return { count: 1 }; } },
       biometricTemplate: { deleteMany: async ({ where }: any) => { deletedCadetId = where.cadetId; return { count: 1 }; } },

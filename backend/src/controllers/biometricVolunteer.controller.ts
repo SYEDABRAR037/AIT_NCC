@@ -3,157 +3,164 @@ import { Response } from 'express';
 import { prisma } from '../db';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { attendanceCadetInScope } from '../services/attendanceScope';
-import { buildBiometricPayload, decryptBiometricPayload, encryptBiometricPayload, loadBiometricRuntimeConfig, SFACE_DESCRIPTOR_FORMAT } from '../services/biometricCrypto.service';
-import { postFrame, replaceLocalGallery } from '../services/localFaceService.client';
-import { confirmTwoOfThree } from '../services/biometricConsensus.service';
-import { getAuthorizedCadetIds, getEligibleCadetsForMuster, recordVerifiedBiometricAttendance } from './attendance.controller';
-import { getAttendanceSessionAccessScope } from './attendance.controller';
+import { SFACE_DESCRIPTOR_FORMAT, buildBiometricPayload, encryptBiometricPayload, loadBiometricKeyring } from '../services/biometricCrypto.service';
+import { analyzeSFaceEnrollmentFrame, isBiometricInferenceRuntimeEnabled, isLocalSFaceServiceReady } from '../services/localFaceService.client';
+import { cosineSimilarity, SFACE_ENROLLMENT_SAMPLE_MIN, SFACE_MODEL_NAME, SFACE_MODEL_VERSION } from '../services/sfaceRecognition.service';
+import { persistSFaceEnrollmentInTransaction } from '../services/biometricEnrollmentPersistence.service';
+import {
+  BIOMETRIC_1_TO_N_POLICY_HASH,
+  BIOMETRIC_1_TO_N_POLICY_PUBLISHED,
+  BIOMETRIC_1_TO_N_POLICY_VERSION,
+} from '../services/biometricConsentPolicy.service';
+import { validateFiveJpegEnrollmentFrames } from '../services/biometricEnrollmentValidation.service';
+import { getAttendanceSessionAccessScope, getAuthorizedCadetIds } from './attendance.controller';
 
 type UploadedFrame = { buffer: Buffer; mimetype: string; size: number };
 const framesFrom = (req: AuthRequest): UploadedFrame[] => Array.isArray(req.files) ? req.files as UploadedFrame[] : [];
 const isEnrollmentOperator = (role: string) => ['ADMIN_ANO', 'PLATOON_SENIOR', 'SENIOR'].includes(role);
-const isScannerOperator = (role: string) => ['PLATOON_SENIOR', 'SENIOR'].includes(role);
-const cosine = (left: number[], right: number[]) => {
-  let dot = 0; let a = 0; let b = 0;
-  for (let i = 0; i < 128; i++) { dot += left[i] * right[i]; a += left[i] ** 2; b += right[i] ** 2; }
-  return a > 1e-10 && b > 1e-10 ? dot / Math.sqrt(a * b) : -1;
-};
+type EnrollmentMode = 'staff-assisted' | 'subject-self-service';
 
-/** Staff-mediated capture; consent is an existing cadet-authored grant. */
-export const enrollVolunteerFace = async (req: AuthRequest, res: Response): Promise<void> => {
+/** Shared server-side YuNet/SFace/MiniFASNet enrollment pipeline. Subject IDs never come from self-service request data. */
+const enrollFace = async (req: AuthRequest, res: Response, mode: EnrollmentMode): Promise<void> => {
+  const temporaryDescriptors: number[][] = [];
+  let enrollmentDescriptor: number[] | null = null;
+  const frames = framesFrom(req);
   try {
     if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!isEnrollmentOperator(req.user.role)) { res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return; }
-    const cadetId = String(req.body?.cadetId || '').trim();
-    const frames = framesFrom(req);
-    if (!cadetId || frames.length !== 5 || frames.some((frame) => frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024)) {
-      res.status(400).json({ success: false, code: 'FIVE_JPEG_SAMPLES_REQUIRED', message: 'Capture five valid JPEG samples for the selected cadet.' }); return;
+    const selfEnrollment = mode === 'subject-self-service';
+    if (selfEnrollment ? req.user.role !== 'CADET' : !isEnrollmentOperator(req.user.role)) {
+      res.status(403).json({ success: false, code: 'ENROLLMENT_FORBIDDEN' }); return;
     }
-    const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
-    if (!attendanceCadetInScope(authorizedIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
+    const bodyFields = Object.keys(req.body || {});
+    if (selfEnrollment && bodyFields.length > 0) {
+      res.status(400).json({ success: false, code: 'SUBJECT_ID_NOT_ACCEPTED', message: 'Self-enrollment derives the cadet identity from the authenticated account.' }); return;
+    }
+    if (!selfEnrollment && bodyFields.some((field) => !['cadetId'].includes(field))) {
+      res.status(400).json({ success: false, code: 'UNEXPECTED_ENROLLMENT_FIELDS' }); return;
+    }
+    if (!isBiometricInferenceRuntimeEnabled() || !BIOMETRIC_1_TO_N_POLICY_PUBLISHED || !(await isLocalSFaceServiceReady())) {
+      res.status(503).json({ success: false, code: 'BIOMETRIC_PROVIDER_NOT_CLEARED', message: 'YuNet/SFace recognition and MiniFASNet PAD are unavailable or uncleared. Manual attendance remains available.' }); return;
+    }
+    const cadetId = selfEnrollment ? req.user.id : String(req.body?.cadetId || '').trim();
+    const frameValidation = validateFiveJpegEnrollmentFrames(frames);
+    if (!cadetId || !frameValidation.valid) {
+      const code = frameValidation.valid ? 'FIVE_JPEG_SAMPLES_REQUIRED' : frameValidation.code;
+      const status = frameValidation.valid ? 400 : frameValidation.status;
+      res.status(status).json({ success: false, code, message: 'Capture five distinct valid JPEG samples within the upload limits.' }); return;
+    }
+    if (!selfEnrollment) {
+      const authorizedIds = await getAuthorizedCadetIds(req.user.role, req.user.id);
+      if (!attendanceCadetInScope(authorizedIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
+    }
     const cadet = await prisma.user.findFirst({ where: { id: cadetId, role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } }, select: { id: true, fullName: true } });
     if (!cadet) { res.status(404).json({ success: false, code: 'ACTIVE_CADET_REQUIRED' }); return; }
-    const consent = await prisma.biometricConsent.findFirst({ where: { subjectCadetId: cadetId, purpose: 'ATTENDANCE_1_TO_1', providerType: 'SUBJECT', revokedAt: null }, orderBy: { consentedAt: 'desc' } });
-    if (!consent || consent.providerType !== 'SUBJECT') { res.status(409).json({ success: false, code: 'ACTIVE_SUBJECT_CONSENT_REQUIRED' }); return; }
+    const consent = await prisma.biometricConsent.findFirst({ where: {
+      subjectCadetId: cadetId, purpose: 'ATTENDANCE_1_TO_N', providerType: 'SUBJECT', revokedAt: null,
+      policyVersion: BIOMETRIC_1_TO_N_POLICY_VERSION, policyTextHash: BIOMETRIC_1_TO_N_POLICY_HASH,
+    }, orderBy: { consentedAt: 'desc' } });
+    if (!consent) { res.status(409).json({ success: false, code: 'ACTIVE_SUBJECT_CONSENT_REQUIRED' }); return; }
+    const existingEnrollment = await prisma.biometricEnrollment.findUnique({
+      where: { cadetId },
+      select: { id: true, status: true, revokedAt: true },
+    });
+    if (existingEnrollment?.status === 'ENROLLED' && !existingEnrollment.revokedAt) {
+      res.status(409).json({
+        success: false,
+        code: 'ACTIVE_ENROLLMENT_ALREADY_EXISTS',
+        message: 'An active enrollment already exists. Withdraw consent and complete the approved re-enrollment process before capturing again.',
+      });
+      return;
+    }
 
-    const analyzed = [];
+    const analyzed: Array<{ descriptor: number[]; qualityScore: number }> = [];
     for (const frame of frames) {
-      const result = await postFrame('/enroll/analyze', frame.buffer);
-      if (result.verdict !== 'MATCH' || !Array.isArray(result.embedding) || result.embedding.length !== 128 || !Number.isFinite(result.quality_score)) {
-        res.status(422).json({ success: false, code: result.verdict || 'ENROLLMENT_ANALYSIS_FAILED', message: 'A sample failed face quality or liveness checks.' }); return;
-      }
-      analyzed.push(result);
+      const result = await analyzeSFaceEnrollmentFrame(frame.buffer);
+      temporaryDescriptors.push(result.descriptor);
+      analyzed.push({ descriptor: result.descriptor, qualityScore: result.qualityScore });
     }
     const mean = new Array<number>(128).fill(0);
-    for (const result of analyzed) for (let i = 0; i < 128; i++) mean[i] += Number(result.embedding[i]) / analyzed.length;
-    const norm = Math.sqrt(mean.reduce((sum, value) => sum + value * value, 0));
-    const descriptor = mean.map((value) => value / norm);
-    const minimumSampleSimilarity = Number(process.env.ENROLL_SAMPLE_MIN ?? '0.60');
-    if (analyzed.some((result) => cosine(descriptor, result.embedding) < minimumSampleSimilarity)) {
+    for (const result of analyzed) for (let i = 0; i < 128; i++) mean[i] += result.descriptor[i] / analyzed.length;
+    const norm = Math.hypot(...mean);
+    if (!Number.isFinite(norm) || norm <= 1e-8) {
+      res.status(422).json({ success: false, code: 'SFACE_DESCRIPTOR_INVALID', message: 'The captured samples did not produce a valid SFace template. Retake the samples.' }); return;
+    }
+    enrollmentDescriptor = mean.map((value) => value / norm);
+    const inconsistent = analyzed.some((result) => cosineSimilarity(result.descriptor, enrollmentDescriptor!) < SFACE_ENROLLMENT_SAMPLE_MIN);
+    if (inconsistent) {
       res.status(422).json({ success: false, code: 'ENROLLMENT_SAMPLES_INCONSISTENT', message: 'The five samples do not consistently match one face. Retake the samples.' }); return;
     }
 
-    const keyring = loadBiometricRuntimeConfig().keyring;
-    const config = loadBiometricRuntimeConfig();
-    const payload = buildBiometricPayload(descriptor, cadetId, { id: req.user.id, role: req.user.role }, config, SFACE_DESCRIPTOR_FORMAT);
+    const keyring = loadBiometricKeyring();
+    const config = { modelName: SFACE_MODEL_NAME, modelVersion: SFACE_MODEL_VERSION, consentPolicyVersion: consent.policyVersion };
+    const payload = buildBiometricPayload(enrollmentDescriptor, cadetId, { id: req.user.id, role: req.user.role }, config, SFACE_DESCRIPTOR_FORMAT, 'ATTENDANCE_1_TO_N');
     payload.captureStatus = 'SERVER_VERIFIED';
     payload.consent = { purpose: consent.purpose, policyVersion: consent.policyVersion, consentedAt: consent.consentedAt.toISOString(), subjectId: cadetId, recordedById: req.user.id, recordedByRole: req.user.role };
     const encrypted = encryptBiometricPayload(payload, cadetId, keyring);
-    const qualityScore = analyzed.reduce((sum, result) => sum + Number(result.quality_score), 0) / analyzed.length;
+    const qualityScore = analyzed.reduce((sum, result) => sum + result.qualityScore, 0) / analyzed.length;
     const enrolledAt = new Date();
     await prisma.$transaction(async (tx) => {
       // Recheck current authorization and the cadet-authored consent at the
       // final write boundary. Revocation during camera capture must win.
-      const currentScope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
-      if (!attendanceCadetInScope(currentScope.authorizedCadetIds, cadetId)) {
-        throw Object.assign(new Error('CADET_OUT_OF_SCOPE'), { code: 'CADET_OUT_OF_SCOPE' });
-      }
-      const currentCadet = await tx.user.findFirst({ where: { id: cadetId, role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } }, select: { id: true } });
-      if (!currentCadet) throw Object.assign(new Error('ACTIVE_CADET_REQUIRED'), { code: 'ACTIVE_CADET_REQUIRED' });
-      const currentConsent = await tx.biometricConsent.findFirst({
-        where: { id: consent.id, subjectCadetId: cadetId, purpose: 'ATTENDANCE_1_TO_1', providerType: 'SUBJECT', revokedAt: null },
-        select: { id: true },
-      });
-      if (!currentConsent) throw Object.assign(new Error('ACTIVE_SUBJECT_CONSENT_REQUIRED'), { code: 'ACTIVE_SUBJECT_CONSENT_REQUIRED' });
-
-      // Keep the duplicate scan in the serializable transaction so concurrent
-      // enrollments cannot both pass a stale preflight read.
-      const otherTemplates = await tx.biometricTemplate.findMany({ where: { cadetId: { not: cadetId } }, select: { cadetId: true, descriptor: true } });
-      for (const row of otherTemplates) {
-        let existing: number[];
-        try { existing = decryptBiometricPayload(row.descriptor, row.cadetId, keyring).descriptor; }
-        catch { throw Object.assign(new Error('EXISTING_TEMPLATE_UNREADABLE'), { code: 'EXISTING_TEMPLATE_UNREADABLE' }); }
-        if (cosine(descriptor, existing) >= Number(process.env.ENROLL_DUPLICATE_MIN ?? '0.68')) {
-          throw Object.assign(new Error('POSSIBLE_DUPLICATE_FACE'), { code: 'POSSIBLE_DUPLICATE_FACE' });
+      if (!selfEnrollment) {
+        const currentScope = await getAttendanceSessionAccessScope(req.user!.role, req.user!.id, tx);
+        if (!attendanceCadetInScope(currentScope.authorizedCadetIds, cadetId)) {
+          throw Object.assign(new Error('CADET_OUT_OF_SCOPE'), { code: 'CADET_OUT_OF_SCOPE' });
         }
+      } else {
+        const currentActor = await tx.user.findFirst({ where: { id: req.user!.id, role: 'CADET', status: { in: ['APPROVED', 'ACTIVE'] } }, select: { id: true } });
+        if (!currentActor || currentActor.id !== cadetId) throw Object.assign(new Error('ACTIVE_CADET_REQUIRED'), { code: 'ACTIVE_CADET_REQUIRED' });
       }
-      await tx.biometricTemplate.upsert({
-        where: { cadetId },
-        create: { cadetId, descriptor: encrypted, photoSnapshot: null, qualityScore, registeredBy: `SERVER_ENROLLED:${req.user!.role}`, registeredAt: enrolledAt },
-        update: { descriptor: encrypted, photoSnapshot: null, qualityScore, registeredBy: `SERVER_ENROLLED:${req.user!.role}`, registeredAt: enrolledAt },
+      // Do not compare a newly consenting subject against unrelated cadets at
+      // enrollment time. That would perform an undisclosed cross-subject
+      // identification outside an authorized attendance session. Sample
+      // consistency above remains limited to the five captures for this subject.
+      await persistSFaceEnrollmentInTransaction(tx, {
+        cadetId,
+        consentGrantId: consent.id,
+        actor: { id: req.user!.id, role: req.user!.role, fullName: req.user!.fullName },
+        encryptedTemplate: encrypted,
+        qualityScore,
+        enrolledAt,
+        auditAction: selfEnrollment ? 'BIOMETRIC_FACE_ENROLLED_BY_SUBJECT' : 'BIOMETRIC_FACE_ENROLLED_LOCAL_VOLUNTEER',
       });
-      await tx.biometricEnrollment.upsert({
-        where: { cadetId },
-        create: { cadetId, consentGrantId: consent.id, status: 'ENROLLED', encryptedTemplate: encrypted, providerId: 'local-yunet-sface-minifasnet', qualityScore, enrolledByUserId: req.user!.id, enrolledAt },
-        update: { consentGrantId: consent.id, status: 'ENROLLED', encryptedTemplate: encrypted, providerId: 'local-yunet-sface-minifasnet', qualityScore, enrolledByUserId: req.user!.id, enrolledAt, revokedAt: null, failureReason: null },
-      });
-      await tx.auditLog.create({ data: { actorId: req.user!.id, actorName: req.user!.fullName, action: 'BIOMETRIC_FACE_ENROLLED_LOCAL_VOLUNTEER', targetType: 'BiometricTemplate', targetId: cadetId, details: JSON.stringify({ consentId: consent.id, sampleCount: 5, providerId: 'local-yunet-sface-minifasnet', rawFramesPersisted: false }) } });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     res.status(201).json({ success: true, cadetId, enrollmentStatus: 'ENROLLED', enrolledAt, qualityScore, rawFramesPersisted: false, localVolunteerOnly: true });
   } catch (error: any) {
     if (error?.code === 'P2034' || error?.code === 'P2002') { res.status(409).json({ success: false, code: 'ENROLLMENT_CONCURRENT_UPDATE' }); return; }
-    if (error?.code === 'POSSIBLE_DUPLICATE_FACE' || error?.code === 'ACTIVE_SUBJECT_CONSENT_REQUIRED' || error?.code === 'CADET_OUT_OF_SCOPE' || error?.code === 'ACTIVE_CADET_REQUIRED') {
+    if (error?.code === 'ACTIVE_SUBJECT_CONSENT_REQUIRED' || error?.code === 'ACTIVE_ENROLLMENT_ALREADY_EXISTS' || error?.code === 'CADET_OUT_OF_SCOPE' || error?.code === 'ACTIVE_CADET_REQUIRED') {
       const status = error.code === 'ACTIVE_CADET_REQUIRED' ? 404 : 409;
-      res.status(status).json({ success: false, code: error.code, message: error.code === 'POSSIBLE_DUPLICATE_FACE' ? 'This face may already be enrolled to another account. Ask an administrator to review.' : 'Authorization, cadet status, or consent changed before enrollment could be saved.' }); return;
+      res.status(status).json({ success: false, code: error.code, message: 'Authorization, cadet status, or consent changed before enrollment could be saved.' }); return;
     }
-    if (error?.code === 'EXISTING_TEMPLATE_UNREADABLE') { res.status(503).json({ success: false, code: error.code, message: 'Existing protected templates could not be checked safely.' }); return; }
-    console.error('enrollVolunteerFace failed:', error?.message || 'unknown');
+    const safeFrameErrors = new Set(['NO_FACE', 'MULTIPLE_FACES', 'LOW_QUALITY', 'FACE_QUALITY_FAILED', 'FRAME_SIZE_INVALID', 'FRAME_DIMENSIONS_INVALID', 'JPEG_INVALID', 'DESCRIPTOR_INVALID', 'SFACE_DESCRIPTOR_INVALID', 'SFACE_ENROLLMENT_RESPONSE_INVALID', 'SPOOF_SUSPECTED']);
+    if (safeFrameErrors.has(error?.code)) {
+      res.status(422).json({ success: false, code: error.code, message: 'One or more enrollment samples failed server-side face or quality validation. Retake the five samples.' }); return;
+    }
+    console.error('biometric enrollment failed');
     res.status(503).json({ success: false, code: 'ENROLLMENT_UNAVAILABLE', message: 'Face enrollment is currently unavailable. Use manual attendance.' });
+  } finally {
+    frames.forEach((frame) => { if (Buffer.isBuffer(frame.buffer)) frame.buffer.fill(0); });
+    temporaryDescriptors.forEach((descriptor) => descriptor.fill(0));
+    enrollmentDescriptor?.fill(0);
   }
 };
 
-/** Three independent server PAD/match decisions; only a 2-of-3 identity vote writes attendance. */
+/** Staff-selected enrollment is kept on its original endpoint and authorization path. */
+export const enrollVolunteerFace = (req: AuthRequest, res: Response): Promise<void> => enrollFace(req, res, 'staff-assisted');
+
+/** Cadet self-enrollment: authenticated subject identity only, with no client subject ID field. */
+export const enrollCadetFaceSelf = (req: AuthRequest, res: Response): Promise<void> => enrollFace(req, res, 'subject-self-service');
+
+/**
+ * The legacy gallery scan used 1:1 consent records and permissive consensus.
+ * Keep its URL reserved for compatibility, but fail closed. The automatic
+ * station uses the dedicated 1:N controller and its purpose-specific gates.
+ */
 export const scanVolunteerFaceAttendance = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
-    if (!isScannerOperator(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
-    const frames = framesFrom(req);
-    if (frames.length !== 3 || frames.some((frame) => frame.mimetype !== 'image/jpeg' || frame.size > 2 * 1024 * 1024)) { res.status(400).json({ success: false, code: 'THREE_JPEG_FRAMES_REQUIRED' }); return; }
-    const sessionId = String(req.params.sessionId || '');
-    const leaseToken = typeof req.body?.leaseToken === 'string' ? req.body.leaseToken.trim() : '';
-    if (!leaseToken) { res.status(409).json({ success: false, code: 'STALE_OPERATOR_LEASE', message: 'Acquire scanner control before using face attendance.' }); return; }
-    const scope = await getAttendanceSessionAccessScope(req.user.role, req.user.id);
-    const session = await prisma.trainingSession.findFirst({ where: { id: sessionId, ...scope.where }, select: { id: true, status: true, date: true, targetPlatoon: true, activeOperatorId: true, operatorLeaseToken: true, operatorLockExpiresAt: true } });
-    if (!session) { res.status(404).json({ success: false, code: 'SESSION_NOT_FOUND' }); return; }
-    if (session.status !== 'ACTIVE') { res.status(409).json({ success: false, code: 'SESSION_NOT_ACTIVE' }); return; }
-    if (session.activeOperatorId !== req.user.id || session.operatorLeaseToken !== leaseToken || !session.operatorLockExpiresAt || session.operatorLockExpiresAt <= new Date()) {
-      res.status(409).json({ success: false, code: 'STALE_OPERATOR_LEASE', message: 'Scanner lease is expired or belongs to another operator. Re-acquire scanner control.' }); return;
-    }
-    const authorizedRoster = await getEligibleCadetsForMuster(req.user.role, req.user.id, session.targetPlatoon || 'Unit Contingent', session.date);
-    const rosterIds = authorizedRoster.map((cadet) => cadet.id);
-    const enrollments = rosterIds.length ? await prisma.biometricEnrollment.findMany({
-      where: { cadetId: { in: rosterIds }, status: 'ENROLLED', revokedAt: null, consent: { is: { revokedAt: null, purpose: 'ATTENDANCE_1_TO_1' } } },
-      select: { cadetId: true },
-    }) : [];
-    const enrolledIds = enrollments.map((row) => row.cadetId);
-    const templates = enrolledIds.length ? await prisma.biometricTemplate.findMany({ where: { cadetId: { in: enrolledIds } }, select: { cadetId: true, descriptor: true } }) : [];
-    await replaceLocalGallery(sessionId, templates);
-    const decisions = [];
-    for (const frame of frames) decisions.push(await postFrame(`/sessions/${encodeURIComponent(sessionId)}/verify`, frame.buffer));
-    const winner = confirmTwoOfThree(decisions);
-    if (!winner) {
-      const codes = decisions.map((decision) => decision.verdict);
-      const code = codes.includes('SPOOF_SUSPECTED') ? 'LIVENESS_FAILED' : codes.includes('LOW_QUALITY') ? 'LOW_QUALITY' : 'NO_2_OF_3_MATCH';
-      res.status(422).json({ success: false, code, message: code === 'LIVENESS_FAILED' ? 'Unable to verify live presence. Use manual attendance if needed.' : 'No unambiguous 2-of-3 identity match. Retry or use manual attendance.' }); return;
-    }
-    const cadetId = winner.subjectId;
-    if (!attendanceCadetInScope(scope.authorizedCadetIds, cadetId)) { res.status(403).json({ success: false, code: 'CADET_OUT_OF_SCOPE' }); return; }
-    const currentEnrollment = await prisma.biometricEnrollment.findFirst({ where: { cadetId, status: 'ENROLLED', revokedAt: null, consent: { is: { revokedAt: null, purpose: 'ATTENDANCE_1_TO_1' } } }, select: { cadetId: true } });
-    if (!currentEnrollment) { res.status(409).json({ success: false, code: 'CONSENT_OR_ENROLLMENT_REVOKED' }); return; }
-    const medianConfidence = decisions.filter((decision) => decision.matched_subject === cadetId).reduce((sum, decision) => sum + Number(decision.confidence || 0), 0) / winner.votes;
-    await recordVerifiedBiometricAttendance(req, res, { cadetId, confidenceScore: medianConfidence, providerId: 'local-yunet-sface-minifasnet', livenessOutcome: '2_OF_3_PAD_MATCH', leaseToken });
-  } catch (error: any) {
-    console.error('scanVolunteerFaceAttendance failed:', error?.message || 'unknown');
-    res.status(503).json({ success: false, code: 'FACE_SERVICE_UNAVAILABLE', message: 'Face service is unavailable. Manual attendance remains available.' });
-  }
+  if (!req.user) { res.status(401).json({ success: false, code: 'AUTHENTICATION_REQUIRED' }); return; }
+  if (!['PLATOON_SENIOR', 'SENIOR'].includes(req.user.role)) { res.status(403).json({ success: false, code: 'SCAN_FORBIDDEN' }); return; }
+  res.status(503).json({
+    success: false,
+    code: 'LEGACY_1_TO_N_SCAN_DISABLED',
+    message: 'Use the versioned automatic roster-identification route after 1:N consent, privacy, model, and PAD clearance. Manual attendance remains available.',
+  });
 };

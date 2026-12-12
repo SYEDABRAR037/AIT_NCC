@@ -7,7 +7,6 @@ import {
   getApprovedLeaveCadetIds,
   getAttendanceSessionAccessScope,
   getAuthorizedCadetIds,
-  getEligibleCadetsForMuster,
   getSessionReportingRoster,
   mayAccessAttendanceSession,
 } from './attendance.controller';
@@ -17,24 +16,8 @@ import {
   isPresentAttendanceStatus,
 } from '../services/attendanceSessionControl.service';
 import { nccCalendarDayBounds } from '../services/nccCalendarDate.service';
-import { clearLocalGallery, isLocalBiometricVolunteerEnabled, replaceLocalGallery } from '../services/localFaceService.client';
-
-async function refreshLocalBiometricGallery(sessionId: string, role: string, operatorId: string): Promise<number> {
-  if (!isLocalBiometricVolunteerEnabled()) return 0;
-  const scope = await getAttendanceSessionAccessScope(role, operatorId);
-  const session = await prisma.trainingSession.findFirst({ where: { id: sessionId, status: 'ACTIVE', ...scope.where }, select: { id: true, date: true, targetPlatoon: true } });
-  if (!session) throw new Error('SESSION_NOT_ACTIVE_OR_VISIBLE');
-  const roster = await getEligibleCadetsForMuster(role, operatorId, session.targetPlatoon || 'Unit Contingent', session.date);
-  const cadetIds = roster.map((cadet) => cadet.id);
-  const enrollments = cadetIds.length ? await prisma.biometricEnrollment.findMany({
-    where: { cadetId: { in: cadetIds }, status: 'ENROLLED', revokedAt: null, consent: { is: { revokedAt: null, purpose: 'ATTENDANCE_1_TO_1' } } },
-    select: { cadetId: true },
-  }) : [];
-  const enrolledIds = enrollments.map((row) => row.cadetId);
-  const templates = enrolledIds.length ? await prisma.biometricTemplate.findMany({ where: { cadetId: { in: enrolledIds } }, select: { cadetId: true, descriptor: true } }) : [];
-  await replaceLocalGallery(sessionId, templates);
-  return templates.length;
-}
+import { isBiometricInferenceRuntimeEnabled, isLocalSFaceServiceReady } from '../services/localFaceService.client';
+import { BIOMETRIC_1_TO_N_POLICY_PUBLISHED } from '../services/biometricConsentPolicy.service';
 
 const SCANNER_OPERATOR_ROLES = ['PLATOON_SENIOR', 'SENIOR'];
 const CORRECTION_ROLES = ['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR'];
@@ -153,11 +136,8 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
       return;
     }
 
-    let localBiometricGalleryCount = 0;
-    if (isLocalBiometricVolunteerEnabled()) {
-      try { localBiometricGalleryCount = await refreshLocalBiometricGallery(sessionId, req.user.role, req.user.id); }
-      catch (error: any) { console.warn('Local volunteer gallery unavailable; manual attendance remains active:', error?.message || 'unknown'); }
-    }
+    const localSFaceServiceReady = isBiometricInferenceRuntimeEnabled()
+      && BIOMETRIC_1_TO_N_POLICY_PUBLISHED && await isLocalSFaceServiceReady();
 
     res.json({
       success: true,
@@ -169,7 +149,7 @@ export const startAttendanceScanner = async (req: AuthRequest, res: Response): P
         leaseToken,
         expiresAt: lockExpiresAt,
       },
-      localVolunteerBiometric: isLocalBiometricVolunteerEnabled() ? { available: localBiometricGalleryCount > 0, templateCount: localBiometricGalleryCount } : { available: false, templateCount: 0 },
+      localRosterBiometric: { available: localSFaceServiceReady },
     });
   } catch (error: any) {
     if (error?.code === 'P2034') {
@@ -378,18 +358,15 @@ export const resumeAttendanceScanner = async (req: AuthRequest, res: Response): 
       return;
     }
 
-    let localBiometricGalleryCount = 0;
-    if (isLocalBiometricVolunteerEnabled()) {
-      try { localBiometricGalleryCount = await refreshLocalBiometricGallery(sessionId, req.user.role, req.user.id); }
-      catch (error: any) { console.warn('Local volunteer gallery unavailable after resume; manual attendance remains active:', error?.message || 'unknown'); }
-    }
+    const localSFaceServiceReady = isBiometricInferenceRuntimeEnabled()
+      && BIOMETRIC_1_TO_N_POLICY_PUBLISHED && await isLocalSFaceServiceReady();
 
     res.json({
       success: true,
       message: 'Attendance scanner resumed.',
       session: outcome.session,
       operatorLock: { operatorId: req.user.id, operatorName: req.user.fullName, leaseToken, expiresAt: lockExpiresAt },
-      localVolunteerBiometric: isLocalBiometricVolunteerEnabled() ? { available: localBiometricGalleryCount > 0, templateCount: localBiometricGalleryCount } : { available: false, templateCount: 0 },
+      localRosterBiometric: { available: localSFaceServiceReady },
     });
   } catch (error: any) {
     if (error?.code === 'P2034') {

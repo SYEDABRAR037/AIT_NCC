@@ -361,6 +361,7 @@ async function runTests(): Promise<void> {
       templateDeleteMany: prisma.biometricTemplate.deleteMany,
       auditCreate: prisma.auditLog.create,
       tx: prisma.$transaction,
+      queryRaw: prisma.$queryRaw,
     };
 
     (prisma.authSession.findFirst as any) = async ({ where }: any) => ({
@@ -463,6 +464,7 @@ async function runTests(): Promise<void> {
       return data;
     };
     (prisma.$transaction as any) = async (cb: any) => cb(prisma);
+    (prisma.$queryRaw as any) = async (query: any) => query.sql.includes('public."User"') ? [{ id: 'cadet-1' }] : [];
 
     const app = express();
     app.use(express.json());
@@ -487,7 +489,7 @@ async function runTests(): Promise<void> {
       const staffGrantRes = await fetch(`${base}/api/biometric/consent`, {
         method: 'POST',
         headers: { authorization: `Bearer ${tokenFor('senior-1', 'PLATOON_SENIOR')}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ subjectCadetId: 'cadet-1', policyVersion: policyBody.policyVersion, policyTextHash: policyBody.policyTextHash }),
+        body: JSON.stringify({ purpose: 'ATTENDANCE_1_TO_1', policyVersion: policyBody.policyVersion, policyTextHash: policyBody.policyTextHash }),
       });
       assert.equal(staffGrantRes.status, 403);
 
@@ -556,8 +558,8 @@ async function runTests(): Promise<void> {
         process.env.BIOMETRIC_LOCAL_VOLUNTEER_MODE = 'true';
         for (const key of ['RENDER', 'RENDER_SERVICE_ID', 'VERCEL', 'VERCEL_ENV', 'NETLIFY', 'CONTEXT']) delete process.env[key];
 
-        // The empty frame payload is intentionally invalid: HTTP 400 proves the
-        // local path passed both route RBAC and the development clearance gate.
+        // The unsafe historical 1:N scanner stays retired. Authorized legacy
+        // requests fail closed while the dedicated consent-bound route is used.
         for (const operator of [
           ['senior-unit-1', 'SENIOR'],
           ['senior-1', 'PLATOON_SENIOR'],
@@ -566,7 +568,8 @@ async function runTests(): Promise<void> {
             method: 'POST',
             headers: { authorization: `Bearer ${tokenFor(operator[0], operator[1])}` },
           });
-          assert.equal(localScan.status, 400, `${operator[1]} passes RBAC and local clearance before frame validation`);
+          assert.equal(localScan.status, 503, `${operator[1]} cannot use the retired legacy scanner`);
+          assert.equal(((await localScan.json()) as any).code, 'LEGACY_1_TO_N_SCAN_DISABLED');
         }
 
         for (const denied of [
@@ -750,6 +753,7 @@ async function runTests(): Promise<void> {
       (prisma.biometricTemplate.deleteMany as any) = originals.templateDeleteMany;
       (prisma.auditLog.create as any) = originals.auditCreate;
       (prisma.$transaction as any) = originals.tx;
+      (prisma.$queryRaw as any) = originals.queryRaw;
     }
   }
 }

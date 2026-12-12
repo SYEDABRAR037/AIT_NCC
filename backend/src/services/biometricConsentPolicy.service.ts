@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 
 export type BiometricConsentProviderType = 'SUBJECT' | 'GUARDIAN';
-export type BiometricConsentPurposeType = 'ATTENDANCE_1_TO_1';
+export type BiometricConsentPurposeType = 'ATTENDANCE_1_TO_1' | 'ATTENDANCE_1_TO_N';
 export type BiometricTemplateLifecycleState = 'QUARANTINED' | 'ACTIVE' | 'REVOKED' | 'DELETED';
 export type BiometricAuthorizationKind = 'INITIAL_ENROLLMENT' | 'RE_ENROLLMENT';
 
@@ -49,6 +49,16 @@ export class BiometricPolicyError extends Error {
 
 export const computePolicyTextHash = (canonicalPolicyText: string): string =>
   createHash('sha256').update(canonicalPolicyText.trim(), 'utf8').digest('hex');
+
+export const BIOMETRIC_CONSENT_POLICY_VERSION = '2026.12.v1';
+export const BIOMETRIC_CONSENT_POLICY_TEXT =
+  'AIT NCC Optional Biometric Attendance Notice (v2026.12.v1): Facial verification is strictly optional for 1:1 attendance verification during authorized NCC parades and training sessions. Unencrypted raw facial photos are not retained for recognition; protected biometric templates are used solely after approved provider clearance and institutional authorization. You may withdraw consent and delete any stored enrollment at any time without affecting registration, login, or manual attendance.';
+export const BIOMETRIC_CONSENT_POLICY_HASH = computePolicyTextHash(BIOMETRIC_CONSENT_POLICY_TEXT);
+export const BIOMETRIC_1_TO_N_POLICY_VERSION = '2026.12.v2';
+export const BIOMETRIC_1_TO_N_POLICY_TEXT =
+  'AIT NCC Optional Automatic Roster Identification Notice (v2026.12.v2): If enabled after model, privacy, and technical clearance, one live camera capture during an authorized NCC attendance session may be compared server-side against encrypted face templates of opted-in cadets eligible for that session, to identify the cadet and record attendance. This is roster identification (1:N), not one-to-one verification. Staff cannot grant consent for you. Enrollment creates a protected face template from five temporary JPEG captures; raw captures are not retained. The retention period, responsible data controller/contact, publication date, and deletion completion timeline have not yet been approved or published. Therefore roster identification and enrollment are not currently available. Participation is optional; manual attendance remains available. You may withdraw consent; withdrawal blocks future biometric matching and revokes the associated enrollment.';
+export const BIOMETRIC_1_TO_N_POLICY_HASH = computePolicyTextHash(BIOMETRIC_1_TO_N_POLICY_TEXT);
+export const BIOMETRIC_1_TO_N_POLICY_PUBLISHED = false;
 
 /**
  * Rejects legacy staff-submitted boolean consent or replaceExisting flags.
