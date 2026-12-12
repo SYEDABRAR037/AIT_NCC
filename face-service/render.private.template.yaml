@@ -1,0 +1,58 @@
+# TEMPLATE ONLY — not a deployable approval or service creation request.
+# Before use, replace every REPLACE_* value after verifying the API service's
+# Render workspace/environment, paid plan, and private-network support. Both
+# services must be in Singapore and the same workspace/environment network.
+# Keep this service type private (pserv), with no public ingress or DB settings.
+# Approved model artifacts are intentionally absent. After rights approval,
+# provision an artifact source at /srv/face-service/models with process-level
+# read-only permissions and verify
+# all pinned checksums before changing any clearance gate.
+services:
+  - type: pserv
+    name: REPLACE_WITH_APPROVED_PRIVATE_SERVICE_NAME
+    runtime: docker
+    region: singapore
+    # Paid starting point for connectivity/resource evaluation; not an approved
+    # production size until model memory and latency are measured.
+    plan: 2c-4g
+    rootDir: face-service
+    dockerfilePath: Dockerfile.private
+    # Private services use Render's default TCP health check; HTTP healthCheckPath
+    # is supported for web services only.
+    envVars:
+      - key: FACE_SERVICE_MODE
+        value: private-hosted
+      - key: NODE_ENV
+        value: production
+      - key: BIOMETRICS_ENABLED
+        value: "false"
+      - key: FACE_MODEL_ARTIFACTS_CLEARED
+        value: "false"
+      - key: PAD_MODEL_ARTIFACTS_CLEARED
+        value: "false"
+      - key: FACE_SERVICE_ID
+        value: REPLACE_WITH_REVIEWED_SERVICE_ID
+      # Each environment has a fixed, distinct TLS client-certificate URI SAN.
+      # Production must use `production` plus its own client CA/fingerprint.
+      - key: FACE_SERVICE_DEPLOYMENT_ENV
+        value: staging
+      - key: FACE_SERVICE_CLIENT_CERT_SHA256
+        value: REPLACE_WITH_STAGING_BACKEND_CLIENT_CERT_SHA256
+      # Leave next fingerprint/deadline unset except during a reviewed,
+      # maximum-48-hour rotation overlap.
+      - key: FACE_SERVICE_CLIENT_CERT_NEXT_SHA256
+        value: ""
+      - key: FACE_SERVICE_CLIENT_CERT_ROTATION_OVERLAP_UNTIL
+        value: ""
+      - key: FACE_SERVICE_EXPECTED_CLIENT_ID
+        value: REPLACE_WITH_BACKEND_SERVICE_ID
+      - key: FACE_MODELS_DIR
+        value: /srv/face-service/models
+      - key: FACE_SERVICE_TLS_CERT_FILE
+        value: /etc/secrets/inference-server.crt
+      - key: FACE_SERVICE_TLS_KEY_FILE
+        value: /etc/secrets/inference-server.key
+      - key: FACE_SERVICE_CLIENT_CA_FILE
+        value: /etc/secrets/backend-client-ca.crt
+      - key: FACE_SERVICE_SECRET
+        sync: false

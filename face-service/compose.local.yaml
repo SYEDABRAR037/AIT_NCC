@@ -1,0 +1,17 @@
+services:
+  face-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      # Docker listens on all interfaces inside the container, but the host
+      # published port is reachable only from this machine's loopback.
+      - "127.0.0.1:8765:8000"
+    environment:
+      FACE_SERVICE_SECRET: ${FACE_SERVICE_SECRET:?Set the local face-service secret in the shell}
+      FACE_SERVICE_MODE: ${FACE_SERVICE_MODE:-}
+      BIOMETRICS_ENABLED: ${BIOMETRICS_ENABLED:-false}
+      FACE_MODEL_ARTIFACTS_CLEARED: ${FACE_MODEL_ARTIFACTS_CLEARED:-false}
+      PAD_MODEL_ARTIFACTS_CLEARED: ${PAD_MODEL_ARTIFACTS_CLEARED:-false}
+    volumes:
+      - ./models:/srv/face-service/models:ro

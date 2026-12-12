@@ -707,10 +707,6 @@ model TrainingSession {
   absentCount   Int      @default(0)
   date          DateTime @default(now())
   createdAt     DateTime @default(now())
-  attendanceWindowStartAt DateTime? @db.Timestamptz(6) @map("attendance_window_start_at")
-  attendanceWindowEndAt   DateTime? @db.Timestamptz(6) @map("attendance_window_end_at")
-  attendanceWindowTimeZoneId String? @db.VarChar(64) @map("attendance_window_time_zone_id")
-
   attendance  TrainingAttendance[]
   inspections TurnoutInspection[]
   attendanceNotifications AttendanceNotification[]

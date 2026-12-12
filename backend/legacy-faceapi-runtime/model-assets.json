@@ -1,0 +1,16 @@
+{
+  "providerId": "local-faceapi-minifasnet",
+  "modelName": "vladmandic-face-api-tinyface-landmark68tiny-recognition",
+  "version": "1.7.15+assets-sha256-e5d14cc77c35da9736f380b396c069f37df5cc40167aa4c38e55c1482cf90ef9",
+  "descriptorFormat": "face-api-float32-128-v1",
+  "sourceRevision": "PENDING_PROVENANCE_REVIEW",
+  "artifacts": {
+    "tiny_face_detector_model-weights_manifest.json": "5d1af4849ac48d5b985f4a9b16010c512353ddd6fcc63d50fd0bc9e9e64296e5",
+    "tiny_face_detector_model.bin": "b7503ce7df31039b1c43316a9b865cab6a70dd748cc602d3fa28b551503c3871",
+    "face_landmark_68_tiny_model-weights_manifest.json": "9a1a5dd19fd814fd5095c3cb58f8e0d3193b8c5b9a6715b30a69d559aea31ad4",
+    "face_landmark_68_tiny_model.bin": "b98e9f2f7da76f8a6dda9741a36ed485b224b889d552de2b2c1bb16217f67bfc",
+    "face_recognition_model-weights_manifest.json": "cbaffa501b0b9275a12b63357a6843e7e30c054e1c9151e1a5f879b26e32986b",
+    "face_recognition_model.bin": "b413e420d6840b2775fba32008db6f3cddb07d485967fb42cfcf379c16a8c589"
+  },
+  "clearance": "PENDING; no model weights included or loaded by this isolation task"
+}
