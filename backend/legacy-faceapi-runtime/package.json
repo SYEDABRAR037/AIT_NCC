@@ -1,0 +1,21 @@
+{
+  "name": "@ait-ncc/legacy-faceapi-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated, disabled-by-default legacy FaceAPI inference runtime; not used by NCC SFace attendance.",
+  "main": "dist/src/faceApiRecognition.service.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node src/server.mjs",
+    "test": "ts-node tests/face-api-recognition.test.ts && node --test tests/runtime-isolation.test.mjs"
+  },
+  "dependencies": {
+    "@tensorflow/tfjs-node": "4.22.0",
+    "@vladmandic/face-api": "1.7.15"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.8",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.7.3"
+  }
+}

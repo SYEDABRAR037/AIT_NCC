@@ -6,14 +6,19 @@ import { prisma } from '../db';
 import attendanceRoutes from '../routes/attendance.routes';
 
 const originals = {
+  transaction: prisma.$transaction,
+  auditLogCreate: prisma.auditLog.create,
   authSessionFindFirst: prisma.authSession.findFirst,
   userFindUnique: prisma.user.findUnique,
   userFindMany: prisma.user.findMany,
   trainingSessionFindFirst: prisma.trainingSession.findFirst,
+  trainingSessionFindMany: prisma.trainingSession.findMany,
   trainingSessionFindUnique: prisma.trainingSession.findUnique,
   trainingSessionCreate: prisma.trainingSession.create,
   trainingSessionUpdate: prisma.trainingSession.update,
   trainingAttendanceCount: prisma.trainingAttendance.count,
+  trainingAttendanceFindMany: prisma.trainingAttendance.findMany,
+  leaveFindMany: prisma.leave.findMany,
   attendanceNotificationFindMany: prisma.attendanceNotification.findMany,
   userCount: prisma.user.count,
   drillAssignmentsFindMany: prisma.drillInstructorAssignment.findMany,
@@ -33,10 +38,12 @@ let seniorAssignedCadetIds = ['synthetic-cadet-alpha'];
 let authSessionExists = true;
 let lastCadetQuery: any;
 let createdSessionData: any;
+let trainingSessionUpdateCalls = 0;
 const attendanceDate = new Date();
 const sessions = [
   { id: 'synthetic-session-alpha', title: 'Synthetic Alpha Session', targetPlatoon: 'Alpha', conductedBy: 'another-officer', date: attendanceDate, status: 'ACTIVE', expectedCount: 1, presentCount: 1, attendanceCadetIds: ['synthetic-cadet-alpha'] },
   { id: 'synthetic-session-bravo', title: 'Synthetic Bravo Session', targetPlatoon: 'Bravo', conductedBy: 'another-officer', date: attendanceDate, status: 'ACTIVE', expectedCount: 1, presentCount: 1, attendanceCadetIds: ['synthetic-cadet-bravo'] },
+  { id: 'synthetic-session-all-cadets', title: 'Synthetic All Cadets Session', targetPlatoon: 'All Cadets', conductedBy: 'another-officer', date: attendanceDate, status: 'ACTIVE', expectedCount: 1, presentCount: 0, attendanceCadetIds: [] },
   { id: 'synthetic-session-owned-by-staff', title: 'Synthetic Owned Session', targetPlatoon: 'Bravo', conductedBy: staffId, date: attendanceDate, status: 'CLOSED', expectedCount: 1, presentCount: 0, attendanceCadetIds: ['synthetic-cadet-bravo'] },
 ];
 const notificationFixture = [
@@ -72,7 +79,10 @@ async function run() {
   }) : null;
   (prisma.user.findUnique as any) = async ({ where, select }: any) => {
     if (where.id === staffId) return { ...staff, role: staffRole };
-    if (select?.platoonName) return cadets.find((cadet) => cadet.id === where.id) || null;
+    if (select?.platoonName && !select?.fullName) {
+      const requestedIds = Array.isArray(where.id?.in) ? where.id.in : (typeof where.id === 'string' ? [where.id] : []);
+      return cadets.filter((cadet) => requestedIds.includes(cadet.id)).map(({ platoonName }) => ({ platoonName }));
+    }
     return null;
   };
   (prisma.user.findMany as any) = async (args: any) => {
@@ -110,14 +120,27 @@ async function run() {
     };
   };
   (prisma.trainingSession.findUnique as any) = async () => null;
+  (prisma.trainingSession.findMany as any) = async () => [];
   (prisma.trainingSession.create as any) = async ({ data }: any) => {
     createdSessionData = data;
     return { id: 'synthetic-created-session', ...data };
   };
-  (prisma.trainingSession.update as any) = async ({ where, data }: any) => ({ id: where.id, ...data });
+  (prisma as any).$transaction = async (callback: (tx: any) => Promise<unknown>) => callback({
+    trainingSession: { create: prisma.trainingSession.create },
+    auditLog: { create: async ({ data }: any) => data },
+  });
+  (prisma.trainingSession.update as any) = async ({ where, data }: any) => {
+    trainingSessionUpdateCalls++;
+    return { id: where.id, ...data };
+  };
   (prisma.trainingAttendance.count as any) = async ({ where }: any) => sessions
     .find((session) => session.id === where.sessionId)?.attendanceCadetIds
     .filter((cadetId) => (!where.cadetId?.in || where.cadetId.in.includes(cadetId)) && where.status === 'PRESENT').length || 0;
+  (prisma.trainingAttendance.findMany as any) = async ({ where }: any) => sessions
+    .find((candidate) => candidate.id === where.sessionId)?.attendanceCadetIds
+    .filter((cadetId) => !where.cadetId?.in || where.cadetId.in.includes(cadetId))
+    .map((cadetId) => ({ cadetId, status: 'PRESENT' })) || [];
+  (prisma.leave.findMany as any) = async () => [];
   (prisma.attendanceNotification.findMany as any) = async ({ where }: any) => notificationFixture.filter((item) => item.sessionId === where.sessionId);
   (prisma.user.count as any) = async () => cadets.length;
   (prisma.drillInstructorAssignment.findMany as any) = async () => assignedPlatoons.map((name) => ({ platoon: { name } }));
@@ -139,6 +162,16 @@ async function run() {
   };
   const rosterRequest = (sessionId: string, role = staffRole) => fetch(`${base}/sessions/${sessionId}/eligible-cadets`, {
     headers: { authorization: `Bearer ${tokenForRole(role)}` },
+  });
+  const eligibilityPreviewRequest = (role: string, body: Record<string, unknown>) => fetch(`${base}/sessions/eligibility-preview`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${tokenForRole(role)}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const sessionCreationRequest = (role: string, body: Record<string, unknown>) => fetch(`${base}/sessions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${tokenForRole(role)}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
   });
   const sessionDetailRequest = (sessionId: string, role = staffRole) => fetch(`${base}/sessions/${sessionId}`, {
     headers: { authorization: `Bearer ${tokenForRole(role)}` },
@@ -197,6 +230,15 @@ async function run() {
     assert.equal(unrelatedSeniorSession.status, 404, 'unrelated Senior session IDs are concealed');
     seniorAssignedCadetIds = ['synthetic-cadet-alpha'];
 
+    // "All Cadets" means all cadets within the authenticated operator's scope.
+    // It must not turn a session target into a browser-controlled scope bypass.
+    const seniorAllCadetsRoster = await rosterRequest('synthetic-session-all-cadets', 'SENIOR');
+    assert.equal(seniorAllCadetsRoster.status, 200);
+    assert.deepEqual((await seniorAllCadetsRoster.json() as any).cadets.map((cadet: any) => cadet.id), ['synthetic-cadet-alpha']);
+    const platoonSeniorAllCadetsRoster = await rosterRequest('synthetic-session-all-cadets', 'PLATOON_SENIOR');
+    assert.equal(platoonSeniorAllCadetsRoster.status, 200);
+    assert.deepEqual((await platoonSeniorAllCadetsRoster.json() as any).cadets.map((cadet: any) => cadet.id), ['synthetic-cadet-alpha']);
+
     assignedPlatoons = ['Bravo'];
     const unrelatedDrillSession = await rosterRequest('synthetic-session-alpha', 'DRILL_INSTRUCTOR');
     assert.equal(unrelatedDrillSession.status, 404, 'unauthorized Drill Instructor session IDs are concealed');
@@ -204,6 +246,57 @@ async function run() {
 
     const adminSession = await rosterRequest('synthetic-session-bravo', 'ADMIN_ANO');
     assert.equal(adminSession.status, 200, 'administrator visibility remains unrestricted as in the session list');
+
+    // Eligibility preview/create count contract: active and approved synthetic
+    // cadets are included, individual platoon targets narrow the same scope,
+    // and Platoon Senior options come only from server-derived assignments.
+    seniorAssignedCadetIds = ['synthetic-cadet-alpha', 'synthetic-cadet-bravo'];
+    const seniorAllPreview = await eligibilityPreviewRequest('SENIOR', {
+      activity: 'Synthetic All Cadets Muster', date: '2026-11-29', targetPlatoon: 'All Cadets',
+    });
+    const seniorAllPreviewBody = await seniorAllPreview.json() as any;
+    assert.equal(seniorAllPreview.status, 200);
+    assert.equal(seniorAllPreviewBody.expectedCount, 2, 'All Cadets includes authorized ACTIVE and APPROVED synthetic cadets');
+    const seniorPlatoonPreview = await eligibilityPreviewRequest('SENIOR', {
+      activity: 'Synthetic Alpha Muster', date: '2026-11-29', targetPlatoon: 'Alpha',
+    });
+    assert.equal((await seniorPlatoonPreview.json() as any).expectedCount, 1, 'an individual platoon target narrows the roster');
+    const seniorCreatedSession = await sessionCreationRequest('SENIOR', {
+      activity: 'Synthetic Senior Muster', date: '2026-11-29', targetPlatoon: 'All Cadets',
+    });
+    const seniorCreatedSessionBody = await seniorCreatedSession.json() as any;
+    assert.equal(seniorCreatedSession.status, 201);
+    assert.equal(seniorCreatedSessionBody.expectedCount, 2);
+    assert.equal(seniorCreatedSessionBody.session.status, 'ACTIVE');
+
+    const platoonPreview = await eligibilityPreviewRequest('PLATOON_SENIOR', {
+      activity: 'Synthetic Assigned Platoon Muster', date: '2026-11-29',
+    });
+    const platoonPreviewBody = await platoonPreview.json() as any;
+    assert.equal(platoonPreview.status, 200);
+    assert.equal(platoonPreviewBody.targetPlatoon, 'Alpha');
+    assert.deepEqual(platoonPreviewBody.authorizedTargetPlatoons, ['Alpha']);
+    assert.equal(platoonPreviewBody.expectedCount, 1);
+    const platoonCreatedSession = await sessionCreationRequest('PLATOON_SENIOR', {
+      activity: 'Synthetic Platoon Muster', date: '2026-11-29', targetPlatoon: 'Alpha',
+    });
+    const platoonCreatedSessionBody = await platoonCreatedSession.json() as any;
+    assert.equal(platoonCreatedSession.status, 201);
+    assert.equal(platoonCreatedSessionBody.expectedCount, 1);
+    assert.equal(platoonCreatedSessionBody.session.targetPlatoon, 'Alpha');
+    const unauthorizedPlatoonPreview = await eligibilityPreviewRequest('PLATOON_SENIOR', {
+      activity: 'Synthetic Out-of-Scope Muster', date: '2026-11-29', targetPlatoon: 'All Cadets',
+    });
+    assert.equal(unauthorizedPlatoonPreview.status, 403, 'the server continues to reject a target outside the assigned platoon scope');
+
+    seniorAssignedCadetIds = [];
+    const emptyScopedPreview = await eligibilityPreviewRequest('SENIOR', {
+      activity: 'Synthetic Empty Scope Muster', date: '2026-11-29', targetPlatoon: 'All Cadets',
+    });
+    const emptyScopedPreviewBody = await emptyScopedPreview.json() as any;
+    assert.equal(emptyScopedPreview.status, 200);
+    assert.equal(emptyScopedPreviewBody.expectedCount, 0, 'an empty Senior assignment scope remains empty instead of widening to all cadets');
+    seniorAssignedCadetIds = ['synthetic-cadet-alpha'];
 
     sessionStatusOverride = 'CLOSED';
     const closedSession = await rosterRequest('synthetic-session-alpha', 'ADMIN_ANO');
@@ -289,10 +382,21 @@ async function run() {
     const missingSeniorNotificationsBody = await missingSeniorNotifications.json();
     assert.deepEqual(await unrelatedSeniorNotifications.json(), missingSeniorNotificationsBody);
 
+    // Scoped reads must not persist a platoon-only present count into the
+    // session-wide counter.
+    const alphaSession = sessions[0];
+    const priorExpectedCount = alphaSession.expectedCount;
+    const priorPresentCount = alphaSession.presentCount;
+    alphaSession.expectedCount = 0;
+    alphaSession.presentCount = 0;
+    const updatesBeforeStats = trainingSessionUpdateCalls;
     const visibleSeniorStats = await liveStatsRequest('synthetic-session-alpha', 'SENIOR');
     assert.equal(visibleSeniorStats.status, 200);
     const visibleSeniorStatsBody = await visibleSeniorStats.json() as any;
     assert.equal(visibleSeniorStatsBody.sessionStatus, 'ACTIVE');
+    assert.equal(trainingSessionUpdateCalls, updatesBeforeStats, 'live statistics are read-only');
+    alphaSession.expectedCount = priorExpectedCount;
+    alphaSession.presentCount = priorPresentCount;
     const unrelatedSeniorStats = await liveStatsRequest('synthetic-session-bravo', 'SENIOR');
     const missingSeniorStats = await liveStatsRequest('synthetic-session-does-not-exist', 'SENIOR');
     assert.equal(unrelatedSeniorStats.status, 404);
@@ -330,12 +434,13 @@ async function run() {
     const createSessionResponse = await fetch(`${base}/sessions`, {
       method: 'POST',
       headers: { authorization: `Bearer ${tokenForRole('ADMIN_ANO')}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ activity: 'Synthetic Manual Test', date: '2026-11-29' }),
+      body: JSON.stringify({ activity: 'Synthetic Manual Test', date: '2026-11-29', location: 'Synthetic Test Grounds' }),
     });
     createResponse.statusCode = createSessionResponse.status;
     createResponse.body = await createSessionResponse.json();
     assert.equal(createResponse.statusCode, 201, 'manual attendance session creation remains available');
     assert.equal(createResponse.body.eligibleCadets[0].id, 'synthetic-cadet-alpha');
+    assert.equal(createdSessionData.targetPlatoon, 'Unit Contingent', 'operator assignment scopes the roster while the session remains shared');
     assert.equal('hasBiometrics' in createResponse.body.eligibleCadets[0], false);
     assert.equal('biometricTemplate' in lastCadetQuery.select, false);
     assert.equal('biometricTemplate' in createdSessionData, false);
@@ -354,13 +459,18 @@ async function run() {
   } finally {
     await new Promise<void>((resolveClose, reject) => server.close((error: Error | undefined) => error ? reject(error) : resolveClose()));
     (prisma.authSession.findFirst as any) = originals.authSessionFindFirst;
+    (prisma as any).$transaction = originals.transaction;
+    (prisma.auditLog.create as any) = originals.auditLogCreate;
     (prisma.user.findUnique as any) = originals.userFindUnique;
     (prisma.user.findMany as any) = originals.userFindMany;
     (prisma.trainingSession.findFirst as any) = originals.trainingSessionFindFirst;
+    (prisma.trainingSession.findMany as any) = originals.trainingSessionFindMany;
     (prisma.trainingSession.findUnique as any) = originals.trainingSessionFindUnique;
     (prisma.trainingSession.create as any) = originals.trainingSessionCreate;
     (prisma.trainingSession.update as any) = originals.trainingSessionUpdate;
     (prisma.trainingAttendance.count as any) = originals.trainingAttendanceCount;
+    (prisma.trainingAttendance.findMany as any) = originals.trainingAttendanceFindMany;
+    (prisma.leave.findMany as any) = originals.leaveFindMany;
     (prisma.attendanceNotification.findMany as any) = originals.attendanceNotificationFindMany;
     (prisma.user.count as any) = originals.userCount;
     (prisma.drillInstructorAssignment.findMany as any) = originals.drillAssignmentsFindMany;

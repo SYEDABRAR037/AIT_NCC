@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import multer from 'multer';
 import {
   createAttendanceSession,
   previewAttendanceEligibility,
@@ -19,11 +20,28 @@ import {
   getEligibleBiometrics,
   getSessionEligibleCadets,
   getSessionLiveStats,
+  setAttendanceSessionPaused,
 } from '../controllers/attendance.controller';
+import { enrollVolunteerFace, scanVolunteerFaceAttendance } from '../controllers/biometricVolunteer.controller';
+import { verifyOneToOneAttendance } from '../controllers/biometricOneToOne.controller';
+import { identifyAndMarkAttendance } from '../controllers/biometricRosterIdentification.controller';
+import {
+  correctAttendanceRecord,
+  getAttendanceHistory,
+  getSessionFullReport,
+  heartbeatAttendanceScanner,
+  pauseAttendanceScanner,
+  resumeAttendanceScanner,
+  startAttendanceScanner,
+} from '../controllers/attendanceLifecycle.controller';
 import { authenticateToken, requireRole } from '../middleware/auth.middleware';
 import { denyUnclearedBiometricProvider } from '../middleware/biometricProviderClearance';
 
 const router = Router();
+const biometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 5, fileSize: 2 * 1024 * 1024 } }).array('frames', 5);
+const oneToOneBiometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 3, fileSize: 2 * 1024 * 1024 } }).array('frames', 3);
+const rosterBiometricFrames = multer({ storage: multer.memoryStorage(), limits: { files: 3, fileSize: 2 * 1024 * 1024 } }).array('frames', 3);
+const scannerOperatorRoles = ['PLATOON_SENIOR', 'SENIOR'] as const;
 
 router.use(authenticateToken);
 
@@ -40,20 +58,67 @@ router.delete('/biometrics/:cadetId', requireRole(['CADET', 'PLATOON_SENIOR', 'S
 // Session creation: Platoon Senior, Senior, and Admin/ANO (Phase 7 Parity)
 router.post(
   '/sessions/eligibility-preview',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   previewAttendanceEligibility
 );
 
 router.post(
   '/sessions',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   createAttendanceSession
 );
+
+router.patch(
+  '/sessions/:sessionId/state',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  setAttendanceSessionPaused
+);
+
+router.post('/sessions/:sessionId/start', requireRole([...scannerOperatorRoles]), startAttendanceScanner);
+router.post('/sessions/:sessionId/heartbeat', requireRole([...scannerOperatorRoles]), heartbeatAttendanceScanner);
+router.post('/sessions/:sessionId/pause', requireRole([...scannerOperatorRoles]), pauseAttendanceScanner);
+router.post('/sessions/:sessionId/resume', requireRole([...scannerOperatorRoles]), resumeAttendanceScanner);
+router.post(
+  '/sessions/:sessionId/scan',
+  requireRole([...scannerOperatorRoles]),
+  denyUnclearedBiometricProvider,
+  biometricFrames,
+  scanVolunteerFaceAttendance,
+);
+router.post(
+  '/sessions/:sessionId/verify-1-to-1',
+  requireRole([...scannerOperatorRoles]),
+  denyUnclearedBiometricProvider,
+  oneToOneBiometricFrames,
+  verifyOneToOneAttendance,
+);
+router.post(
+  '/sessions/:sessionId/identify-and-mark',
+  requireRole([...scannerOperatorRoles]),
+  denyUnclearedBiometricProvider,
+  rosterBiometricFrames,
+  identifyAndMarkAttendance,
+);
+router.post(
+  '/biometrics/volunteer/enroll',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO']),
+  denyUnclearedBiometricProvider,
+  biometricFrames,
+  enrollVolunteerFace,
+);
+router.get('/sessions/:sessionId/report', requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']), getSessionFullReport);
+router.post('/sessions/:sessionId/correct', requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']), correctAttendanceRecord);
 
 router.get(
   '/sessions',
   requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
   getAttendanceSessions
+);
+
+router.get(
+  '/history',
+  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  getAttendanceHistory
 );
 
 router.get(
@@ -65,23 +130,32 @@ router.get(
 // Issue single-use verification challenge token (required before face verification)
 router.get(
   '/sessions/:sessionId/verification-challenge',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   denyUnclearedBiometricProvider,
   issueVerificationChallenge
 );
 
-// Live Face Verification (Platoon Senior, Senior, Admin/ANO, and Drill Instructor)
+// Backward-compatible verification path; it remains fail-closed outside the
+// approved local volunteer runtime.
 router.post(
-  '/sessions/:sessionId/verify-face',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  '/sessions/:sessionId/verify',
+  requireRole([...scannerOperatorRoles]),
   denyUnclearedBiometricProvider,
   verifyFaceAttendance
 );
 
-// Pre-load Eligible Biometrics for fast local verification (Platoon Senior, Senior, Admin/ANO, Drill Instructor)
+// Live Face Verification (Platoon Senior and Senior only)
+router.post(
+  '/sessions/:sessionId/verify-face',
+  requireRole([...scannerOperatorRoles]),
+  denyUnclearedBiometricProvider,
+  verifyFaceAttendance
+);
+
+// Pre-load Eligible Biometrics for fast local verification (Platoon Senior and Senior only)
 router.get(
   '/sessions/:sessionId/eligible-biometrics',
-  requireRole(['PLATOON_SENIOR', 'SENIOR', 'ADMIN_ANO', 'DRILL_INSTRUCTOR']),
+  requireRole([...scannerOperatorRoles]),
   denyUnclearedBiometricProvider,
   getEligibleBiometrics
 );

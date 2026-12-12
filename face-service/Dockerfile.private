@@ -1,0 +1,13 @@
+# Separate image entrypoint for an explicitly provisioned Render Private Service.
+# It binds inside the private service container only; the Render service must be
+# configured as type pserv with no public ingress. No database settings are read.
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 NODE_ENV=production FACE_SERVICE_MODE=private-hosted
+WORKDIR /srv/face-service
+COPY requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app ./app
+USER 10001:10001
+EXPOSE 8000
+CMD ["python", "-m", "app.private_server"]
